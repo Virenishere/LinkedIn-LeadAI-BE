@@ -1,0 +1,10 @@
+node_modules
+dist
+build
+coverage
+.env
+*.lock
+.vscode
+*.log
+public
+uploads

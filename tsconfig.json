@@ -1,0 +1,40 @@
+{
+  "compilerOptions": {
+    /* Output folders */
+    "rootDir": "./src",
+    "outDir": "./dist",
+
+    /* ESM + Node support */
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "target": "ES2020",
+
+    /* TypeScript + Node compatibility */
+    "lib": ["ESNext"],
+    "types": ["node"],
+
+    /* Definitely use these */
+    "esModuleInterop": true,
+    "resolveJsonModule": true,
+    "skipLibCheck": true,
+
+    /* Generate .d.ts files */
+    "declaration": true,
+    "sourceMap": true,
+
+    /* Good Type Safety */
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+
+    /* Safe for Prisma + Express */
+    "isolatedModules": false,
+    "verbatimModuleSyntax": false
+  },
+
+  /* Only compile src folder */
+  "include": ["src"],
+
+  /* Ignore build + prisma client */
+  "exclude": ["dist", "node_modules"]
+}
