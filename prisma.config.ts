@@ -1,4 +1,3 @@
-// This file configures Prisma for migrations
 import "dotenv/config";
 import { defineConfig, env } from "prisma/config";
 
@@ -8,6 +7,6 @@ export default defineConfig({
     path: "src/db/prisma/migrations",
   },
   datasource: {
-    url: env("DATABASE_URL"),
+    url: env("DATABASE_URL"),  // ✔️ Required in Prisma 7
   },
 });

@@ -1,28 +1,31 @@
-import "dotenv/config";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { PrismaClient } from "../../generated/prisma/client.js";
-import { Pool } from "pg";
-import { PrismaPg } from "@prisma/adapter-pg";
+import 'dotenv/config';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import Prisma from '@prisma/client';
+
+import { Pool } from 'pg';
+import { PrismaPg } from '@prisma/adapter-pg';
 
 let connectionString = process.env.DATABASE_URL;
 
 if (!connectionString) {
-  throw new Error("DATABASE_URL environment variable is not set");
+  throw new Error('DATABASE_URL environment variable is not set');
 }
+
+const { PrismaClient } = Prisma;
 
 // Remove sslmode from connection string as we'll handle SSL in Pool config
 // This prevents conflicts between connection string SSL settings and Pool SSL config
 const url = new URL(connectionString);
-url.searchParams.delete("sslmode");
+url.searchParams.delete('sslmode');
 connectionString = url.toString();
 
 // Read the CA certificate - resolve path from current file location
 const currentFile = fileURLToPath(import.meta.url);
 // Go from src/db/prisma/client.ts to project root (3 levels up)
-const projectRoot = join(currentFile, "../../../../");
-const caCertificatePath = join(projectRoot, "certificates", "ca-certificate.crt");
+const projectRoot = join(currentFile, '../../../../');
+const caCertificatePath = join(projectRoot, 'certificates', 'ca-certificate.crt');
 
 let caCertificate: Buffer;
 try {
@@ -30,7 +33,9 @@ try {
   console.log(`Loaded CA certificate from: ${caCertificatePath}`);
 } catch (error) {
   console.error(`Failed to read certificate from ${caCertificatePath}:`, error);
-  throw new Error(`Could not read CA certificate: ${error instanceof Error ? error.message : "Unknown error"}`);
+  throw new Error(
+    `Could not read CA certificate: ${error instanceof Error ? error.message : 'Unknown error'}`,
+  );
 }
 
 // Configure SSL for Aiven PostgreSQL with CA certificate
@@ -47,4 +52,3 @@ const pool = new Pool({
 const adapter = new PrismaPg(pool);
 
 export const prisma = new PrismaClient({ adapter });
-
