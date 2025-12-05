@@ -1,37 +1,72 @@
-import "dotenv/config";
-import express from "express";
-import { prisma } from "./db/prisma/client.js";
+import 'dotenv/config';
+import express from 'express';
+import { prisma } from './db/prisma/client.js';
+import routes from './routes/index.js';
+import { errorHandler } from './middlewares/error.middleware.js';
+import cors from 'cors';
+import cookieParser from 'cookie-parser';
 
 const app = express();
-const PORT = 8000;
+const PORT = process.env.PORT || 8000;
 
+// MIDDLEWARES -------------------
+app.use(express.json());
+app.use(cookieParser());
+
+app.use(
+  cors({
+    origin: process.env.CLIENT_URL || 'http://localhost:3000',
+    credentials: true,
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
+    allowedHeaders: ['Content-Type', 'Authorization'],
+  }),
+);
+
+// Handle preflight
+
+// ROUTES --------------------------
 app.get('/', (req, res) => {
-    res.send("Server is running");
+  res.send('Server is running');
 });
 
-// Health check endpoint to test database connection
 app.get('/health', async (req, res) => {
-    try {
-        // Test database connection by running a simple query
-        await prisma.$queryRaw`SELECT 1`;
-        
-        res.status(200).json({
-            status: "healthy",
-            database: "connected",
-            timestamp: new Date().toISOString()
-        });
-    } catch (error) {
-        console.error("Database connection error:", error);
-        res.status(500).json({
-            status: "unhealthy",
-            database: "disconnected",
-            error: error instanceof Error ? error.message : "Unknown error",
-            timestamp: new Date().toISOString()
-        });
-    }
+  try {
+    await prisma.$queryRaw`SELECT 1`;
+    res.status(200).json({
+      status: 'healthy',
+      database: 'connected',
+      timestamp: new Date().toISOString(),
+    });
+  } catch (error) {
+    res.status(500).json({
+      status: 'unhealthy',
+      database: 'disconnected',
+      error: error instanceof Error ? error.message : 'Unknown error',
+      timestamp: new Date().toISOString(),
+    });
+  }
 });
 
-app.listen(PORT, () => {
-    console.log(`Server is listening at port http://localhost:${PORT}`);
-    console.log(`Health check: http://localhost:${PORT}/health`);
-});
+app.use('/api', routes);
+
+app.use(errorHandler);
+
+// START SERVER ---------------------
+const startServer = async () => {
+  try {
+    await prisma.$connect();
+    console.log('✅ Database connected');
+
+    app.listen(PORT, () => {
+      console.log(`🚀 Server running at http://localhost:${PORT}`);
+      console.log(`🩺 Health: http://localhost:${PORT}/health`);
+    });
+  } catch (error) {
+    console.error('❌ Server failed to start:', error);
+    process.exit(1);
+  }
+};
+
+startServer();
+
+export default app;
