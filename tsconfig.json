@@ -33,7 +33,7 @@
   },
 
   /* Only compile src folder */
-  "include": ["src"],
+  "include": ["src", "prisma.config.ts"],
 
   /* Ignore build + prisma client */
   "exclude": ["dist", "node_modules"]
