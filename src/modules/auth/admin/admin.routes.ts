@@ -1,10 +1,9 @@
-// src/modules/auth/admin/admin.routes.ts
 import { Router } from "express";
-import { adminLogin, createAdmin } from "./admin.controller";
+import { adminController } from "./admin.controller.js";
 
 const router = Router();
 
-router.post("/login", adminLogin);
-router.post("/register", createAdmin);
+router.post("/register", (req, res) => adminController.register(req, res));
+router.post("/login", (req, res) => adminController.login(req, res));
 
 export default router;

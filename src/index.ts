@@ -1,20 +1,22 @@
 import 'dotenv/config';
 import express from 'express';
 import { prisma } from './db/prisma/client.js';
-import { adminLogin, createAdmin } from './modules/auth/admin/admin.controller.js';
-const app = express();
-const PORT = 8000;
+import routes from './routes/index.js';
+import { errorHandler } from './middlewares/error.middleware.js';
 
+const app = express();
+const PORT = process.env.PORT || 8000;
+
+app.use(express.json());
+
+// Root route
 app.get('/', (req, res) => {
   res.send('Server is running');
 });
 
-app.use("/auth/admin/login",adminLogin);
-
-// Health check endpoint to test database connection
+// Health check
 app.get('/health', async (req, res) => {
   try {
-    // Test database connection by running a simple query
     await prisma.$queryRaw`SELECT 1`;
 
     res.status(200).json({
@@ -23,7 +25,6 @@ app.get('/health', async (req, res) => {
       timestamp: new Date().toISOString(),
     });
   } catch (error) {
-    console.error('Database connection error:', error);
     res.status(500).json({
       status: 'unhealthy',
       database: 'disconnected',
@@ -33,7 +34,28 @@ app.get('/health', async (req, res) => {
   }
 });
 
-app.listen(PORT, () => {
-  console.log(`Server is listening at port http://localhost:${PORT}`);
-  console.log(`Health check: http://localhost:${PORT}/health`);
-});
+// All API routes
+app.use('/api', routes);
+
+// Global error handler
+app.use(errorHandler);
+
+// Start server AFTER DB test
+const startServer = async () => {
+  try {
+    await prisma.$connect();
+    console.log('✅ Database connected');
+
+    app.listen(PORT, () => {
+      console.log(`🚀 Server is running at http://localhost:${PORT}`);
+      console.log(`🩺 Health check available at /health`);
+    });
+  } catch (error) {
+    console.error('❌ Server failed to start:', error);
+    process.exit(1);
+  }
+};
+
+startServer();
+
+export default app;
