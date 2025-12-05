@@ -3,22 +3,35 @@ import express from 'express';
 import { prisma } from './db/prisma/client.js';
 import routes from './routes/index.js';
 import { errorHandler } from './middlewares/error.middleware.js';
+import cors from 'cors';
+import cookieParser from 'cookie-parser';
 
 const app = express();
 const PORT = process.env.PORT || 8000;
 
+// MIDDLEWARES -------------------
 app.use(express.json());
+app.use(cookieParser());
 
-// Root route
+app.use(
+  cors({
+    origin: process.env.CLIENT_URL || 'http://localhost:3000',
+    credentials: true,
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
+    allowedHeaders: ['Content-Type', 'Authorization'],
+  }),
+);
+
+// Handle preflight
+
+// ROUTES --------------------------
 app.get('/', (req, res) => {
   res.send('Server is running');
 });
 
-// Health check
 app.get('/health', async (req, res) => {
   try {
     await prisma.$queryRaw`SELECT 1`;
-
     res.status(200).json({
       status: 'healthy',
       database: 'connected',
@@ -34,21 +47,19 @@ app.get('/health', async (req, res) => {
   }
 });
 
-// All API routes
 app.use('/api', routes);
 
-// Global error handler
 app.use(errorHandler);
 
-// Start server AFTER DB test
+// START SERVER ---------------------
 const startServer = async () => {
   try {
     await prisma.$connect();
     console.log('✅ Database connected');
 
     app.listen(PORT, () => {
-      console.log(`🚀 Server is running at http://localhost:${PORT}`);
-      console.log(`🩺 Health check available at /health`);
+      console.log(`🚀 Server running at http://localhost:${PORT}`);
+      console.log(`🩺 Health: http://localhost:${PORT}/health`);
     });
   } catch (error) {
     console.error('❌ Server failed to start:', error);
