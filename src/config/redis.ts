@@ -1,1 +1,114 @@
-//comment
+import { ConnectionOptions } from 'bullmq';
+
+/**
+ * Redis Configuration
+ * Handles Redis connection for BullMQ queues and caching
+ * 
+ * Note: BullMQ uses ioredis internally. For direct Redis operations,
+ * install ioredis: npm install ioredis @types/ioredis
+ */
+
+const redisUrl = process.env.REDIS_URL || 'redis://localhost:6379';
+
+// Parse Redis URL
+const parseRedisUrl = (url: string) => {
+  try {
+    const parsed = new URL(url);
+    return {
+      host: parsed.hostname,
+      port: parseInt(parsed.port || '6379', 10),
+      password: parsed.password || undefined,
+      db: parsed.pathname ? parseInt(parsed.pathname.slice(1), 10) : 0,
+    };
+  } catch {
+    return {
+      host: 'localhost',
+      port: 6379,
+      password: undefined,
+      db: 0,
+    };
+  }
+};
+
+const redisConfig = parseRedisUrl(redisUrl);
+
+// Create Redis connection for BullMQ
+export const redisConnection: ConnectionOptions = {
+  host: redisConfig.host,
+  port: redisConfig.port,
+  password: redisConfig.password,
+  db: redisConfig.db,
+  maxRetriesPerRequest: 3,
+  enableReadyCheck: true,
+  enableOfflineQueue: false,
+  retryStrategy: (times: number) => {
+    const delay = Math.min(times * 50, 2000);
+    return delay;
+  },
+};
+
+// Optional: IORedis instance for direct Redis operations (caching, etc.)
+// Lazy initialization - only creates instance when needed
+let redisInstance: any = null;
+
+/**
+ * Get Redis instance for direct operations
+ * Returns null if ioredis is not installed
+ */
+export async function getRedis() {
+  if (redisInstance) {
+    return redisInstance;
+  }
+
+  try {
+    const { default: IORedis } = await import('ioredis');
+    
+    redisInstance = new IORedis({
+      ...redisConnection,
+      lazyConnect: true,
+    });
+
+    // Redis connection event handlers
+    redisInstance.on('connect', () => {
+      console.log('✅ Redis connected');
+    });
+
+    redisInstance.on('error', (err: Error) => {
+      console.error('❌ Redis connection error:', err);
+    });
+
+    redisInstance.on('close', () => {
+      console.log('⚠️ Redis connection closed');
+    });
+
+    // Connect to Redis
+    redisInstance.connect().catch((err: Error) => {
+      console.error('Failed to connect to Redis:', err);
+    });
+
+    return redisInstance;
+  } catch (error) {
+    // ioredis not installed - that's okay, BullMQ will handle Redis connections
+    if (process.env.NODE_ENV === 'development') {
+      console.warn('⚠️ ioredis not installed. Direct Redis operations unavailable.');
+      console.warn('   Install with: npm install ioredis @types/ioredis');
+    }
+    return null;
+  }
+}
+
+// For backward compatibility, export a getter
+export const redis = {
+  get: getRedis,
+};
+
+export const redisConfigValues = {
+  url: redisUrl,
+  host: redisConfig.host,
+  port: redisConfig.port,
+  db: redisConfig.db,
+  keyPrefix: process.env.REDIS_KEY_PREFIX || 'linkedin_saas:',
+  defaultTTL: parseInt(process.env.REDIS_DEFAULT_TTL || '3600', 10), // 1 hour
+};
+
+export default redisConnection;
