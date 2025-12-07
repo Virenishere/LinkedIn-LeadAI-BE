@@ -1,13 +1,16 @@
 import { Router } from "express";
-import adminRoutes from "../modules/auth/admin/admin.routes.js";
-import userRoutes from "../modules/auth/user/user.routes.js";
+import authRoutes from "../modules/auth/index.js";
 import linkedinRoutes from "../modules/linkedin/linkedin.routes.js";
+import billingRoutes from "../modules/billing/billing.routes.js";
+
 
 const router = Router();
 
-router.use("/admin", adminRoutes);
-router.use("/user", userRoutes);
+// ALL AUTH ROUTES
+router.use("/auth", authRoutes);
+
+// OTHER ROUTES
 router.use("/unipile", linkedinRoutes);
-router.use("/payment", linkedinRoutes);
+router.use("/billing", billingRoutes);
 
 export default router;

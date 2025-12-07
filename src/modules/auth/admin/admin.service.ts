@@ -1,45 +1,28 @@
+// src/modules/auth/admin/admin.service.ts
 import { prisma } from "../../../db/prisma/client.js";
 import { hashPassword, comparePassword, signAccessToken } from "../../../utils/auth.js";
 
 export class AdminService {
-  
-  // REGISTER ADMIN
   async register(data: { email: string; password: string }) {
-    const existingAdmin = await prisma.admin.findUnique({
-      where: { email: data.email },
+    const existing = await prisma.admin.findUnique({ where: { email: data.email } });
+    if (existing) throw new Error("Admin already exists");
+
+    const hashed = await hashPassword(data.password);
+    const admin = await prisma.admin.create({
+      data: { email: data.email, password: hashed },
     });
 
-    if (existingAdmin) {
-      throw new Error("Admin already exists");
-    }
-
-    const hashedPassword = await hashPassword(data.password);
-
-    const newAdmin = await prisma.admin.create({
-      data: {
-        email: data.email,
-        password: hashedPassword,
-      },
-    });
-
-    return newAdmin;
+    return admin;
   }
 
-  // LOGIN ADMIN
   async login(data: { email: string; password: string }) {
-    const admin = await prisma.admin.findUnique({
-      where: { email: data.email },
-    });
-
+    const admin = await prisma.admin.findUnique({ where: { email: data.email } });
     if (!admin) throw new Error("Invalid credentials");
 
-    const match = await comparePassword(data.password, admin.password);
+    const match = await comparePassword(data.password, admin.password!);
     if (!match) throw new Error("Invalid credentials");
 
-    const accessToken = signAccessToken({
-      sub: admin.id,
-      role: "ADMIN",
-    });
+    const accessToken = signAccessToken({ sub: admin.id, role: "ADMIN" });
 
     return { accessToken, admin };
   }

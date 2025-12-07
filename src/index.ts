@@ -47,7 +47,7 @@ app.get('/health', async (req, res) => {
   }
 });
 
-app.use('/api', routes);
+app.use('/api/v1', routes);
 
 app.use(errorHandler);
 

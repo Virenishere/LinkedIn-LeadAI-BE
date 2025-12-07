@@ -1,15 +1,27 @@
 import { Router } from 'express';
 import { userController } from './user.controller.js';
+import { authMiddleware } from '../../../middlewares/auth.middleware.js';
+import { allowRoles } from '../../../middlewares/rbac.middleware.js';
 
 const router = Router();
 
-// Signup flow
-router.get('/success', (req, res) => userController.sendSignupLink(req, res));
+// PUBLIC ROUTES
+router.get('/signup', (req, res) => userController.sendSignupLink(req, res));
 router.post('/complete-signup', (req, res) => userController.completeSignup(req, res));
-
-// Login + refresh + logout
 router.post('/login', (req, res) => userController.login(req, res));
 router.post('/refresh', (req, res) => userController.refresh(req, res));
-router.post('/logout', (req, res) => userController.logout(req, res));
+
+// PROTECTED USER ROUTES
+router.post(
+  '/logout',
+  authMiddleware(true), // must be logged in
+  allowRoles('USER', 'ADMIN'),
+  (req, res) => userController.logout(req, res),
+);
+
+// Example protected endpoint: user profile
+router.get('/profile', authMiddleware(true), allowRoles('USER', 'ADMIN'), (req, res) =>
+  res.json({ user: req.user }),
+);
 
 export default router;

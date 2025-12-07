@@ -1,20 +1,20 @@
-import { prisma } from '../../../db/prisma/client.js';
-import crypto from 'crypto';
+// src/modules/auth/user/user.service.ts
+import { prisma } from "../../../db/prisma/client.js";
+import crypto from "crypto";
 import {
   hashPassword,
   comparePassword,
   signAccessToken,
   signRefreshToken,
   verifyRefreshToken,
-} from '../../../utils/auth.js';
+} from "../../../utils/auth.js";
 import sendSignupEmail from "../../../utils/sendSignupEmail.js";
+import { tokenService } from "../tokens/token.service.js";
 
 export class UserService {
-  // ------------------------------
   // STEP 1 — SEND SIGNUP EMAIL
-  // ------------------------------
   async sendSignupLink(email: string) {
-    const signupToken = crypto.randomBytes(32).toString('hex');
+    const signupToken = crypto.randomBytes(32).toString("hex");
     const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
 
     let user = await prisma.user.findUnique({ where: { email } });
@@ -35,7 +35,7 @@ export class UserService {
           signupToken,
           signupTokenExpires: expiresAt,
           isVerified: false,
-          role: 'USER',
+          role: "USER",
         },
       });
     }
@@ -47,9 +47,7 @@ export class UserService {
     return { signupUrl, existingUser: !!user };
   }
 
-  // ------------------------------
   // STEP 2 — COMPLETE SIGNUP
-  // ------------------------------
   async completeSignup(data: { token: string; password: string; phone: string }) {
     const user = await prisma.user.findFirst({
       where: {
@@ -58,7 +56,7 @@ export class UserService {
       },
     });
 
-    if (!user) throw new Error('Invalid or expired token');
+    if (!user) throw new Error("Invalid or expired token");
 
     const hashed = await hashPassword(data.password);
 
@@ -73,74 +71,49 @@ export class UserService {
       },
     });
 
-    return { message: 'Signup completed successfully' };
+    return { message: "Signup completed successfully" };
   }
 
-  // ------------------------------
   // STEP 3 — LOGIN USER
-  // ------------------------------
   async login(data: { email: string; password: string }) {
     const user = await prisma.user.findUnique({
       where: { email: data.email },
     });
 
-    if (!user) throw new Error('Invalid credentials');
+    if (!user) throw new Error("Invalid credentials");
 
-    if (!user.password) throw new Error('Please complete signup first');
+    if (!user.password) throw new Error("Please complete signup first");
 
     const match = await comparePassword(data.password, user.password);
-    if (!match) throw new Error('Invalid credentials');
+    if (!match) throw new Error("Invalid credentials");
 
-    const accessToken = signAccessToken({ sub: user.id, role: 'USER' });
-    const refreshToken = signRefreshToken({ sub: user.id, role: 'USER' });
+    const accessToken = signAccessToken({ sub: user.id, role: user.role || "USER" });
+    const refreshToken = signRefreshToken({ sub: user.id, role: user.role || "USER" });
 
-    const hashed = crypto.createHash('sha256').update(refreshToken).digest('hex');
     const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
 
-    await prisma.refreshToken.create({
-      data: {
-        tokenHash: hashed,
-        userId: user.id,
-        expiresAt,
-      },
-    });
+    await tokenService.createRefreshToken(user.id, refreshToken, expiresAt);
 
     return { accessToken, refreshToken, user };
   }
 
-  // ------------------------------
   // STEP 4 — REFRESH TOKEN
-  // ------------------------------
-  async refresh(refreshToken: string) {
+  async refresh(refreshToken: string | undefined) {
+    if (!refreshToken) throw new Error("No token");
+
     const payload = verifyRefreshToken(refreshToken);
+    const dbToken = await tokenService.findByHash(refreshToken);
 
-    const hashed = crypto.createHash('sha256').update(refreshToken).digest('hex');
+    if (!dbToken) throw new Error("Invalid refresh token");
 
-    const dbToken = await prisma.refreshToken.findFirst({
-      where: { tokenHash: hashed },
-    });
-
-    if (!dbToken) throw new Error('Invalid refresh token');
-
-    const accessToken = signAccessToken({
-      sub: payload.sub,
-      role: 'USER',
-    });
-
+    const accessToken = signAccessToken({ sub: payload.sub, role: payload.role || "USER" });
     return { accessToken };
   }
 
-  // ------------------------------
   // STEP 5 — LOGOUT
-  // ------------------------------
   async logout(refreshToken?: string) {
     if (!refreshToken) return;
-
-    const hashed = crypto.createHash('sha256').update(refreshToken).digest('hex');
-
-    await prisma.refreshToken.deleteMany({
-      where: { tokenHash: hashed },
-    });
+    await tokenService.deleteRefreshToken(refreshToken);
   }
 }
 

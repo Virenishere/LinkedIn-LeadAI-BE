@@ -1,23 +1,7 @@
+// src/modules/auth/user/user.controller.ts
 import { Request, Response } from "express";
-import { z } from "zod";
+import { completeSignupSchema, loginSchema } from "./user.validation.js";
 import { userService } from "./user.service.js";
-
-const completeSignupSchema = z
-  .object({
-    token: z.string(),
-    password: z.string().min(8),
-    confirmPassword: z.string(),
-    phone: z.string().min(10),
-  })
-  .refine((data) => data.password === data.confirmPassword, {
-    message: "Passwords do not match",
-    path: ["confirmPassword"],
-  });
-
-const loginSchema = z.object({
-  email: z.string().email(),
-  password: z.string(),
-});
 
 const REFRESH_COOKIE = "jid";
 
@@ -25,8 +9,7 @@ export class UserController {
   // STEP 1 — SEND SIGNUP LINK
   async sendSignupLink(req: Request, res: Response) {
     try {
-      const email = req.query.email as string;
-
+      const email = (req.query.email as string) || req.body.email;
       if (!email) return res.status(400).json({ message: "Email is required" });
 
       const result = await userService.sendSignupLink(email);
@@ -36,10 +19,9 @@ export class UserController {
         signupUrl: result.signupUrl,
         existingUser: result.existingUser,
       });
-
     } catch (err: any) {
       console.error(err);
-      return res.status(500).json({ message: err.message });
+      return res.status(500).json({ message: err.message || "Server error" });
     }
   }
 
@@ -55,15 +37,10 @@ export class UserController {
       });
 
       return res.json(result);
-
     } catch (err: any) {
       console.error(err);
-
-      if (err.errors) {
-        return res.status(400).json({ errors: err.errors });
-      }
-
-      return res.status(500).json({ message: err.message });
+      if (err.errors) return res.status(400).json({ errors: err.errors });
+      return res.status(500).json({ message: err.message || "Server error" });
     }
   }
 
@@ -76,7 +53,7 @@ export class UserController {
 
       res.cookie(REFRESH_COOKIE, result.refreshToken, {
         httpOnly: true,
-        secure: false,
+        secure: process.env.NODE_ENV === "production",
         sameSite: "lax",
         maxAge: 7 * 24 * 60 * 60 * 1000,
       });
@@ -85,10 +62,9 @@ export class UserController {
         accessToken: result.accessToken,
         user: result.user,
       });
-
     } catch (err: any) {
       console.error(err);
-      return res.status(401).json({ message: err.message });
+      return res.status(401).json({ message: err.message || "Unauthorized" });
     }
   }
 
@@ -96,16 +72,13 @@ export class UserController {
   async refresh(req: Request, res: Response) {
     try {
       const token = req.cookies[REFRESH_COOKIE];
-
       if (!token) return res.status(401).json({ message: "No token" });
 
       const result = await userService.refresh(token);
-
       return res.json(result);
-
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
-      return res.status(401).json({ message: "Invalid refresh token" });
+      return res.status(401).json({ message: err.message || "Invalid refresh token" });
     }
   }
 
@@ -113,14 +86,12 @@ export class UserController {
   async logout(req: Request, res: Response) {
     try {
       const token = req.cookies[REFRESH_COOKIE];
-
       await userService.logout(token);
 
       res.clearCookie(REFRESH_COOKIE);
 
       return res.json({ ok: true });
-
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
       return res.status(500).json({ message: "Server error" });
     }
