@@ -3,6 +3,7 @@ import express from 'express';
 import { prisma } from './db/prisma/client.js';
 import routes from './routes/index.js';
 import { errorHandler } from './middlewares/error.middleware.js';
+import { limiter } from './middlewares/rateLimit.middleware.js';
 import cors from 'cors';
 import cookieParser from 'cookie-parser';
 
@@ -12,6 +13,7 @@ const PORT = process.env.PORT || 8000;
 // MIDDLEWARES -------------------
 app.use(express.json());
 app.use(cookieParser());
+app.use(limiter);
 
 app.use(
   cors({
