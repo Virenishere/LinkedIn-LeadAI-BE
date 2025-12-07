@@ -8,5 +8,6 @@ const router = Router();
 router.use("/admin", adminRoutes);
 router.use("/user", userRoutes);
 router.use("/unipile", linkedinRoutes);
+router.use("/payment", linkedinRoutes);
 
 export default router;
