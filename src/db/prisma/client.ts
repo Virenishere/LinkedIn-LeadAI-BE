@@ -2,7 +2,7 @@ import 'dotenv/config';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import Prisma from '@prisma/client';
+import { PrismaClient } from '../../generated/prisma/index.js';
 
 import { Pool } from 'pg';
 import { PrismaPg } from '@prisma/adapter-pg';
@@ -12,8 +12,6 @@ let connectionString = process.env.DATABASE_URL;
 if (!connectionString) {
   throw new Error('DATABASE_URL environment variable is not set');
 }
-
-const { PrismaClient } = Prisma;
 
 // Remove sslmode from connection string as we'll handle SSL in Pool config
 // This prevents conflicts between connection string SSL settings and Pool SSL config

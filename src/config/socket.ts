@@ -1,4 +1,4 @@
-import { Server as SocketIOServer } from 'socket.io';
+import { Server as SocketIOServer, Socket } from 'socket.io';
 import type { Server as HTTPServer } from 'http';
 import type { Express } from 'express';
 
@@ -20,7 +20,7 @@ const clientUrls = process.env.CLIENT_URL?.split(',').map(url => url.trim()) || 
 
 export const socketConfig: SocketConfig = {
   cors: {
-    origin: clientUrls.length === 1 ? clientUrls[0] : clientUrls,
+    origin: clientUrls.length === 1 ? clientUrls[0]! : clientUrls,
     credentials: true,
   },
   path: '/socket.io',
@@ -46,7 +46,7 @@ export function initializeSocket(server: HTTPServer): SocketIOServer {
   });
 
   // Authentication middleware
-  io.use((socket, next) => {
+  io.use((socket: Socket, next: (err?: Error) => void) => {
     const token = socket.handshake.auth.token || socket.handshake.headers.authorization?.replace('Bearer ', '');
     
     if (!token) {
@@ -58,7 +58,7 @@ export function initializeSocket(server: HTTPServer): SocketIOServer {
     next();
   });
 
-  io.on('connection', (socket) => {
+  io.on('connection', (socket: Socket) => {
     console.log(`✅ Socket connected: ${socket.id}`);
 
     // Join tenant room for multi-tenancy
@@ -77,11 +77,11 @@ export function initializeSocket(server: HTTPServer): SocketIOServer {
       }
     });
 
-    socket.on('disconnect', (reason) => {
+    socket.on('disconnect', (reason: string) => {
       console.log(`⚠️ Socket disconnected: ${socket.id}, reason: ${reason}`);
     });
 
-    socket.on('error', (error) => {
+    socket.on('error', (error: Error) => {
       console.error(`❌ Socket error for ${socket.id}:`, error);
     });
   });

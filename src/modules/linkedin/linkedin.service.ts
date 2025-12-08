@@ -6,6 +6,10 @@ class LinkedInService {
   async connectLinkedIn(data: ConnectLinkedInInput, userId?: string) {
     const { username, password } = data;
 
+    if (!unipile) {
+      throw new Error("Unipile client is not configured. Please check UNIPILE_DSN and UNIPILE_ACCESS_TOKEN environment variables.");
+    }
+
     try {
       // Connect LinkedIn account via Unipile
       const linked = await unipile.account.connectLinkedin({
@@ -13,28 +17,28 @@ class LinkedInService {
         password,
       });
 
-      if (!linked?.accountId) {
+      if (!linked?.account_id) {
         throw new Error("Failed to connect LinkedIn account: No account ID returned");
       }
 
       // Store or update LinkedIn account in database
       const linkedInAccount = await prisma.linkedInAccount.upsert({
-        where: { unipileId: linked.accountId },
+        where: { unipileId: linked.account_id },
         update: {
           profileName: username,
-          userId: userId || undefined,
+          ...(userId && { userId }),
           isActive: true,
         },
         create: {
-          unipileId: linked.accountId,
+          unipileId: linked.account_id,
           profileName: username,
-          userId: userId || undefined,
+          ...(userId && { userId }),
           isActive: true,
         },
       });
 
       return {
-        accountId: linked.accountId,
+        accountId: linked.account_id,
         linkedInAccount,
         ...linked,
       };

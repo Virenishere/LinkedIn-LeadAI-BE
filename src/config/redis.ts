@@ -64,7 +64,10 @@ export async function getRedis() {
     const { default: IORedis } = await import('ioredis');
     
     redisInstance = new IORedis({
-      ...redisConnection,
+      host: redisConfig.host,
+      port: redisConfig.port,
+      ...(redisConfig.password && { password: redisConfig.password }),
+      db: redisConfig.db,
       lazyConnect: true,
     });
 
