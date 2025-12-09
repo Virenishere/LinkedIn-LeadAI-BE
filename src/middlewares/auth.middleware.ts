@@ -1,15 +1,21 @@
-import { Request, Response, NextFunction } from "express";
+import { Request, Response, NextFunction, RequestHandler } from "express";
 import { verifyAccessToken } from "../utils/auth.js";
 
 export interface AuthRequest extends Request {
   user?: {
     id: string;
     role: string;
+    tenantId: string;
+    email: string;
   };
 }
 
-export function authMiddleware(required = true) {
-  return (req: AuthRequest, res: Response, next: NextFunction) => {
+/**
+ * Authentication Middleware
+ * Verifies JWT token and attaches user context to request
+ */
+export function authMiddleware(required = true): RequestHandler {
+  return (req: Request, res: Response, next: NextFunction) => {
     try {
       const authHeader = req.headers.authorization;
 
@@ -27,9 +33,11 @@ export function authMiddleware(required = true) {
 
       const payload = verifyAccessToken(token);
 
-      req.user = {
+      (req as AuthRequest).user = {
         id: payload.sub,
-        role: payload.role
+        role: payload.role,
+        tenantId: payload.tenantId,
+        email: payload.email,
       };
 
       next();
@@ -47,3 +55,6 @@ export function authMiddleware(required = true) {
     }
   };
 }
+
+// Alias for consistency with the codebase
+export const authenticateToken = authMiddleware(true);

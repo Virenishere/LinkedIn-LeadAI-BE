@@ -1,16 +1,47 @@
-import { Router } from "express";
-import authRoutes from "../modules/auth/index.js";
-import linkedinRoutes from "../modules/linkedin/linkedin.routes.js";
-import billingRoutes from "../modules/billing/billing.routes.js";
+import { Router } from 'express';
 
+// Auth routes
+import authRoutes from '../modules/auth/index.js';
+
+// Module routes
+import linkedinRoutes from '../modules/linkedin/linkedin.routes.js';
+import billingRoutes from '../modules/billing/billing.routes.js';
+import prospectRoutes from '../modules/prospects/prospect.routes.js';
+import scraperRoutes from './v1/scraper.routes.js';
+import connectionRoutes from './v1/connections.routes.js';
+import sequencerRoutes from './v1/sequencer.routes.js';
+import aiRoutes from '../modules/ai/ai.routes.js';
+import analyticsRoutes from '../modules/analytics/analytics.routes.js';
+import webhookRoutes from '../modules/webhooks/webhook.routes.js';
+import tenantRoutes from '../modules/tenants/tenant.routes.js';
+import enrichmentRoutes from '../modules/enrichment/enrichment.routes.js';
 
 const router = Router();
 
-// ALL AUTH ROUTES
-router.use("/auth", authRoutes);
+// ============================================================================
+// API V1 Routes
+// ============================================================================
 
-// OTHER ROUTES
-router.use("/unipile", linkedinRoutes);
-router.use("/billing", billingRoutes);
+// Auth (no /v1 prefix for auth)
+router.use('/auth', authRoutes);
+
+// Tenant Management
+router.use('/tenants', tenantRoutes);
+
+// LinkedIn/Unipile Integration
+router.use('/unipile', linkedinRoutes);
+
+// Core Modules
+router.use('/prospects', prospectRoutes);
+router.use('/scraper', scraperRoutes);
+router.use('/connections', connectionRoutes);
+router.use('/enrichment', enrichmentRoutes);
+router.use('/sequencer', sequencerRoutes);
+router.use('/ai', aiRoutes);
+router.use('/analytics', analyticsRoutes);
+router.use('/billing', billingRoutes);
+
+// Webhooks (no auth required)
+router.use('/webhooks', webhookRoutes);
 
 export default router;

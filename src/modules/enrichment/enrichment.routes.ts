@@ -1,1 +1,22 @@
-//comments
+import { Router } from 'express';
+import { authMiddleware } from '../../middlewares/auth.middleware.js';
+import * as enrichmentController from './enrichment.controller.js';
+
+const router = Router();
+
+// All routes require authentication
+router.use(authMiddleware());
+
+/**
+ * POST /api/v1/enrichment/enrich
+ * Trigger enrichment for a prospect
+ */
+router.post('/enrich', enrichmentController.enrichProspect);
+
+/**
+ * POST /api/v1/enrichment/batch
+ * Batch enrich multiple prospects
+ */
+router.post('/batch', enrichmentController.batchEnrich);
+
+export default router;

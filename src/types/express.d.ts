@@ -6,6 +6,8 @@ declare global {
       user?: {
         id: string;
         role: string;
+        tenantId: string;
+        email: string;
       };
     }
   }

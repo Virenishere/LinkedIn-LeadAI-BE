@@ -776,121 +776,855 @@ NGROK_AUTH_TOKEN="your-ngrok-token"
 
 ---
 
-## 🛣️ API Routes
+## 🛣️ API Routes & Endpoints
 
-### Route Structure
-
+### Base URL
 ```
-/api/
-├── /v1/
-│   ├── /auth/                    # Authentication
-│   │   ├── POST   /register
-│   │   ├── POST   /login
-│   │   ├── POST   /refresh
-│   │   ├── POST   /logout
-│   │   └── GET    /me
-│   │
-│   ├── /admin/                   # Admin endpoints
-│   │   ├── POST   /login
-│   │   ├── GET    /tenants
-│   │   ├── GET    /users
-│   │   └── GET    /analytics
-│   │
-│   ├── /tenants/                 # Tenant management
-│   │   ├── GET    /
-│   │   ├── POST   /
-│   │   ├── GET    /:id
-│   │   ├── PATCH  /:id
-│   │   └── DELETE /:id
-│   │
-│   ├── /linkedin/                # LinkedIn integration
-│   │   ├── GET    /accounts
-│   │   ├── POST   /accounts/connect
-│   │   ├── DELETE /accounts/:id
-│   │   ├── GET    /sync
-│   │   └── POST   /test-connection
-│   │
-│   ├── /prospects/               # Prospect management
-│   │   ├── GET    /              # List prospects (with filters)
-│   │   ├── POST   /              # Create prospect manually
-│   │   ├── GET    /:id
-│   │   ├── PATCH  /:id
-│   │   ├── DELETE /:id
-│   │   ├── POST   /:id/enrich    # Trigger AI enrichment
-│   │   └── POST   /bulk-import   # Bulk CSV import
-│   │
-│   ├── /scraper/                 # Sales Navigator scraper
-│   │   ├── POST   /start         # Start scraping job
-│   │   ├── GET    /status/:jobId
-│   │   ├── GET    /history
-│   │   └── POST   /stop/:jobId
-│   │
-│   ├── /connections/             # Connection requests
-│   │   ├── POST   /send          # Send connection request
-│   │   ├── POST   /bulk-send     # Bulk send
-│   │   ├── GET    /status
-│   │   └── POST   /sync-accepted # Manual sync
-│   │
-│   ├── /campaigns/               # Campaign management
-│   │   ├── GET    /
-│   │   ├── POST   /
-│   │   ├── GET    /:id
-│   │   ├── PATCH  /:id
-│   │   ├── DELETE /:id
-│   │   ├── POST   /:id/start
-│   │   └── POST   /:id/pause
-│   │
-│   ├── /messages/                # Message management
-│   │   ├── GET    /              # List messages
-│   │   ├── POST   /              # Create/schedule message
-│   │   ├── GET    /:id
-│   │   ├── PATCH  /:id           # Edit scheduled message
-│   │   ├── DELETE /:id           # Cancel scheduled message
-│   │   └── POST   /:id/approve   # Approve AI-generated message
-│   │
-│   ├── /conversations/           # Conversation threads
-│   │   ├── GET    /              # List conversations
-│   │   ├── GET    /:id
-│   │   ├── GET    /:id/messages
-│   │   └── PATCH  /:id/status
-│   │
-│   ├── /ai/                      # AI services
-│   │   ├── POST   /analyze-profile
-│   │   ├── POST   /generate-message
-│   │   └── POST   /analyze-reply
-│   │
-│   ├── /analytics/               # Analytics & reporting
-│   │   ├── GET    /dashboard     # KPI overview
-│   │   ├── GET    /pipeline      # Pipeline metrics
-│   │   ├── GET    /messages      # Message performance
-│   │   ├── GET    /campaigns/:id/stats
-│   │   └── GET    /export        # CSV export
-│   │
-│   └── /billing/                 # Billing & subscriptions
-│       ├── GET    /plans
-│       ├── POST   /checkout
-│       ├── GET    /subscription
-│       ├── POST   /cancel
-│       └── GET    /usage
-│
-└── /webhooks/                    # Webhook endpoints (no auth)
-    ├── POST   /unipile           # Unipile webhook
-    └── POST   /stripe            # Stripe webhook
+Development: http://localhost:8000/api/v1
+Production: https://your-domain.com/api/v1
 ```
 
-### Authentication Flow
+---
 
-```typescript
-// All protected routes require:
-Headers: {
-  Authorization: "Bearer <access_token>"
-}
+## 📚 Complete API Documentation
 
-// Token refresh:
-POST /api/v1/auth/refresh
-Body: {
-  refreshToken: "..."
+### 🔐 Authentication
+
+All protected routes require JWT token in Authorization header:
+```bash
+Authorization: Bearer <access_token>
+```
+
+#### **POST /auth/user/register**
+Register a new user and tenant
+
+**Request:**
+```json
+{
+  "email": "user@example.com",
+  "password": "SecurePass123!",
+  "firstName": "John",
+  "lastName": "Doe",
+  "tenantName": "Acme Inc"
 }
+```
+
+**Response:**
+```json
+{
+  "success": true,
+  "data": {
+    "user": { "id": "uuid", "email": "user@example.com" },
+    "tenant": { "id": "uuid", "name": "Acme Inc" },
+    "accessToken": "eyJ...",
+    "refreshToken": "eyJ..."
+  }
+}
+```
+
+---
+
+#### **POST /auth/user/login**
+User login
+
+**Request:**
+```json
+{
+  "email": "user@example.com",
+  "password": "SecurePass123!"
+}
+```
+
+**Response:**
+```json
+{
+  "success": true,
+  "data": {
+    "user": { "id": "uuid", "email": "user@example.com", "role": "OWNER" },
+    "accessToken": "eyJ...",
+    "refreshToken": "eyJ..."
+  }
+}
+```
+
+---
+
+#### **POST /auth/user/refresh**
+Refresh access token
+
+**Request:**
+```json
+{
+  "refreshToken": "eyJ..."
+}
+```
+
+**Response:**
+```json
+{
+  "success": true,
+  "data": {
+    "accessToken": "eyJ...",
+    "refreshToken": "eyJ..."
+  }
+}
+```
+
+---
+
+#### **POST /auth/user/logout**
+Logout user (invalidates refresh token)
+
+**Headers:** `Authorization: Bearer <token>`
+
+**Response:**
+```json
+{
+  "success": true,
+  "message": "Logged out successfully"
+}
+```
+
+---
+
+### 🔗 LinkedIn Integration (Unipile)
+
+#### **POST /unipile/connect**
+Connect LinkedIn account via Unipile
+
+**Headers:** `Authorization: Bearer <token>`
+
+**Request:**
+```json
+{
+  "username": "linkedin@email.com",
+  "password": "LinkedInPass123"
+}
+```
+
+**Response:**
+```json
+{
+  "success": true,
+  "data": {
+    "accountId": "unipile_account_id",
+    "linkedInAccount": {
+      "id": "uuid",
+      "unipileId": "unipile_account_id",
+      "profileName": "linkedin@email.com",
+      "isActive": true
+    }
+  }
+}
+```
+
+**Purpose:** Connects a LinkedIn account through Unipile's API for automation. The account_id is stored securely and used for all LinkedIn operations.
+
+---
+
+#### **GET /unipile/accounts**
+Get all LinkedIn accounts for tenant
+
+**Headers:** `Authorization: Bearer <token>`
+
+**Response:**
+```json
+{
+  "success": true,
+  "data": [
+    {
+      "id": "uuid",
+      "unipileId": "unipile_id",
+      "profileName": "John Doe",
+      "isActive": true,
+      "status": "OK",
+      "lastSyncAt": "2025-01-15T10:00:00Z"
+    }
+  ]
+}
+```
+
+---
+
+### 👤 Prospect Management
+
+#### **GET /prospects**
+List prospects with filters and pagination
+
+**Headers:** `Authorization: Bearer <token>`
+
+**Query Parameters:**
+- `status` - Filter by status (SCRAPED, ENRICHED, CONNECTION_PENDING, CONNECTED, MESSAGE_1_SENT, MESSAGE_2_SENT, MESSAGE_3_SENT, REPLIED, NOT_INTERESTED, BOUNCED)
+- `campaignId` - Filter by campaign
+- `search` - Search by name, company, or position
+- `page` - Page number (default: 1)
+- `limit` - Items per page (default: 20)
+
+**Example:** `GET /prospects?status=CONNECTED&page=1&limit=20`
+
+**Response:**
+```json
+{
+  "success": true,
+  "data": {
+    "prospects": [
+      {
+        "id": "uuid",
+        "fullName": "Jane Smith",
+        "company": "Tech Corp",
+        "position": "VP of Sales",
+        "status": "CONNECTED",
+        "linkedInUrl": "https://linkedin.com/in/janesmith",
+        "connectionAcceptedAt": "2025-01-14T15:30:00Z",
+        "campaign": { "id": "uuid", "name": "Q1 Outreach" }
+      }
+    ],
+    "pagination": {
+      "page": 1,
+      "limit": 20,
+      "total": 150,
+      "totalPages": 8
+    }
+  }
+}
+```
+
+**Purpose:** Main CRM view showing all prospects with their current status in the automation funnel.
+
+---
+
+#### **GET /prospects/:id**
+Get single prospect with full details
+
+**Headers:** `Authorization: Bearer <token>`
+
+**Response:**
+```json
+{
+  "success": true,
+  "data": {
+    "id": "uuid",
+    "fullName": "Jane Smith",
+    "firstName": "Jane",
+    "lastName": "Smith",
+    "headline": "VP of Sales at Tech Corp",
+    "company": "Tech Corp",
+    "position": "VP of Sales",
+    "location": "San Francisco, CA",
+    "linkedInUrl": "https://linkedin.com/in/janesmith",
+    "status": "MESSAGE_1_SENT",
+    "profileSummary": "AI-generated summary...",
+    "painPoints": ["Scaling challenges", "Lead generation"],
+    "interests": ["SaaS growth", "Sales automation"],
+    "enrichedAt": "2025-01-14T10:00:00Z",
+    "messages": [
+      {
+        "id": "uuid",
+        "sequence": 1,
+        "body": "Hi Jane, thanks for connecting!",
+        "status": "SENT",
+        "sentAt": "2025-01-14T16:00:00Z"
+      }
+    ],
+    "conversations": []
+  }
+}
+```
+
+---
+
+#### **POST /prospects**
+Create prospect manually
+
+**Headers:** `Authorization: Bearer <token>`
+
+**Request:**
+```json
+{
+  "linkedInAccountId": "uuid",
+  "firstName": "John",
+  "lastName": "Doe",
+  "linkedInUrl": "https://linkedin.com/in/johndoe",
+  "company": "Startup Inc",
+  "position": "CEO",
+  "headline": "CEO & Founder at Startup Inc",
+  "location": "New York, NY",
+  "campaignId": "uuid" // optional
+}
+```
+
+**Response:**
+```json
+{
+  "success": true,
+  "data": {
+    "id": "uuid",
+    "fullName": "John Doe",
+    "status": "SCRAPED"
+  }
+}
+```
+
+---
+
+#### **PATCH /prospects/:id**
+Update prospect
+
+**Headers:** `Authorization: Bearer <token>`
+
+**Request:**
+```json
+{
+  "notes": "Follow up next week",
+  "tags": ["high-priority", "enterprise"],
+  "status": "NOT_INTERESTED"
+}
+```
+
+---
+
+#### **DELETE /prospects/:id**
+Delete prospect
+
+**Headers:** `Authorization: Bearer <token>`
+
+**Response:**
+```json
+{
+  "success": true,
+  "message": "Prospect deleted"
+}
+```
+
+---
+
+#### **POST /prospects/:id/enrich**
+Trigger AI enrichment for prospect
+
+**Headers:** `Authorization: Bearer <token>`
+
+**Response:**
+```json
+{
+  "success": true,
+  "data": {
+    "jobId": "job_uuid",
+    "prospectId": "uuid",
+    "status": "queued",
+    "message": "Enrichment job queued"
+  }
+}
+```
+
+**Purpose:** Uses OpenAI to analyze the prospect's LinkedIn profile and generate pain points, interests, and a professional summary for personalized outreach.
+
+---
+
+#### **POST /prospects/bulk-import**
+Bulk import prospects from CSV
+
+**Headers:** `Authorization: Bearer <token>`
+
+**Request:**
+```json
+{
+  "linkedInAccountId": "uuid",
+  "prospects": [
+    {
+      "firstName": "Alice",
+      "lastName": "Johnson",
+      "linkedInUrl": "https://linkedin.com/in/alice",
+      "company": "Corp A",
+      "position": "Director"
+    }
+  ]
+}
+```
+
+**Response:**
+```json
+{
+  "success": true,
+  "data": {
+    "created": 48,
+    "failed": 2,
+    "errors": [
+      { "prospect": {...}, "error": "Duplicate LinkedIn URL" }
+    ]
+  }
+}
+```
+
+---
+
+### 🔍 Sales Navigator Scraper
+
+#### **POST /scraper/start**
+Start Sales Navigator scraping job
+
+**Headers:** `Authorization: Bearer <token>`
+
+**Request:**
+```json
+{
+  "linkedInAccountId": "uuid",
+  "keywords": "VP Sales SaaS",
+  "location": "San Francisco Bay Area",
+  "limit": 50,
+  "campaignId": "uuid" // optional
+}
+```
+
+**Response:**
+```json
+{
+  "success": true,
+  "data": {
+    "jobId": "job_12345",
+    "status": "queued",
+    "message": "Scraping job started"
+  }
+}
+```
+
+**Purpose:** Initiates automated LinkedIn Sales Navigator search to find prospects matching criteria. Results are automatically deduplicated and stored in the database.
+
+---
+
+#### **GET /scraper/status/:jobId**
+Get scraping job status
+
+**Headers:** `Authorization: Bearer <token>`
+
+**Response:**
+```json
+{
+  "success": true,
+  "data": {
+    "jobId": "job_12345",
+    "status": "completed",
+    "progress": 100,
+    "result": {
+      "totalScraped": 50,
+      "newProspects": 48,
+      "duplicates": 2
+    }
+  }
+}
+```
+
+---
+
+#### **GET /scraper/history**
+Get scraping history
+
+**Headers:** `Authorization: Bearer <token>`
+
+**Query:** `?limit=10`
+
+**Response:**
+```json
+{
+  "success": true,
+  "data": [
+    {
+      "jobId": "job_12345",
+      "status": "completed",
+      "result": { "totalScraped": 50 },
+      "timestamp": 1705320000000
+    }
+  ]
+}
+```
+
+---
+
+### 🤝 Connection Requests
+
+#### **POST /connections/send**
+Send connection request to a prospect
+
+**Headers:** `Authorization: Bearer <token>`
+
+**Request:**
+```json
+{
+  "linkedInAccountId": "uuid",
+  "prospectId": "uuid",
+  "message": "Hi! I'd love to connect and learn about your work." // optional
+}
+```
+
+**Response:**
+```json
+{
+  "success": true,
+  "data": {
+    "jobId": "job_uuid",
+    "status": "queued",
+    "estimatedSendTime": "2025-01-15T10:05:00Z",
+    "message": "Connection request queued"
+  }
+}
+```
+
+**Purpose:** Sends LinkedIn connection invites with intelligent rate limiting (13-15/hour) and random delays (3-5 min) to mimic human behavior and avoid LinkedIn restrictions.
+
+---
+
+#### **POST /connections/bulk-send**
+Send bulk connection requests
+
+**Headers:** `Authorization: Bearer <token>`
+
+**Request:**
+```json
+{
+  "linkedInAccountId": "uuid",
+  "prospectIds": ["uuid1", "uuid2", "uuid3"],
+  "message": "Optional connection message"
+}
+```
+
+**Response:**
+```json
+{
+  "success": true,
+  "data": [
+    { "prospectId": "uuid1", "success": true, "jobId": "job_1" },
+    { "prospectId": "uuid2", "success": false, "error": "Daily limit reached" }
+  ]
+}
+```
+
+---
+
+#### **GET /connections/status**
+Get connection status and metrics
+
+**Headers:** `Authorization: Bearer <token>`
+
+**Response:**
+```json
+{
+  "success": true,
+  "data": {
+    "sentToday": 12,
+    "pending": 45,
+    "totalSent": 234,
+    "accepted": 87,
+    "acceptanceRate": "37.18",
+    "remainingToday": 3
+  }
+}
+```
+
+---
+
+#### **POST /connections/sync-accepted**
+Manually sync accepted connections
+
+**Headers:** `Authorization: Bearer <token>`
+
+**Request:**
+```json
+{
+  "linkedInAccountId": "uuid"
+}
+```
+
+**Response:**
+```json
+{
+  "success": true,
+  "data": {
+    "totalConnections": 150,
+    "updatedProspects": 8
+  }
+}
+```
+
+**Purpose:** Checks LinkedIn for accepted connection requests and updates prospect statuses. Normally runs automatically every 6 hours via cron job.
+
+---
+
+### 🤖 AI Services
+
+#### **POST /ai/analyze-profile**
+Analyze prospect profile with AI
+
+**Headers:** `Authorization: Bearer <token>`
+
+**Request:**
+```json
+{
+  "prospectId": "uuid"
+}
+```
+
+**Response:**
+```json
+{
+  "success": true,
+  "data": {
+    "summary": "Experienced VP of Sales with 10+ years in SaaS...",
+    "painPoints": [
+      "Scaling outbound sales operations",
+      "Lead quality and conversion challenges",
+      "Team productivity and automation needs"
+    ],
+    "interests": [
+      "Sales automation tools",
+      "Revenue operations",
+      "B2B SaaS growth strategies"
+    ]
+  }
+}
+```
+
+**Purpose:** Uses OpenAI (GPT-4 or DeepSeek) to analyze LinkedIn profiles and generate insights for personalized messaging.
+
+---
+
+#### **POST /ai/generate-message**
+Generate personalized AI message
+
+**Headers:** `Authorization: Bearer <token>`
+
+**Request:**
+```json
+{
+  "prospectId": "uuid",
+  "sequence": 1,
+  "tone": "PROFESSIONAL" // CASUAL, PROFESSIONAL, FRIENDLY
+}
+```
+
+**Response:**
+```json
+{
+  "success": true,
+  "data": {
+    "message": "Hi Jane! Thanks for connecting. I noticed your work scaling sales at Tech Corp - I'd love to hear about the challenges you're tackling in outbound right now."
+  }
+}
+```
+
+---
+
+### 📧 Message Sequencer
+
+#### **POST /sequencer/start**
+Start automated message sequence for a prospect
+
+**Headers:** `Authorization: Bearer <token>`
+
+**Request:**
+```json
+{
+  "prospectId": "uuid",
+  "campaignId": "uuid", // optional
+  "useAI": true,
+  "tone": "PROFESSIONAL"
+}
+```
+
+**Response:**
+```json
+{
+  "success": true,
+  "data": {
+    "prospectId": "uuid",
+    "messagesCreated": 3,
+    "messages": [
+      { "id": "uuid", "sequence": 1, "scheduledFor": "2025-01-15T10:00:00Z", "status": "SCHEDULED" },
+      { "id": "uuid", "sequence": 2, "scheduledFor": "2025-01-18T10:00:00Z", "status": "SCHEDULED" },
+      { "id": "uuid", "sequence": 3, "scheduledFor": "2025-01-22T10:00:00Z", "status": "SCHEDULED" }
+    ]
+  }
+}
+```
+
+**Purpose:** Automatically generates and schedules 3 follow-up messages (typically at 0, 3, and 7 days). Sequence stops automatically if prospect replies.
+
+---
+
+#### **POST /sequencer/pause**
+Pause message sequence
+
+**Headers:** `Authorization: Bearer <token>`
+
+**Request:**
+```json
+{
+  "prospectId": "uuid"
+}
+```
+
+---
+
+#### **POST /sequencer/resume**
+Resume paused sequence
+
+**Headers:** `Authorization: Bearer <token>`
+
+**Request:**
+```json
+{
+  "prospectId": "uuid"
+}
+```
+
+---
+
+#### **GET /sequencer/status/:prospectId**
+Get sequence status
+
+**Headers:** `Authorization: Bearer <token>`
+
+**Response:**
+```json
+{
+  "success": true,
+  "data": {
+    "prospectId": "uuid",
+    "totalMessages": 3,
+    "messages": [
+      { "sequence": 1, "status": "SENT", "sentAt": "2025-01-15T10:00:00Z" },
+      { "sequence": 2, "status": "SCHEDULED", "scheduledFor": "2025-01-18T10:00:00Z" },
+      { "sequence": 3, "status": "CANCELLED" }
+    ]
+  }
+}
+```
+
+---
+
+### 📊 Analytics & Reporting
+
+#### **GET /analytics/dashboard**
+Get KPI dashboard overview
+
+**Headers:** `Authorization: Bearer <token>`
+
+**Response:**
+```json
+{
+  "success": true,
+  "data": {
+    "totalProspects": 500,
+    "connectionsSent": 234,
+    "connectionAccepted": 87,
+    "acceptanceRate": 37.2,
+    "messagesSent": 150,
+    "repliesReceived": 23,
+    "replyRate": 15.3,
+    "pipelineByStatus": {
+      "SCRAPED": 50,
+      "ENRICHED": 30,
+      "CONNECTION_PENDING": 45,
+      "CONNECTED": 87,
+      "MESSAGE_1_SENT": 60,
+      "MESSAGE_2_SENT": 40,
+      "MESSAGE_3_SENT": 25,
+      "REPLIED": 23
+    }
+  }
+}
+```
+
+---
+
+### 🪝 Webhooks (No Authentication Required)
+
+#### **POST /webhooks/unipile**
+Unipile webhook endpoint for LinkedIn events
+
+**Request (from Unipile):**
+```json
+{
+  "type": "MESSAGE_RECEIVED",
+  "account_id": "unipile_account_id",
+  "provider": "linkedin",
+  "object": {
+    "message_id": "msg_123",
+    "thread_id": "thread_abc",
+    "sender": {
+      "profile_url": "https://linkedin.com/in/prospect"
+    },
+    "text": "Thanks for reaching out! I'd love to learn more."
+  }
+}
+```
+
+**Purpose:** Receives real-time events from Unipile:
+- `MESSAGE_RECEIVED` - Prospect replied (updates status to REPLIED, stops sequence)
+- `CONNECTION_ACCEPTED` - Connection accepted (updates prospect status)
+- `ACCOUNT_STATUS_CHANGED` - LinkedIn account status changed
+- `MESSAGE_SENT` - Message delivery confirmation
+
+**Webhook URL to configure in Unipile:** `https://yourdomain.com/api/v1/webhooks/unipile`
+
+---
+
+### 🔐 Security Features
+
+1. **Multi-Tenant Isolation**: Every API request is filtered by `tenantId` from JWT token
+2. **Rate Limiting**: Global and per-account rate limits to prevent abuse
+3. **Token Encryption**: Unipile tokens stored encrypted in database
+4. **RBAC**: Role-based access control (OWNER, ADMIN, OPERATOR)
+5. **Webhook Signature Verification**: Validates Unipile/Stripe webhook authenticity
+
+---
+
+### ⏱️ Automated Background Jobs
+
+| Job | Trigger | Purpose |
+|-----|---------|---------|
+| **Scraper Worker** | Queue | Scrapes LinkedIn Sales Navigator |
+| **Connection Worker** | Queue + Delay | Sends connection requests with rate limiting |
+| **Enrichment Worker** | Queue | AI profile analysis |
+| **Message Worker** | Queue + Schedule | Sends scheduled messages |
+| **Sequencer Worker** | Queue | Manages message sequences |
+| **Connection Sync Cron** | Every 6 hours | Syncs accepted connections |
+| **Webhook Cleanup Cron** | Daily 3 AM | Deletes old webhook events |
+| **Usage Limits Cron** | Daily midnight | Checks tenant usage limits |
+
+---
+
+### 📈 Typical User Flow
+
+1. **Onboarding**: User registers → Creates tenant → Connects LinkedIn via Unipile
+2. **Prospecting**: User starts Sales Navigator scrape → System finds 50 prospects
+3. **Enrichment**: AI analyzes all prospects (pain points, interests)
+4. **Connection**: System sends connection requests (13-15/hour, random delays)
+5. **Accepted Connections**: Webhook updates prospect status to CONNECTED
+6. **Message Sequence**: System auto-starts 3-message sequence (Day 0, 3, 7)
+7. **Reply Detection**: Prospect replies → Webhook updates status → Sequence stops
+8. **Analytics**: User views dashboard to track conversion rates
+
+---
+
+### 🚀 Quick Start
+
+```bash
+# 1. Install dependencies
+npm install
+
+# 2. Setup environment variables
+cp .env.example .env
+# Edit .env with your credentials
+
+# 3. Run Prisma migrations
+npm run prisma:migrate
+
+# 4. Start server
+npm run dev
+
+# 5. Start workers (separate terminal)
+node dist/workers/index.js
+
+# Server running at http://localhost:8000
 ```
 
 ---

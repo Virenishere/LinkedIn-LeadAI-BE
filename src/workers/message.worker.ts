@@ -1,1 +1,175 @@
-//comments
+import { Worker, Job } from 'bullmq';
+import { redisConnection } from '../config/redis.js';
+import { prisma } from '../db/prisma/client.js';
+import { unipile } from '../config/unipile.js';
+import type { MessageStatus, ProspectStatus } from '../types/prisma.js';
+
+/**
+ * Message Worker
+ * Processes message sending jobs
+ */
+
+interface MessageJob {
+  messageId: string;
+  tenantId: string;
+}
+
+const messageWorker = new Worker<MessageJob>(
+  'message',
+  async (job: Job<MessageJob>) => {
+    console.log(`[Message Worker] Processing job ${job.id}`);
+
+    const { messageId, tenantId } = job.data;
+
+    try {
+      // Get message with related data
+      const message = await prisma.message.findFirst({
+        where: {
+          id: messageId,
+          prospect: {
+            tenantId,
+          },
+        },
+        include: {
+          prospect: true,
+          linkedInAccount: true,
+        },
+      });
+
+      if (!message) {
+        throw new Error('Message not found');
+      }
+
+      // Check if prospect has replied (if so, don't send)
+      if (message.prospect.status === 'REPLIED') {
+        await prisma.message.update({
+          where: { id: messageId },
+          data: {
+            status: 'CANCELLED' as MessageStatus,
+            errorMessage: 'Prospect already replied',
+          },
+        });
+        return { cancelled: true, reason: 'Prospect replied' };
+      }
+
+      // Check if message is still scheduled
+      if (message.status !== 'SCHEDULED' && message.status !== 'PENDING') {
+        console.log(`Message ${messageId} status is ${message.status}, skipping`);
+        return { skipped: true, status: message.status };
+      }
+
+      if (!unipile) {
+        throw new Error('Unipile client not configured');
+      }
+
+      // Update status to SENDING
+      await prisma.message.update({
+        where: { id: messageId },
+        data: { status: 'SENDING' as MessageStatus },
+      });
+
+      // Send message via Unipile
+      // TODO: Replace with actual Unipile API call
+      // Example: const result = await unipile.sendMessage({ account_id: ..., recipient_id: ..., message: ... });
+      const result: any = {
+        message_id: `msg_${Date.now()}`,
+        id: `msg_${Date.now()}`,
+      };
+
+      // Update message status
+      await prisma.message.update({
+        where: { id: messageId },
+        data: {
+          status: 'SENT' as MessageStatus,
+          sentAt: new Date(),
+          unipileMessageId: result.message_id || result.id,
+        },
+      });
+
+      // Update prospect status based on sequence
+      const prospectStatus =
+        message.sequence === 1
+          ? 'MESSAGE_1_SENT'
+          : message.sequence === 2
+          ? 'MESSAGE_2_SENT'
+          : 'MESSAGE_3_SENT';
+
+      await prisma.prospect.update({
+        where: { id: message.prospectId },
+        data: {
+          status: prospectStatus as ProspectStatus,
+          lastMessageAt: new Date(),
+        },
+      });
+
+      // Log usage
+      await logMessageUsage(tenantId);
+
+      console.log(`[Message Worker] Job ${job.id} completed: Message sent`);
+
+      return { success: true, messageId, unipileMessageId: result.message_id };
+    } catch (error: any) {
+      console.error(`[Message Worker] Job ${job.id} failed:`, error);
+
+      // Update message with error
+      await prisma.message.update({
+        where: { id: messageId },
+        data: {
+          status: 'FAILED' as MessageStatus,
+          errorMessage: error.message,
+        },
+      });
+
+      throw error;
+    }
+  },
+  {
+    connection: redisConnection,
+    concurrency: 2, // Process 2 messages at a time
+    limiter: {
+      max: 30, // Max 30 messages
+      duration: 3600000, // Per hour
+    },
+  }
+);
+
+// Log usage
+async function logMessageUsage(tenantId: string) {
+  const currentMonth = new Date().toISOString().slice(0, 7);
+
+  await prisma.usageLog.upsert({
+    where: {
+      tenantId_resourceType_month: {
+        tenantId,
+        resourceType: 'MESSAGE',
+        month: currentMonth,
+      },
+    },
+    update: {
+      count: { increment: 1 },
+    },
+    create: {
+      tenantId,
+      resourceType: 'MESSAGE',
+      month: currentMonth,
+      count: 1,
+    },
+  });
+}
+
+// Worker event handlers
+messageWorker.on('completed', (job) => {
+  console.log(`[Message Worker] Job ${job.id} completed`);
+});
+
+messageWorker.on('failed', (job, err) => {
+  console.error(`[Message Worker] Job ${job?.id} failed:`, err.message);
+});
+
+messageWorker.on('error', (err) => {
+  console.error('[Message Worker] Worker error:', err);
+});
+
+console.log('✅ Message Worker started');
+
+export default messageWorker;

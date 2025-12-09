@@ -19,7 +19,7 @@ class LinkedInController {
       const userId = (req as any).user?.id;
 
       // Send validated data to service
-      const result = await linkedinService.connectLinkedIn(parsed.data, userId);
+      const result = await linkedinService.connectLinkedIn(parsed.data.body, userId);
 
       return res.status(200).json({
         success: true,

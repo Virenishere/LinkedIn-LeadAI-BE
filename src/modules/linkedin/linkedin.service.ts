@@ -21,18 +21,28 @@ class LinkedInService {
         throw new Error("Failed to connect LinkedIn account: No account ID returned");
       }
 
+      // Get tenantId from userId (need to find user first)
+      let tenantId: string | undefined;
+      if (userId) {
+        const user = await prisma.user.findUnique({ where: { id: userId }, select: { tenantId: true } });
+        tenantId = user?.tenantId;
+      }
+      
+      if (!tenantId) {
+        throw new Error('Tenant ID is required. User must be associated with a tenant.');
+      }
+
       // Store or update LinkedIn account in database
       const linkedInAccount = await prisma.linkedInAccount.upsert({
         where: { unipileId: linked.account_id },
         update: {
           profileName: username,
-          ...(userId && { userId }),
           isActive: true,
         },
         create: {
           unipileId: linked.account_id,
           profileName: username,
-          ...(userId && { userId }),
+          tenantId,
           isActive: true,
         },
       });
@@ -55,6 +65,7 @@ class LinkedInService {
       // Store webhook event in database
       await prisma.webhookEvent.create({
         data: {
+          source: 'UNIPILE',
           type: event.type || "unknown",
           payload: event as any,
           processed: false,
@@ -83,15 +94,28 @@ class LinkedInService {
   async getLinkedInAccount(unipileId: string) {
     return prisma.linkedInAccount.findUnique({
       where: { unipileId },
-      include: { user: true },
+      include: { tenant: true },
+    });
+  }
+
+  async getTenantLinkedInAccounts(tenantId: string) {
+    return prisma.linkedInAccount.findMany({
+      where: { tenantId },
+      orderBy: { createdAt: "desc" },
     });
   }
 
   async getUserLinkedInAccounts(userId: string) {
-    return prisma.linkedInAccount.findMany({
-      where: { userId },
-      orderBy: { createdAt: "desc" },
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { tenantId: true },
     });
+
+    if (!user?.tenantId) {
+      return [];
+    }
+
+    return this.getTenantLinkedInAccounts(user.tenantId);
   }
 }
 

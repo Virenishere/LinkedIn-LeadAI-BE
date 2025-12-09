@@ -6,7 +6,7 @@
   "scripts": {
     "test": "echo \"Error: no test specified\" && exit 1",
     "dev": "tsx watch ./src/index.ts",
-    "build": "./node_modules/.bin/prisma generate --schema=src/db/prisma/schema.prisma && tsc -p tsconfig.json && cp -r src/generated dist/",
+    "build": "npm run prisma:generate && tsc -p tsconfig.json && node scripts/copy-generated.js",
     "start": "node dist/index.js",
     "format": "prettier --write \"src/**/*.{ts,tsx,js,jsx,json,md}\"",
     "format:check": "prettier --check \"src/**/*.{ts,tsx,js,jsx,json,md}\"",
@@ -43,6 +43,7 @@
     "dotenv": "^17.2.3",
     "express": "^5.2.1",
     "express-rate-limit": "^8.2.1",
+    "ioredis": "^5.3.2",
     "jsonwebtoken": "^9.0.3",
     "node-cron": "^4.2.1",
     "openai": "^6.10.0",
