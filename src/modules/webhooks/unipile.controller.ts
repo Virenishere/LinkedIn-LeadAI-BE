@@ -14,6 +14,8 @@ export async function handleUnipileWebhook(req: Request, res: Response) {
   try {
     const event = req.body;
 
+    // Log full webhook payload for debugging
+    console.log('[Unipile Webhook] Full payload:', JSON.stringify(event, null, 2));
     console.log('[Unipile Webhook] Received event:', {
       type: event.type,
       accountId: event.account_id,
