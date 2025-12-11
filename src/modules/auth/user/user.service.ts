@@ -1,20 +1,20 @@
 // src/modules/auth/user/user.service.ts
-import { prisma } from "../../../db/prisma/client.js";
-import crypto from "crypto";
+import { prisma } from '../../../db/prisma/client.js';
+import crypto from 'crypto';
 import {
   hashPassword,
   comparePassword,
   signAccessToken,
   signRefreshToken,
   verifyRefreshToken,
-} from "../../../utils/auth.js";
-import sendSignupEmail from "../../../utils/sendSignupEmail.js";
-import { tokenService } from "../tokens/token.service.js";
+} from '../../../utils/auth.js';
+import sendSignupEmail from '../../../utils/sendSignupEmail.js';
+import { tokenService } from '../tokens/token.service.js';
 
 export class UserService {
   // STEP 1 — SEND SIGNUP EMAIL
   async sendSignupLink(email: string) {
-    const signupToken = crypto.randomBytes(32).toString("hex");
+    const signupToken = crypto.randomBytes(32).toString('hex');
     const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
 
     let user = await prisma.user.findUnique({ where: { email } });
@@ -33,12 +33,12 @@ export class UserService {
       // We need to create tenant first, but ownerId is required
       // So we'll use a temporary UUID that we'll update after user creation
       const tempOwnerId = crypto.randomUUID();
-      
+
       // Extract email prefix for tenant name/slug, with fallback
       const emailPrefix = email.split('@')[0] || email.substring(0, 20) || 'user';
       const tenantName = emailPrefix;
       const tenantSlug = `${emailPrefix.toLowerCase().replace(/[^a-z0-9-]/g, '-')}-${Date.now()}`;
-      
+
       const result = await prisma.$transaction(async (tx) => {
         // Create tenant with temporary ownerId
         const tenant = await tx.tenant.create({
@@ -56,7 +56,7 @@ export class UserService {
             signupToken,
             signupTokenExpires: expiresAt,
             isVerified: false,
-            role: "OPERATOR",
+            role: 'OPERATOR',
             tenantId: tenant.id,
           },
         });
@@ -73,7 +73,7 @@ export class UserService {
       user = result;
     }
 
-    const signupUrl = `${process.env.CLIENT_URL}/complete-signup?token=${signupToken}`;
+    const signupUrl = `${process.env.CLIENT_URL}/auth/signup/?token=${signupToken}`;
 
     await sendSignupEmail(email, signupUrl, signupToken, user.id);
 
@@ -89,11 +89,12 @@ export class UserService {
       },
     });
 
-    if (!user) throw new Error("Invalid or expired token");
+    if (!user) throw new Error('Invalid or expired token');
 
     const hashed = await hashPassword(data.password);
 
-    await prisma.user.update({
+    // Update user data
+    const updatedUser = await prisma.user.update({
       where: { id: user.id },
       data: {
         password: hashed,
@@ -104,7 +105,19 @@ export class UserService {
       },
     });
 
-    return { message: "Signup completed successfully" };
+    // 🔥 AUTO-LOGIN HERE
+    const accessToken = signAccessToken({ sub: updatedUser.id, role: updatedUser.role });
+    const refreshToken = signRefreshToken({ sub: updatedUser.id, role: updatedUser.role });
+
+    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    await tokenService.createRefreshToken(updatedUser.id, refreshToken, expiresAt);
+
+    return {
+      message: 'Signup completed successfully',
+      accessToken,
+      refreshToken,
+      user: updatedUser,
+    };
   }
 
   // STEP 3 — LOGIN USER
@@ -113,15 +126,15 @@ export class UserService {
       where: { email: data.email },
     });
 
-    if (!user) throw new Error("Invalid credentials");
+    if (!user) throw new Error('Invalid credentials');
 
-    if (!user.password) throw new Error("Please complete signup first");
+    if (!user.password) throw new Error('Please complete signup first');
 
     const match = await comparePassword(data.password, user.password);
-    if (!match) throw new Error("Invalid credentials");
+    if (!match) throw new Error('Invalid credentials');
 
-    const accessToken = signAccessToken({ sub: user.id, role: user.role || "OPERATOR" });
-    const refreshToken = signRefreshToken({ sub: user.id, role: user.role || "OPERATOR" });
+    const accessToken = signAccessToken({ sub: user.id, role: user.role || 'OPERATOR' });
+    const refreshToken = signRefreshToken({ sub: user.id, role: user.role || 'OPERATOR' });
 
     const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
 
@@ -132,14 +145,14 @@ export class UserService {
 
   // STEP 4 — REFRESH TOKEN
   async refresh(refreshToken: string | undefined) {
-    if (!refreshToken) throw new Error("No token");
+    if (!refreshToken) throw new Error('No token');
 
     const payload = verifyRefreshToken(refreshToken);
     const dbToken = await tokenService.findByHash(refreshToken);
 
-    if (!dbToken) throw new Error("Invalid refresh token");
+    if (!dbToken) throw new Error('Invalid refresh token');
 
-    const accessToken = signAccessToken({ sub: payload.sub, role: payload.role || "OPERATOR" });
+    const accessToken = signAccessToken({ sub: payload.sub, role: payload.role || 'OPERATOR' });
     return { accessToken };
   }
 

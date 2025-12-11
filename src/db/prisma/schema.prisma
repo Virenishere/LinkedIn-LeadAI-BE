@@ -8,7 +8,7 @@ generator client {
 
 datasource db {
   provider = "postgresql"
-  url = env("DATABASE_URL")
+  url      = env("DATABASE_URL")
 }
 
 // ============================================================================
@@ -16,17 +16,17 @@ datasource db {
 // ============================================================================
 
 model Tenant {
-  id       String @id @default(uuid())
-  name     String
-  slug     String @unique
-  ownerId  String
+  id      String @id @default(uuid())
+  name    String
+  slug    String @unique
+  ownerId String
 
   // Billing
-  stripeCustomerId       String?             @unique
-  stripeSubscriptionId   String?             @unique
-  subscriptionStatus     SubscriptionStatus  @default(TRIALING)
-  subscriptionTier       String              @default("FREE")
-  trialEndsAt            DateTime?
+  stripeCustomerId     String?            @unique
+  stripeSubscriptionId String?            @unique
+  subscriptionStatus   SubscriptionStatus @default(TRIALING)
+  subscriptionTier     String             @default("FREE")
+  trialEndsAt          DateTime?
 
   // Limits
   monthlyConnectionLimit Int @default(300)
@@ -71,11 +71,11 @@ model User {
 }
 
 model Admin {
-  id       String @id @default(uuid())
-  email    String @unique
+  id       String  @id @default(uuid())
+  email    String  @unique
   password String
   name     String?
-  role     String @default("SUPER_ADMIN")
+  role     String  @default("SUPER_ADMIN")
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -93,18 +93,29 @@ model RefreshToken {
   @@index([tokenHash])
 }
 
+model Payment {
+  id              String   @id @default(uuid())
+  stripeSessionId String   @unique
+  email           String
+  amount          Int // amount in cents
+  status          String // COMPLETED, SUCCEEDED, FAILED, PENDING
+  metadata        Json? // store full Stripe response
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+}
+
 // ============================================================================
 // WEEK 1-2: LinkedIn Integration (Multi-Tenant)
 // ============================================================================
 
 model LinkedInAccount {
-  id            String  @id @default(uuid())
-  unipileId     String  @unique
-  unipileToken  String? // Encrypted token (if needed)
-  profileName   String?
-  profileUrl    String?
-  avatarUrl     String?
-  accountType   String  @default("SALES_NAVIGATOR") // BASIC, PREMIUM, SALES_NAVIGATOR
+  id           String  @id @default(uuid())
+  unipileId    String  @unique
+  unipileToken String? // Encrypted token (if needed)
+  profileName  String?
+  profileUrl   String?
+  avatarUrl    String?
+  accountType  String  @default("SALES_NAVIGATOR") // BASIC, PREMIUM, SALES_NAVIGATOR
 
   tenantId String
   tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
@@ -168,7 +179,7 @@ model Prospect {
   // Metadata
   source String? // "SALES_NAVIGATOR" | "MANUAL" | "CSV_IMPORT"
   tags   String[]
-  notes  String? @db.Text
+  notes  String?  @db.Text
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
