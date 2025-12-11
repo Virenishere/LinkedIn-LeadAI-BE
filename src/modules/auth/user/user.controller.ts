@@ -1,27 +1,27 @@
 // src/modules/auth/user/user.controller.ts
-import { Request, Response } from "express";
-import { completeSignupSchema, loginSchema } from "./user.validation.js";
-import { userService } from "./user.service.js";
+import { Request, Response } from 'express';
+import { completeSignupSchema, loginSchema } from './user.validation.js';
+import { userService } from './user.service.js';
 
-const REFRESH_COOKIE = "jid";
+const REFRESH_COOKIE = 'jid';
 
 export class UserController {
   // STEP 1 — SEND SIGNUP LINK
   async sendSignupLink(req: Request, res: Response) {
     try {
       const email = (req.query.email as string) || req.body.email;
-      if (!email) return res.status(400).json({ message: "Email is required" });
+      if (!email) return res.status(400).json({ message: 'Email is required' });
 
       const result = await userService.sendSignupLink(email);
 
       return res.json({
-        message: "Signup link sent",
+        message: 'Signup link sent',
         signupUrl: result.signupUrl,
         existingUser: result.existingUser,
       });
     } catch (err: any) {
       console.error(err);
-      return res.status(500).json({ message: err.message || "Server error" });
+      return res.status(500).json({ message: err.message || 'Server error' });
     }
   }
 
@@ -36,11 +36,23 @@ export class UserController {
         phone: data.phone,
       });
 
-      return res.json(result);
+      // SET REFRESH TOKEN COOKIE
+      res.cookie(REFRESH_COOKIE, result.refreshToken, {
+        httpOnly: true,
+        secure: process.env.NODE_ENV === 'production',
+        sameSite: 'lax',
+        maxAge: 7 * 24 * 60 * 60 * 1000,
+      });
+
+      return res.json({
+        message: result.message,
+        accessToken: result.accessToken,
+        user: result.user,
+      });
     } catch (err: any) {
       console.error(err);
       if (err.errors) return res.status(400).json({ errors: err.errors });
-      return res.status(500).json({ message: err.message || "Server error" });
+      return res.status(500).json({ message: err.message || 'Server error' });
     }
   }
 
@@ -53,8 +65,8 @@ export class UserController {
 
       res.cookie(REFRESH_COOKIE, result.refreshToken, {
         httpOnly: true,
-        secure: process.env.NODE_ENV === "production",
-        sameSite: "lax",
+        secure: process.env.NODE_ENV === 'production',
+        sameSite: 'lax',
         maxAge: 7 * 24 * 60 * 60 * 1000,
       });
 
@@ -64,7 +76,7 @@ export class UserController {
       });
     } catch (err: any) {
       console.error(err);
-      return res.status(401).json({ message: err.message || "Unauthorized" });
+      return res.status(401).json({ message: err.message || 'Unauthorized' });
     }
   }
 
@@ -72,13 +84,13 @@ export class UserController {
   async refresh(req: Request, res: Response) {
     try {
       const token = req.cookies[REFRESH_COOKIE];
-      if (!token) return res.status(401).json({ message: "No token" });
+      if (!token) return res.status(401).json({ message: 'No token' });
 
       const result = await userService.refresh(token);
       return res.json(result);
     } catch (err: any) {
       console.error(err);
-      return res.status(401).json({ message: err.message || "Invalid refresh token" });
+      return res.status(401).json({ message: err.message || 'Invalid refresh token' });
     }
   }
 
@@ -93,7 +105,7 @@ export class UserController {
       return res.json({ ok: true });
     } catch (err: any) {
       console.error(err);
-      return res.status(500).json({ message: "Server error" });
+      return res.status(500).json({ message: 'Server error' });
     }
   }
 }
