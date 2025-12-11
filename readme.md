@@ -261,8 +261,7 @@ backend/
 │   │   ├── e2e/
 │   │   └── helpers/
 │   │
-│   ├── server.ts                   # Express app setup
-│   └── index.ts                    # Entry point
+│   └── index.ts                    # Entry point & Express app setup
 │
 ├── certificates/                   # SSL certificates
 │   └── ca-certificate.crt
