@@ -57,12 +57,36 @@ router.post("/linkedin/webhook", linkedinController.webhook);
 /**
  * GET /api/v1/unipile/linkedin/accounts
  * Get user's LinkedIn accounts
+ * Query params: ?details=true to include full Unipile account details
  * Requires authentication
  */
 router.get(
   "/linkedin/accounts",
   authMiddleware(true),
   (req, res) => linkedinController.getAccounts(req, res)
+);
+
+/**
+ * GET /api/v1/unipile/auth/success
+ * Handle success callback from frontend after LinkedIn auth
+ * Query params: ?account_id=xxx
+ * Requires authentication
+ */
+router.get(
+  "/auth/success",
+  authMiddleware(true),
+  (req, res) => linkedinController.handleSuccess(req, res)
+);
+
+/**
+ * GET /api/v1/unipile/accounts/:accountId/data
+ * Get all Unipile data for an account (for admin testing)
+ * Requires authentication
+ */
+router.get(
+  "/accounts/:accountId/data",
+  authMiddleware(true),
+  (req, res) => linkedinController.getAccountUnipileData(req, res)
 );
 
 export default router;

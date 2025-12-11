@@ -1,7 +1,8 @@
 import { Request, Response } from "express";
 import { linkedinService } from "./linkedin.service.js";
-import { connectLinkedInSchema, generateAuthLinkSchema, reconnectAccountSchema } from "./linkedin.validation.js";
+import { connectLinkedInSchema, generateAuthLinkSchema, reconnectAccountSchema, handleSuccessCallbackSchema } from "./linkedin.validation.js";
 import { AuthRequest } from "../../middlewares/auth.middleware.js";
+import { prisma } from "../../db/prisma/client.js";
 
 class LinkedInController {
   async connect(req: Request, res: Response) {
@@ -73,16 +74,23 @@ class LinkedInController {
 
   async getAccounts(req: Request, res: Response) {
     try {
-      const userId = (req as AuthRequest).user?.id;
+      const user = (req as AuthRequest).user;
 
-      if (!userId) {
+      if (!user) {
         return res.status(401).json({
           success: false,
           message: "Unauthorized",
         });
       }
 
-      const accounts = await linkedinService.getUserLinkedInAccounts(userId);
+      // Check if client wants detailed accounts (with Unipile data)
+      const includeDetails = req.query.details === "true" || req.query.details === "1";
+
+      // For admins, get accounts from admin system tenant
+      // For regular users, get accounts from their tenant
+      const accounts = includeDetails
+        ? await linkedinService.getUserLinkedInAccountsWithDetails(user.id, user.isAdmin || false, user.tenantId)
+        : await linkedinService.getUserLinkedInAccounts(user.id, user.isAdmin || false, user.tenantId);
 
       return res.status(200).json({
         success: true,
@@ -98,16 +106,157 @@ class LinkedInController {
   }
 
   /**
-   * Generate Hosted Auth Wizard link for LinkedIn connection
-   * POST /api/v1/unipile/auth/linkedin
+   * Get all Unipile data for an account (for admin testing)
+   * GET /api/v1/unipile/accounts/:accountId/data
+   * accountId can be either database ID or unipileId
    */
-  async generateAuthLink(req: Request, res: Response) {
+  async getAccountUnipileData(req: Request, res: Response) {
     try {
       const user = (req as AuthRequest).user;
       if (!user) {
         return res.status(401).json({
           success: false,
           message: "Unauthorized",
+        });
+      }
+
+      const accountId = req.params.accountId || req.query.accountId as string;
+      if (!accountId) {
+        return res.status(400).json({
+          success: false,
+          message: "Account ID is required",
+        });
+      }
+
+      console.log("[getAccountUnipileData] Fetching data for account:", accountId);
+
+      // Try to find account by database ID first, then by unipileId
+      let account = await prisma.linkedInAccount.findUnique({
+        where: { id: accountId },
+      });
+
+      if (!account) {
+        // Try finding by unipileId
+        account = await prisma.linkedInAccount.findUnique({
+          where: { unipileId: accountId },
+        });
+      }
+
+      if (!account) {
+        return res.status(404).json({
+          success: false,
+          message: "Account not found",
+        });
+      }
+
+      // Check access (admin can access all, users can only access their tenant's accounts)
+      if (!user.isAdmin && user.tenantId && account.tenantId !== user.tenantId) {
+        return res.status(403).json({
+          success: false,
+          message: "Access denied",
+        });
+      }
+
+      console.log("[getAccountUnipileData] Account found, fetching Unipile data for:", account.unipileId);
+
+      // Fetch all Unipile data
+      const unipileData = await linkedinService.fetchAllUnipileData(account.unipileId);
+
+      return res.status(200).json({
+        success: true,
+        data: {
+          account: account,
+          unipileData: unipileData,
+        },
+      });
+    } catch (error: any) {
+      console.error("[getAccountUnipileData] Error:", error);
+      return res.status(500).json({
+        success: false,
+        message: error.message || "Failed to fetch Unipile data",
+      });
+    }
+  }
+
+  /**
+   * Handle success callback from frontend after LinkedIn auth
+   * GET /api/v1/unipile/auth/success?account_id=xxx
+   * Requires authentication
+   */
+  async handleSuccess(req: Request, res: Response) {
+    try {
+      console.log("[handleSuccess] Request received:", {
+        query: req.query,
+        user: (req as AuthRequest).user ? "present" : "missing",
+        authHeader: req.headers.authorization ? "present" : "missing",
+      });
+
+      const user = (req as AuthRequest).user;
+      if (!user) {
+        console.error("[handleSuccess] No user found in request");
+        return res.status(401).json({
+          success: false,
+          message: "Unauthorized - Please login first",
+        });
+      }
+
+      console.log("[handleSuccess] User authenticated:", {
+        id: user.id,
+        email: user.email,
+        tenantId: user.tenantId,
+        role: user.role,
+      });
+
+      const parsed = handleSuccessCallbackSchema.safeParse(req.query);
+      if (!parsed.success) {
+        console.error("[handleSuccess] Validation failed:", parsed.error.flatten().fieldErrors);
+        return res.status(400).json({
+          success: false,
+          errors: parsed.error.flatten().fieldErrors,
+        });
+      }
+
+      const { account_id } = parsed.data;
+      console.log("[handleSuccess] Processing account_id:", account_id);
+
+      const result = await linkedinService.handleSuccessCallback(account_id, user.id);
+
+      console.log("[handleSuccess] Success, returning result");
+
+      return res.status(200).json({
+        success: true,
+        data: result,
+      });
+    } catch (error: any) {
+      console.error("[handleSuccess] Error:", error);
+      console.error("[handleSuccess] Error stack:", error.stack);
+      return res.status(500).json({
+        success: false,
+        message: error.message || "Failed to process LinkedIn account connection",
+        error: process.env.NODE_ENV === "development" ? error.stack : undefined,
+      });
+    }
+  }
+
+  /**
+   * Generate Hosted Auth Wizard link for LinkedIn connection
+   * POST /api/v1/unipile/auth/linkedin
+   */
+  async generateAuthLink(req: Request, res: Response) {
+    try {
+      console.log("[generateAuthLink] Request received");
+      const user = (req as AuthRequest).user;
+      console.log("[generateAuthLink] User from request:", user ? {
+        id: user.id,
+        email: user.email,
+        tenantId: user.tenantId,
+      } : "missing");
+      
+      if (!user) {
+        console.error("[generateAuthLink] No user found in request");
+        return res.status(401).json({
+          success: false,
+          message: "Unauthorized - Please login first",
         });
       }
 
@@ -121,9 +270,24 @@ class LinkedInController {
 
       const { type, accountId } = parsed.data;
 
+      // For admins, create or get a system tenant
+      let tenantId = user.tenantId;
+      
+      if (user.isAdmin && !user.tenantId) {
+        console.log("[generateAuthLink] Admin user detected, creating/finding system tenant");
+        tenantId = await linkedinService.getOrCreateAdminTenant(user.id);
+      }
+
+      if (!tenantId) {
+        return res.status(400).json({
+          success: false,
+          message: "Unable to determine tenant. Please contact support.",
+        });
+      }
+
       const result = await linkedinService.generateHostedAuthLink(
         user.id,
-        user.tenantId,
+        tenantId,
         type || "create",
         accountId
       );
@@ -197,43 +361,64 @@ class LinkedInController {
   /**
    * Webhook callback from Unipile after account connection
    * POST /api/v1/unipile/auth/callback
-   * This endpoint is called by Unipile, not by your frontend
+   * This endpoint is called by Unipile automatically after user connects LinkedIn
+   * 
+   * Receives: { status, account_id, name } where name is the userId we sent
+   * 
+   * Flow: User connects → Unipile calls this webhook → We save to database
    */
   async authCallback(req: Request, res: Response) {
     try {
       const { status, account_id, name } = req.body;
 
+      console.log("🔔 [Unipile Webhook] User Connected LinkedIn:", req.body);
+
       if (!status || !account_id || !name) {
+        console.error("❌ [Unipile Webhook] Missing required fields:", req.body);
         return res.status(400).json({
           success: false,
-          message: "Missing required fields",
+          message: "Missing required fields: status, account_id, or name",
         });
       }
 
-      console.log("[LinkedIn Auth Callback] Received:", {
+      // name is the userId we sent when generating the auth link
+      const userId = name;
+
+      console.log("📝 [Unipile Webhook] Processing:", {
         status,
         account_id,
-        userId: name,
+        userId,
         timestamp: new Date().toISOString(),
       });
 
+      // Handle the callback and save to database
       const result = await linkedinService.handleAuthCallback({
         status,
         account_id,
-        name,
+        name: userId,
+      });
+
+      console.log("✅ [Unipile Webhook] Account saved to database:", {
+        accountId: result.account?.id,
+        unipileId: result.account?.unipileId,
       });
 
       // Always return 200 to Unipile to acknowledge receipt
       return res.status(200).json({
         success: true,
-        message: "Callback received",
+        received: true,
+        message: "Callback received and processed",
         data: result,
       });
     } catch (error: any) {
-      console.error("Auth callback error:", error);
+      console.error("❌ [Unipile Webhook] Error processing callback:", error);
+      console.error("❌ [Unipile Webhook] Error stack:", error.stack);
+      
       // Still return 200 to prevent Unipile from retrying
+      // But log the error for debugging
       return res.status(200).json({
         success: false,
+        received: true,
         message: error.message || "Failed to process callback",
       });
     }

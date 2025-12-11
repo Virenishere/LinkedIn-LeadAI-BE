@@ -22,7 +22,15 @@ export class AdminService {
     const match = await comparePassword(data.password, admin.password!);
     if (!match) throw new Error("Invalid credentials");
 
-    const accessToken = signAccessToken({ sub: admin.id, role: "ADMIN" });
+    // Include email in token payload for consistency
+    const tokenPayload = {
+      sub: admin.id,
+      role: "ADMIN",
+      email: admin.email,
+      // Note: Admins don't have tenantId, so it's omitted
+    };
+
+    const accessToken = signAccessToken(tokenPayload);
 
     return { accessToken, admin };
   }
