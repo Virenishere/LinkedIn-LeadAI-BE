@@ -44,7 +44,12 @@ export class BillingController {
 
   async getPaymentDetails(req: Request, res: Response) {
     try {
-      const sessionId = req.query.session_id as string;
+      const sessionId = req.query.session_id;
+
+      if (!sessionId || typeof sessionId !== 'string') {
+        return res.status(400).json({ message: 'session_id is required' });
+      }
+
       const result = await billingService.getPaymentDetails(sessionId);
       return res.json(result);
     } catch (error: any) {
@@ -71,6 +76,11 @@ export class BillingController {
   async getPaymentById(req: Request, res: Response) {
     try {
       const { id } = req.params;
+
+      if (!id) {
+        return res.status(400).json({ message: 'Payment ID is required' });
+      }
+
       const payment = await billingService.getPaymentById(id);
 
       if (!payment) {

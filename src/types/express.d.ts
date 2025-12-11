@@ -6,10 +6,10 @@ declare global {
       user?: {
         id: string;
         role: string;
-        tenantId: string;
+        tenantId: string | null; // ✅ FIXED
         email: string;
+        isAdmin?: boolean; // Optional admin flag
       };
     }
   }
 }
-

@@ -30,6 +30,8 @@ app.use(
 app.get('/', (req, res) => {
   res.send('Server is running');
 });
+//for docker start
+//docker start redis-server
 
 app.get('/health', async (req, res) => {
   try {

@@ -15,7 +15,7 @@ export async function comparePassword(plain: string, hashed: string) {
 }
 
 export function signAccessToken(payload: object, opts?: jwt.SignOptions) {
-  return jwt.sign(payload, ACCESS_SECRET, { expiresIn: '15m', ...(opts || {}) });
+  return jwt.sign(payload, ACCESS_SECRET, { expiresIn: '55m', ...(opts || {}) });
 }
 
 export function signRefreshToken(payload: object, opts?: jwt.SignOptions) {

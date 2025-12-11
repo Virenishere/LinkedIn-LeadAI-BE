@@ -12,7 +12,7 @@ class BillingService {
     }
 
     this.stripe = new Stripe(secretKey, {
-      apiVersion: '2024-12-18.acacia',
+      apiVersion: '2025-11-17.clover',
     });
   }
 
@@ -20,7 +20,10 @@ class BillingService {
     try {
       const session = await this.stripe.checkout.sessions.create({
         mode: 'payment',
-        customer_email: email,
+
+        // Include ONLY if email exists
+        ...(email ? { customer_email: email } : {}),
+
         line_items: [
           {
             price_data: {
@@ -29,19 +32,20 @@ class BillingService {
                 name: 'Subscription Plan',
                 description: 'Premium access to platform',
               },
-              unit_amount: amount, // amount in cents
+              unit_amount: amount, // in cents
             },
             quantity: 1,
           },
         ],
+
         success_url: `${process.env.CLIENT_URL}/billing/success?session_id={CHECKOUT_SESSION_ID}`,
         cancel_url: `${process.env.CLIENT_URL}/billing/cancel`,
       });
 
       return session.url;
-    } catch (error) {
+    } catch (error: any) {
       console.error('Stripe checkout error:', error);
-      throw error;
+      throw new Error(error.message || 'Stripe checkout failed');
     }
   }
 
@@ -58,12 +62,15 @@ class BillingService {
         case 'checkout.session.completed':
           await this.handleCheckoutComplete(event.data.object);
           break;
+
         case 'payment_intent.succeeded':
           await this.handlePaymentSuccess(event.data.object);
           break;
+
         case 'payment_intent.payment_failed':
           await this.handlePaymentFailed(event.data.object);
           break;
+
         default:
           console.log(`Unhandled event type: ${event.type}`);
       }
@@ -71,7 +78,7 @@ class BillingService {
       return { received: true };
     } catch (error: any) {
       console.error('Webhook error:', error);
-      throw error;
+      throw new Error(error.message || 'Webhook processing failed');
     }
   }
 
@@ -80,7 +87,6 @@ class BillingService {
     const amount = session.amount_total;
     const sessionId = session.id;
 
-    // Store payment record
     await prisma.payment.create({
       data: {
         stripeSessionId: sessionId,
@@ -138,9 +144,7 @@ class BillingService {
   }
 
   async getPaymentById(id: string) {
-    return await prisma.payment.findUnique({
-      where: { id },
-    });
+    return await prisma.payment.findUnique({ where: { id } });
   }
 }
 
