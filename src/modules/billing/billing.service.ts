@@ -52,11 +52,7 @@ class BillingService {
         throw new Error('STRIPE_WEBHOOK_SECRET is not set');
       }
 
-      const event = this.stripe.webhooks.constructEvent(
-        payload,
-        signature,
-        webhookSecret
-      );
+      const event = this.stripe.webhooks.constructEvent(payload, signature, webhookSecret);
 
       switch (event.type) {
         case 'checkout.session.completed':
@@ -100,7 +96,7 @@ class BillingService {
 
   private async handlePaymentSuccess(paymentIntent: any) {
     console.log('Payment succeeded:', paymentIntent.id);
-    
+
     await prisma.payment.updateMany({
       where: { stripeSessionId: paymentIntent.id },
       data: { status: 'SUCCEEDED' },
@@ -109,7 +105,7 @@ class BillingService {
 
   private async handlePaymentFailed(paymentIntent: any) {
     console.log('Payment failed:', paymentIntent.id);
-    
+
     await prisma.payment.updateMany({
       where: { stripeSessionId: paymentIntent.id },
       data: { status: 'FAILED' },
@@ -134,7 +130,7 @@ class BillingService {
 
   async listPayments(email?: string) {
     const where = email ? { email } : {};
-    
+
     return await prisma.payment.findMany({
       where,
       orderBy: { createdAt: 'desc' },
@@ -149,4 +145,3 @@ class BillingService {
 }
 
 export const billingService = new BillingService();
-
