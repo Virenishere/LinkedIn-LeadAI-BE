@@ -28,6 +28,7 @@
     "@aws-sdk/client-ses": "^3.943.0",
     "@prisma/adapter-pg": "^6.9.0",
     "@prisma/client": "^6.9.0",
+    "axios": "^1.7.9",
     "@types/bcrypt": "^6.0.0",
     "@types/cookie-parser": "^1.4.10",
     "@types/cors": "^2.8.19",

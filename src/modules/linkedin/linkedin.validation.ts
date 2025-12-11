@@ -23,6 +23,25 @@ export const syncAccountSchema = z.object({
   }),
 });
 
+/**
+ * Schema for generating Hosted Auth Wizard link
+ * Note: This schema validates req.body directly (not wrapped in body)
+ */
+export const generateAuthLinkSchema = z.object({
+  type: z.enum(['create', 'reconnect']).optional().default('create'),
+  accountId: z.string().uuid('Invalid account ID').optional(),
+});
+
+/**
+ * Schema for reconnecting an account
+ * Note: This schema validates req.body directly (not wrapped in body)
+ */
+export const reconnectAccountSchema = z.object({
+  accountId: z.string().uuid('Invalid account ID'),
+});
+
 export type ConnectLinkedInInput = z.infer<typeof connectLinkedInSchema>['body'];
 export type DisconnectAccountInput = z.infer<typeof disconnectAccountSchema>['params'];
 export type SyncAccountInput = z.infer<typeof syncAccountSchema>['body'];
+export type GenerateAuthLinkInput = z.infer<typeof generateAuthLinkSchema>;
+export type ReconnectAccountInput = z.infer<typeof reconnectAccountSchema>;
