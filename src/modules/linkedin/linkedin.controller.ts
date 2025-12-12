@@ -125,12 +125,12 @@ class LinkedInController {
    * Manually sync account data from Unipile
    * @deprecated This endpoint is not currently used
    */
-  syncLinkedInAccount = async (req: Request, res: Response) => {
+  syncLinkedInAccount = async (req: AuthRequest, res: Response) => {
     try {
       const { unipileId } = req.params;
-      const userId = req.user?.id; // From auth middleware
+      const user = req.user;
 
-      if (!userId) {
+      if (!user) {
         return res.status(401).json({
           success: false,
           message: 'Unauthorized',
@@ -144,14 +144,31 @@ class LinkedInController {
         });
       }
 
-      console.log('[syncLinkedInAccount] Syncing account:', { unipileId, userId });
+      // Get tenantId - admins might not have tenantId, so we need to handle that
+      let tenantId: string | null = user.tenantId;
+      if (user.isAdmin && !user.tenantId) {
+        // For admin, get or create admin tenant
+        tenantId = await linkedinService.getOrCreateAdminTenant(user.id);
+      }
+
+      if (!tenantId) {
+        return res.status(400).json({
+          success: false,
+          message: 'Unable to determine tenant',
+        });
+      }
+
+      console.log('[syncLinkedInAccount] Syncing account:', { unipileId, tenantId });
 
       // Fetch account details from Unipile and update in database
       const unipileDetails = await linkedinService.fetchAccountDetailsFromUnipile(unipileId);
       
-      // Find and update the account
+      // Find and update the account - use tenantId instead of userId
       const account = await prisma.linkedInAccount.findFirst({
-        where: { unipileId, userId },
+        where: { 
+          unipileId,
+          tenantId,
+        },
       });
 
       if (!account) {
@@ -162,20 +179,22 @@ class LinkedInController {
       }
 
       // Update account with latest Unipile data
+      // Note: unipileDetails is not stored in the database schema, so we don't update it
       const updated = await prisma.linkedInAccount.update({
         where: { id: account.id },
         data: {
           profileName: unipileDetails?.name || unipileDetails?.profileName || account.profileName,
           profileUrl: unipileDetails?.profileUrl || unipileDetails?.url || account.profileUrl,
           avatarUrl: unipileDetails?.avatarUrl || unipileDetails?.avatar || account.avatarUrl,
-          unipileDetails: unipileDetails || account.unipileDetails,
+          // Update lastSyncAt to track when we last synced
+          lastSyncAt: new Date(),
         },
       });
 
       res.json({
         success: true,
         data: updated,
-        unipileDetails,
+        unipileDetails, // Return in response but not stored in DB
         message: 'Account synced successfully',
       });
     } catch (error: unknown) {
