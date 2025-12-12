@@ -2,38 +2,40 @@ import { Router } from 'express';
 import { Request, Response } from 'express';
 import * as unipileController from './unipile.controller.js';
 import * as stripeController from './stripe.controller.js';
+import { authenticateToken } from '../../middlewares/auth.middleware.js';
 import { prisma } from '../../db/prisma/client.js';
 
 const router = Router();
 
 /**
  * POST /api/v1/webhooks/unipile
- * Unipile webhook endpoint (no auth required)
+ * Unipile webhook endpoint (no auth required - called by Unipile)
  */
 router.post('/unipile', unipileController.handleUnipileWebhook);
 
 /**
  * POST /api/v1/webhooks/stripe
- * Stripe webhook endpoint (no auth required)
+ * Stripe webhook endpoint (no auth required - called by Stripe)
  */
 router.post('/stripe', stripeController.handleStripeWebhook);
 
 /**
  * GET /api/v1/webhooks/events
  * Get all webhook events with filtering and pagination
+ * Requires authentication
  * 
  * Query parameters:
  * - source: Filter by source (UNIPILE, STRIPE)
  * - type: Filter by event type (e.g., MESSAGE_RECEIVED, CONNECTION_ACCEPTED)
  * - processed: Filter by processed status (true/false)
- * - limit: Number of results (default: 50, max: 100)
+ * - limit: Number of results (default: 100, max: 1000)
  * - offset: Pagination offset (default: 0)
  * - startDate: Filter by start date (ISO 8601)
  * - endDate: Filter by end date (ISO 8601)
  */
-router.get('/events', async (req: Request, res: Response) => {
+router.get('/events', authenticateToken, async (req: Request, res: Response) => {
   try {
-    const limit = Math.min(parseInt(req.query.limit as string) || 50, 100);
+    const limit = Math.min(parseInt(req.query.limit as string) || 100, 1000);
     const offset = parseInt(req.query.offset as string) || 0;
     const source = req.query.source as string | undefined;
     const type = req.query.type as string | undefined;
@@ -110,16 +112,17 @@ router.get('/events', async (req: Request, res: Response) => {
 /**
  * GET /api/v1/webhooks/unipile
  * Get all Unipile webhook events (convenience endpoint)
+ * Requires authentication
  * 
  * Query parameters:
  * - type: Filter by event type
  * - processed: Filter by processed status
- * - limit: Number of results (default: 50)
+ * - limit: Number of results (default: 100, max: 1000)
  * - offset: Pagination offset (default: 0)
  */
-router.get('/unipile', async (req: Request, res: Response) => {
+router.get('/unipile', authenticateToken, async (req: Request, res: Response) => {
   try {
-    const limit = Math.min(parseInt(req.query.limit as string) || 50, 100);
+    const limit = Math.min(parseInt(req.query.limit as string) || 100, 1000);
     const offset = parseInt(req.query.offset as string) || 0;
     const type = req.query.type as string | undefined;
     const processed = req.query.processed as string | undefined;
@@ -181,9 +184,10 @@ router.get('/unipile', async (req: Request, res: Response) => {
 /**
  * GET /api/v1/webhooks/debug
  * Debug endpoint to view recent webhook events (for testing)
+ * Requires authentication
  * @deprecated Use /webhooks/events or /webhooks/unipile instead
  */
-router.get('/debug', async (req: Request, res: Response) => {
+router.get('/debug', authenticateToken, async (req: Request, res: Response) => {
   try {
     const limit = parseInt(req.query.limit as string) || 10;
     const source = req.query.source as string | undefined;
