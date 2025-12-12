@@ -274,7 +274,7 @@ class LinkedInService {
     apiUrl = apiUrl.replace(/\/$/, '');
 
     // Generate expiration (5 minutes from now)
-    const expiresOn = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+    const expiresOn = new Date(Date.now() + 55 * 60 * 1000).toISOString();
     // Webhook callback URL - Unipile will call this after user connects
     // const notify_url: `${liveUrl}`;
 
