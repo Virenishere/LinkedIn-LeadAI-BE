@@ -123,6 +123,7 @@ class LinkedInController {
   /**
    * POST /api/v1/unipile/linkedin/accounts/:unipileId/sync
    * Manually sync account data from Unipile
+   * @deprecated This endpoint is not currently used
    */
   syncLinkedInAccount = async (req: Request, res: Response) => {
     try {
@@ -136,21 +137,52 @@ class LinkedInController {
         });
       }
 
+      if (!unipileId) {
+        return res.status(400).json({
+          success: false,
+          message: 'unipileId is required',
+        });
+      }
+
       console.log('[syncLinkedInAccount] Syncing account:', { unipileId, userId });
 
-      const result = await linkedinService.syncAccountFromUnipile(unipileId, userId);
+      // Fetch account details from Unipile and update in database
+      const unipileDetails = await linkedinService.fetchAccountDetailsFromUnipile(unipileId);
+      
+      // Find and update the account
+      const account = await prisma.linkedInAccount.findFirst({
+        where: { unipileId, userId },
+      });
+
+      if (!account) {
+        return res.status(404).json({
+          success: false,
+          message: 'Account not found',
+        });
+      }
+
+      // Update account with latest Unipile data
+      const updated = await prisma.linkedInAccount.update({
+        where: { id: account.id },
+        data: {
+          profileName: unipileDetails?.name || unipileDetails?.profileName || account.profileName,
+          profileUrl: unipileDetails?.profileUrl || unipileDetails?.url || account.profileUrl,
+          avatarUrl: unipileDetails?.avatarUrl || unipileDetails?.avatar || account.avatarUrl,
+          unipileDetails: unipileDetails || account.unipileDetails,
+        },
+      });
 
       res.json({
         success: true,
-        data: result.account,
-        unipileDetails: result.unipileDetails,
-        message: result.message,
+        data: updated,
+        unipileDetails,
+        message: 'Account synced successfully',
       });
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error('[syncLinkedInAccount] Error:', error);
       res.status(500).json({
         success: false,
-        message: error.message || 'Failed to sync account',
+        message: error instanceof Error ? error.message : 'Failed to sync account',
       });
     }
   };
@@ -158,10 +190,18 @@ class LinkedInController {
   /**
    * GET /api/v1/unipile/linkedin/debug/:unipileId
    * Debug endpoint to see raw Unipile data (for development/testing)
+   * @deprecated This endpoint is not currently used
    */
   debugUnipileAccount = async (req: Request, res: Response) => {
     try {
       const { unipileId } = req.params;
+
+      if (!unipileId) {
+        return res.status(400).json({
+          success: false,
+          message: 'unipileId is required',
+        });
+      }
 
       console.log('[debugUnipileAccount] Fetching debug data for:', unipileId);
 
