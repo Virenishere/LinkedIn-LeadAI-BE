@@ -13,6 +13,33 @@ import { tokenService } from '../tokens/token.service.js';
 
 export class UserService {
   // STEP 1 — SEND SIGNUP EMAIL
+  // STEP 6 — GET ALL USERS (ADMIN)
+  async getAllUsers() {
+    const users = await prisma.user.findMany({
+      orderBy: {
+        createdAt: 'desc',
+      },
+      select: {
+        id: true,
+        email: true,
+        phone: true,
+        role: true,
+        isVerified: true,
+        tenantId: true,
+        createdAt: true,
+        updatedAt: true,
+        tenant: {
+          select: {
+            id: true,
+            name: true,
+          },
+        },
+      },
+    });
+
+    return users;
+  }
+
   async sendSignupLink(email: string) {
     const signupToken = crypto.randomBytes(32).toString('hex');
     const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
@@ -129,9 +156,9 @@ export class UserService {
           select: {
             id: true,
             name: true,
-          }
-        }
-      }
+          },
+        },
+      },
     });
 
     if (!user) throw new Error('Invalid credentials');
@@ -166,10 +193,10 @@ export class UserService {
   // STEP 4 — REFRESH TOKEN
   async refresh(refreshToken: string | undefined) {
     if (!refreshToken) throw new Error('No token');
-    
+
     // Verify and decode the refresh token
     const payload = verifyRefreshToken(refreshToken);
-    
+
     // Fetch the latest user data to ensure tenantId and email are current
     const user = await prisma.user.findUnique({
       where: { id: payload.sub },
@@ -180,15 +207,15 @@ export class UserService {
         role: true,
       },
     });
-    
+
     if (!user) {
       throw new Error('User not found');
     }
-    
+
     if (!user.tenantId) {
       throw new Error('User has no tenant associated');
     }
-    
+
     // Create new tokens with updated payload
     const tokenPayload = {
       sub: user.id,
@@ -196,20 +223,20 @@ export class UserService {
       tenantId: user.tenantId,
       email: user.email,
     };
-    
+
     const newAccessToken = signAccessToken(tokenPayload);
     const newRefreshToken = signRefreshToken(tokenPayload);
-    
+
     const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
-    
+
     // Verify the old refresh token exists in database
     const dbToken = await tokenService.findByHash(refreshToken);
     if (!dbToken) throw new Error('Invalid refresh token');
-    
+
     // Delete old refresh token and create new one
     await tokenService.deleteRefreshToken(refreshToken);
     await tokenService.createRefreshToken(user.id, newRefreshToken, expiresAt);
-    
+
     return { accessToken: newAccessToken, refreshToken: newRefreshToken };
   }
 

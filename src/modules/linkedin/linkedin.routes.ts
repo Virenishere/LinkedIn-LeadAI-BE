@@ -1,6 +1,6 @@
-import { Router } from "express";
-import { linkedinController } from "./linkedin.controller.js";
-import { authMiddleware } from "../../middlewares/auth.middleware.js";
+import { Router } from 'express';
+import { linkedinController } from './linkedin.controller.js';
+import { authMiddleware } from '../../middlewares/auth.middleware.js';
 
 const router = Router();
 
@@ -13,21 +13,25 @@ const router = Router();
  * Generate Hosted Auth Wizard link for LinkedIn connection
  * Requires authentication
  */
-router.post(
-  "/auth/linkedin",
-  authMiddleware(true),
-  (req, res) => linkedinController.generateAuthLink(req, res)
+router.post('/auth/linkedin', authMiddleware(true), (req, res) =>
+  linkedinController.generateAuthLink(req, res),
 );
 
+/**
+ * GET /api/v1/unipile/auth/linkedin
+ * Generate Hosted Auth Wizard link for LinkedIn connection (GET version)
+ * Query params:
+ *  - type=create | reconnect
+ *  - accountId (optional, for reconnect)
+ */
+router.get('/auth/linkedin', (req, res) => linkedinController.generateAuthLinkGet(req, res));
 /**
  * POST /api/v1/unipile/auth/reconnect
  * Generate Hosted Auth Wizard link for reconnecting an existing account
  * Requires authentication
  */
-router.post(
-  "/auth/reconnect",
-  authMiddleware(true),
-  (req, res) => linkedinController.reconnectAccount(req, res)
+router.post('/auth/reconnect', authMiddleware(true), (req, res) =>
+  linkedinController.reconnectAccount(req, res),
 );
 
 /**
@@ -35,7 +39,7 @@ router.post(
  * Webhook callback from Unipile after account connection
  * No authentication required (called by Unipile)
  */
-router.post("/auth/callback", (req, res) => linkedinController.authCallback(req, res));
+router.post('/auth/callback', (req, res) => linkedinController.authCallback(req, res));
 
 // ============================================================================
 // Legacy Endpoints (Old method - using credentials)
@@ -46,13 +50,13 @@ router.post("/auth/callback", (req, res) => linkedinController.authCallback(req,
  * Connect LinkedIn account using credentials (legacy method)
  * @deprecated Use /auth/linkedin with Hosted Auth Wizard instead
  */
-router.post("/linkedin/connect", linkedinController.connect);
+router.post('/linkedin/connect', linkedinController.connect);
 
 /**
  * POST /api/v1/unipile/linkedin/webhook
  * Webhook endpoint for Unipile events (general webhooks)
  */
-router.post("/linkedin/webhook", linkedinController.webhook);
+router.post('/linkedin/webhook', linkedinController.webhook);
 
 /**
  * GET /api/v1/unipile/linkedin/accounts
@@ -60,10 +64,8 @@ router.post("/linkedin/webhook", linkedinController.webhook);
  * Query params: ?details=true to include full Unipile account details
  * Requires authentication
  */
-router.get(
-  "/linkedin/accounts",
-  authMiddleware(true),
-  (req, res) => linkedinController.getAccounts(req, res)
+router.get('/linkedin/accounts', authMiddleware(true), (req, res) =>
+  linkedinController.getAccounts(req, res),
 );
 
 /**
@@ -72,10 +74,8 @@ router.get(
  * Query params: ?account_id=xxx
  * Requires authentication
  */
-router.get(
-  "/auth/success",
-  authMiddleware(true),
-  (req, res) => linkedinController.handleSuccess(req, res)
+router.get('/auth/success', authMiddleware(true), (req, res) =>
+  linkedinController.handleSuccess(req, res),
 );
 
 /**
@@ -83,10 +83,8 @@ router.get(
  * Get all Unipile data for an account (for admin testing)
  * Requires authentication
  */
-router.get(
-  "/accounts/:accountId/data",
-  authMiddleware(true),
-  (req, res) => linkedinController.getAccountUnipileData(req, res)
+router.get('/accounts/:accountId/data', authMiddleware(true), (req, res) =>
+  linkedinController.getAccountUnipileData(req, res),
 );
 
 export default router;
