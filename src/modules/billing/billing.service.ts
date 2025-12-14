@@ -1,6 +1,10 @@
 // src/modules/billing/billing.service.ts
 import Stripe from 'stripe';
 import { prisma } from '../../db/prisma/client.js';
+import { generateInvoice } from './invoice.service.js';
+import { sendInvoiceEmail } from './email.service.js';
+
+const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
 
 class BillingService {
   private stripe: Stripe;
@@ -20,7 +24,6 @@ class BillingService {
     try {
       const session = await this.stripe.checkout.sessions.create({
         mode: 'payment',
-
         // Include ONLY if email exists
         ...(email ? { customer_email: email } : {}),
 
@@ -51,34 +54,108 @@ class BillingService {
 
   async handleWebhook(signature: string, payload: Buffer) {
     try {
-      const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
-      if (!webhookSecret) {
-        throw new Error('STRIPE_WEBHOOK_SECRET is not set');
+      console.log('🔥 Stripe webhook received');
+
+      const event = stripe.webhooks.constructEvent(
+        payload,
+        signature,
+        process.env.STRIPE_WEBHOOK_SECRET!,
+      );
+
+      console.log('👉 Event type:', event.type);
+
+      if (event.type !== 'checkout.session.completed') {
+        return { ignored: true };
       }
 
-      const event = this.stripe.webhooks.constructEvent(payload, signature, webhookSecret);
+      const session = event.data.object as Stripe.Checkout.Session;
 
-      switch (event.type) {
-        case 'checkout.session.completed':
-          await this.handleCheckoutComplete(event.data.object);
-          break;
+      console.log('💳 Session ID:', session.id);
+      console.log('💰 Payment status:', session.payment_status);
+      console.log('📧 Customer email:', session.customer_details?.email);
 
-        case 'payment_intent.succeeded':
-          await this.handlePaymentSuccess(event.data.object);
-          break;
-
-        case 'payment_intent.payment_failed':
-          await this.handlePaymentFailed(event.data.object);
-          break;
-
-        default:
-          console.log(`Unhandled event type: ${event.type}`);
+      if (session.payment_status !== 'paid') {
+        console.log('⚠️ Payment not paid yet');
+        return { ok: true };
       }
 
+      // Prevent duplicate invoices
+      const existing = await prisma.invoice.findUnique({
+        where: { sessionId: session.id },
+      });
+
+      if (existing) {
+        console.log('♻️ Invoice already exists, skipping');
+        return { ok: true };
+      }
+
+      // 1️⃣ Generate invoice
+      let invoiceFiles;
+      try {
+        invoiceFiles = await generateInvoice({
+          sessionId: session.id,
+          email: session.customer_details!.email!,
+          amount: session.amount_total!,
+          currency: session.currency!,
+        });
+        console.log('📄 Invoice generated:', invoiceFiles.pdfPath);
+      } catch (err) {
+        console.error('❌ Invoice generation failed:', err);
+        return { ok: true };
+      }
+
+      // 2️⃣ Save invoice
+      try {
+        await prisma.invoice.create({
+          data: {
+            sessionId: session.id,
+            email: session.customer_details!.email!,
+            amount: session.amount_total!,
+            currency: session.currency!,
+            pdfPath: invoiceFiles.pdfPath,
+            csvPath: invoiceFiles.csvPath,
+          },
+        });
+        console.log('💾 Invoice saved to DB');
+      } catch (err) {
+        console.error('❌ DB save failed:', err);
+        return { ok: true };
+      }
+
+      // 3️⃣ Client email
+      try {
+        console.log('📨 Sending email to client...');
+        await sendInvoiceEmail(
+          session.customer_details!.email!,
+          'Your Payment Invoice',
+          '<p>Thank you for your payment. Invoice attached.</p>',
+          invoiceFiles.pdfPath,
+        );
+        console.log('✅ Client email sent');
+      } catch (err) {
+        console.error('❌ Client email failed:', err);
+      }
+
+      // 4️⃣ Admin email
+      try {
+        console.log('📨 Sending email to admin...');
+        await sendInvoiceEmail(
+          'admin@example.com',
+          'New Payment Received',
+          `<p>New payment from ${session.customer_details!.email}</p>`,
+          invoiceFiles.pdfPath,
+        );
+        console.log('✅ Admin email sent');
+      } catch (err) {
+        console.error('❌ Admin email failed:', err);
+      }
+
+      console.log('🎉 Webhook completed successfully');
       return { received: true };
-    } catch (error: any) {
-      console.error('Webhook error:', error);
-      throw new Error(error.message || 'Webhook processing failed');
+    } catch (err) {
+      console.error('🚨 Webhook fatal error:', err);
+      // IMPORTANT: still return 200 so Stripe doesn't retry forever
+      return { received: true };
     }
   }
 

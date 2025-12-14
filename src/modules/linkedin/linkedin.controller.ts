@@ -10,6 +10,58 @@ import { AuthRequest } from '../../middlewares/auth.middleware.js';
 import { prisma } from '../../db/prisma/client.js';
 
 class LinkedInController {
+  /**
+   * GET /api/v1/unipile/auth/linkedin
+   * Generate Hosted Auth Wizard link (GET)
+   */
+  async generateAuthLinkGet(req: Request, res: Response) {
+    try {
+      const user = (req as AuthRequest).user;
+
+      if (!user) {
+        return res.status(401).json({
+          success: false,
+          message: 'Unauthorized - Please login first',
+        });
+      }
+
+      const type = (req.query.type as string) || 'create';
+      const accountId = req.query.accountId as string | undefined;
+
+      // Admin tenant handling
+      let tenantId = user.tenantId;
+
+      if (user.isAdmin && !tenantId) {
+        tenantId = await linkedinService.getOrCreateAdminTenant(user.id);
+      }
+
+      if (!tenantId) {
+        return res.status(400).json({
+          success: false,
+          message: 'Unable to determine tenant',
+        });
+      }
+
+      const result = await linkedinService.generateHostedAuthLink(
+        user.id,
+        tenantId,
+        type,
+        accountId,
+      );
+
+      return res.status(200).json({
+        success: true,
+        data: result,
+      });
+    } catch (error: any) {
+      console.error('Generate auth link (GET) error:', error);
+      return res.status(500).json({
+        success: false,
+        message: error.message || 'Failed to generate auth link',
+      });
+    }
+  }
+
   async connect(req: Request, res: Response) {
     try {
       // Validate request body
@@ -249,10 +301,10 @@ class LinkedInController {
 
       // Fetch account details from Unipile and update in database
       const unipileDetails = await linkedinService.fetchAccountDetailsFromUnipile(unipileId);
-      
+
       // Find and update the account - use tenantId instead of userId
       const account = await prisma.linkedInAccount.findFirst({
-        where: { 
+        where: {
           unipileId,
           tenantId,
         },

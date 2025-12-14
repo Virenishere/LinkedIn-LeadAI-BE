@@ -7,6 +7,25 @@ const REFRESH_COOKIE = 'jid';
 
 export class UserController {
   // STEP 1 — SEND SIGNUP LINK
+
+  // GET ALL USERS (ADMIN)
+  async getAllUsers(req: Request, res: Response) {
+    try {
+      const users = await userService.getAllUsers();
+
+      return res.json({
+        success: true,
+        count: users.length,
+        data: users,
+      });
+    } catch (err: any) {
+      console.error(err);
+      return res.status(500).json({
+        success: false,
+        message: err.message || 'Failed to fetch users',
+      });
+    }
+  }
   async sendSignupLink(req: Request, res: Response) {
     try {
       const email = (req.query.email as string) || req.body.email;

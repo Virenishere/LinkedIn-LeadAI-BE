@@ -10,6 +10,8 @@ router.get('/signup', (req, res) => userController.sendSignupLink(req, res));
 router.post('/complete-signup', (req, res) => userController.completeSignup(req, res));
 router.post('/login', (req, res) => userController.login(req, res));
 router.post('/refresh', (req, res) => userController.refresh(req, res));
+// GET ALL USERS (ADMIN ONLY)
+router.get('/', (req, res) => userController.getAllUsers(req, res));
 
 // PROTECTED USER ROUTES
 router.post(

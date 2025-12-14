@@ -70,6 +70,17 @@ model User {
   @@index([email])
 }
 
+model Invoice {
+  id        String   @id @default(uuid())
+  sessionId String   @unique
+  email     String
+  amount    Int
+  currency  String   @default("usd")
+  pdfPath   String
+  csvPath   String
+  createdAt DateTime @default(now())
+}
+
 model Admin {
   id       String  @id @default(uuid())
   email    String  @unique
