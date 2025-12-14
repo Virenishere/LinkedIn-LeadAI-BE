@@ -25,7 +25,8 @@ class LinkedInController {
         });
       }
 
-      const type = (req.query.type as string) || 'create';
+      const typeParam = (req.query.type as string) || 'create';
+      const type = (typeParam === 'reconnect' ? 'reconnect' : 'create') as 'create' | 'reconnect';
       const accountId = req.query.accountId as string | undefined;
 
       // Admin tenant handling

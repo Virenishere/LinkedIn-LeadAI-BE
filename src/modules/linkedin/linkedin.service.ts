@@ -1065,13 +1065,6 @@ class LinkedInService {
         
         throw new Error(`Failed to create account: ${createError.message}`);
       }
-
-      return {
-        success: true,
-        account: newAccount,
-        unipileDetails: accountDetails || null, // Include full Unipile data
-        message: "LinkedIn account connected successfully",
-      };
     } catch (error: any) {
       console.error("[handleSuccessCallback] Error creating account:", error);
       console.error("[handleSuccessCallback] Error details:", {
@@ -1101,6 +1094,7 @@ class LinkedInService {
     success: boolean;
     status: string;
     account: any;
+    unipileDetails?: any;
     message: string;
   }> {
     const { status, account_id, name: userId } = callbackData;

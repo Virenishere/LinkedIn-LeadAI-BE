@@ -2,7 +2,7 @@ import AWS from 'aws-sdk';
 import fs from 'fs';
 
 AWS.config.update({
-  region: process.env.AWS_REGION,
+  region: process.env.AWS_REGION || 'us-east-1',
 });
 
 const ses = new AWS.SES();
