@@ -1,8 +1,8 @@
-import { prisma } from '../../db/prisma/client.js';
-import { unipile, unipileConfig } from '../../config/unipile.js';
-import type { ConnectLinkedInInput } from './linkedin.validation.js';
-import axios from 'axios';
-const liveUrl = process.env.PUBLIC_URL || '';
+import { prisma } from "../../db/prisma/client.js";
+import { unipile, unipileConfig } from "../../config/unipile.js";
+import type { ConnectLinkedInInput } from "./linkedin.validation.js";
+import axios from "axios";
+
 class LinkedInService {
   /**
    * Get or create a system tenant for admin users
@@ -12,28 +12,28 @@ class LinkedInService {
     // Try to find existing admin tenant
     const adminTenant = await prisma.tenant.findFirst({
       where: {
-        slug: 'admin-system',
+        slug: "admin-system",
       },
     });
 
     if (adminTenant) {
-      console.log('[getOrCreateAdminTenant] Found existing admin tenant:', adminTenant.id);
+      console.log("[getOrCreateAdminTenant] Found existing admin tenant:", adminTenant.id);
       return adminTenant.id;
     }
 
     // Create new admin tenant
-    console.log('[getOrCreateAdminTenant] Creating new admin system tenant');
+    console.log("[getOrCreateAdminTenant] Creating new admin system tenant");
     const newTenant = await prisma.tenant.create({
       data: {
-        name: 'Admin System',
-        slug: 'admin-system',
+        name: "Admin System",
+        slug: "admin-system",
         ownerId: adminId, // Use admin ID as owner
-        subscriptionStatus: 'ACTIVE',
-        subscriptionTier: 'ENTERPRISE',
+        subscriptionStatus: "ACTIVE",
+        subscriptionTier: "ENTERPRISE",
       },
     });
 
-    console.log('[getOrCreateAdminTenant] Created admin tenant:', newTenant.id);
+    console.log("[getOrCreateAdminTenant] Created admin tenant:", newTenant.id);
     return newTenant.id;
   }
 
@@ -41,9 +41,7 @@ class LinkedInService {
     const { username, password } = data;
 
     if (!unipile) {
-      throw new Error(
-        'Unipile client is not configured. Please check UNIPILE_DSN and UNIPILE_ACCESS_TOKEN environment variables.',
-      );
+      throw new Error("Unipile client is not configured. Please check UNIPILE_DSN and UNIPILE_ACCESS_TOKEN environment variables.");
     }
 
     try {
@@ -54,19 +52,16 @@ class LinkedInService {
       });
 
       if (!linked?.account_id) {
-        throw new Error('Failed to connect LinkedIn account: No account ID returned');
+        throw new Error("Failed to connect LinkedIn account: No account ID returned");
       }
 
       // Get tenantId from userId (need to find user first)
       let tenantId: string | undefined;
       if (userId) {
-        const user = await prisma.user.findUnique({
-          where: { id: userId },
-          select: { tenantId: true },
-        });
+        const user = await prisma.user.findUnique({ where: { id: userId }, select: { tenantId: true } });
         tenantId = user?.tenantId;
       }
-
+      
       if (!tenantId) {
         throw new Error('Tenant ID is required. User must be associated with a tenant.');
       }
@@ -92,8 +87,10 @@ class LinkedInService {
         ...linked,
       };
     } catch (error: any) {
-      console.error('Error connecting LinkedIn account:', error);
-      throw new Error(error.message || 'Failed to connect LinkedIn account');
+      console.error("Error connecting LinkedIn account:", error);
+      throw new Error(
+        error.message || "Failed to connect LinkedIn account"
+      );
     }
   }
 
@@ -103,15 +100,15 @@ class LinkedInService {
       await prisma.webhookEvent.create({
         data: {
           source: 'UNIPILE',
-          type: event.type || 'unknown',
+          type: event.type || "unknown",
           payload: event as any,
           processed: false,
         },
       });
 
       // Handle LinkedIn-specific events
-      if (event.provider === 'linkedin' || event.type?.includes('linkedin')) {
-        console.log('LinkedIn Webhook Event:', {
+      if (event.provider === "linkedin" || event.type?.includes("linkedin")) {
+        console.log("LinkedIn Webhook Event:", {
           type: event.type,
           accountId: event.account_id,
           timestamp: new Date().toISOString(),
@@ -123,7 +120,7 @@ class LinkedInService {
 
       return { success: true };
     } catch (error: any) {
-      console.error('Error handling webhook:', error);
+      console.error("Error handling webhook:", error);
       throw error;
     }
   }
@@ -136,38 +133,63 @@ class LinkedInService {
   }
 
   async getTenantLinkedInAccounts(tenantId: string) {
-    return prisma.linkedInAccount.findMany({
+    console.log(`[getTenantLinkedInAccounts] Querying accounts for tenantId: ${tenantId}`);
+    
+    const accounts = await prisma.linkedInAccount.findMany({
       where: { tenantId },
-      orderBy: { createdAt: 'desc' },
+      orderBy: { createdAt: "desc" },
     });
+    
+    console.log(`[getTenantLinkedInAccounts] Found ${accounts.length} accounts for tenantId: ${tenantId}`);
+    if (accounts.length > 0) {
+      console.log(`[getTenantLinkedInAccounts] Account IDs:`, accounts.map(a => ({ id: a.id, unipileId: a.unipileId, profileName: a.profileName })));
+    } else {
+      // Debug: Check if there are any accounts at all
+      const allAccounts = await prisma.linkedInAccount.findMany({
+        select: { id: true, unipileId: true, tenantId: true, profileName: true },
+        take: 10,
+      });
+      console.log(`[getTenantLinkedInAccounts] DEBUG: Found ${allAccounts.length} total accounts in database (showing first 10):`, allAccounts);
+    }
+    
+    return accounts;
   }
 
-  async getUserLinkedInAccounts(
-    userId: string,
-    isAdmin: boolean = false,
-    tenantId: string | null = null,
-  ) {
+  async getUserLinkedInAccounts(userId: string, isAdmin: boolean = false, tenantId: string | null = null) {
+    console.log(`[getUserLinkedInAccounts] Called with userId: ${userId}, isAdmin: ${isAdmin}, tenantId: ${tenantId}`);
+    
     // If tenantId is provided (from token), use it directly
     if (tenantId) {
+      console.log(`[getUserLinkedInAccounts] Using provided tenantId: ${tenantId}`);
       return this.getTenantLinkedInAccounts(tenantId);
     }
 
     // For admins, get or create admin tenant
     if (isAdmin) {
+      console.log(`[getUserLinkedInAccounts] Admin user, getting/creating admin tenant`);
       const adminTenantId = await this.getOrCreateAdminTenant(userId);
+      console.log(`[getUserLinkedInAccounts] Admin tenantId: ${adminTenantId}`);
       return this.getTenantLinkedInAccounts(adminTenantId);
     }
 
     // For regular users, find their tenant
+    console.log(`[getUserLinkedInAccounts] Regular user, looking up tenantId from database`);
     const user = await prisma.user.findUnique({
       where: { id: userId },
-      select: { tenantId: true },
+      select: { tenantId: true, email: true },
     });
 
-    if (!user?.tenantId) {
+    if (!user) {
+      console.error(`[getUserLinkedInAccounts] User ${userId} not found in database`);
       return [];
     }
 
+    if (!user.tenantId) {
+      console.error(`[getUserLinkedInAccounts] User ${userId} (${user.email}) has no tenantId`);
+      return [];
+    }
+
+    console.log(`[getUserLinkedInAccounts] User tenantId: ${user.tenantId}`);
     return this.getTenantLinkedInAccounts(user.tenantId);
   }
 
@@ -175,34 +197,39 @@ class LinkedInService {
    * Get LinkedIn accounts with full details for dashboard
    * Fetches latest information from Unipile for each account
    */
-  async getUserLinkedInAccountsWithDetails(
-    userId: string,
-    isAdmin: boolean = false,
-    tenantId: string | null = null,
-  ) {
+  async getUserLinkedInAccountsWithDetails(userId: string, isAdmin: boolean = false, tenantId: string | null = null) {
     const accounts = await this.getUserLinkedInAccounts(userId, isAdmin, tenantId);
-
+    
+    console.log(`[getUserLinkedInAccountsWithDetails] Found ${accounts.length} accounts for user ${userId}`);
+    
     // Fetch latest details from Unipile for each account
     const accountsWithDetails = await Promise.allSettled(
       accounts.map(async (account) => {
-        try {
-          const unipileDetails = await this.fetchAccountDetailsFromUnipile(account.unipileId);
+        // Check if account has unipileId before attempting to fetch
+        if (!account.unipileId) {
+          console.warn(`[getUserLinkedInAccountsWithDetails] Account ${account.id} has no unipileId, skipping Unipile fetch`);
+          return {
+            ...account,
+            unipileDetails: null,
+            fetchError: "Account has no unipileId",
+          };
+        }
 
+        try {
+          console.log(`[getUserLinkedInAccountsWithDetails] Fetching Unipile details for account ${account.id} with unipileId: ${account.unipileId}`);
+          const unipileDetails = await this.fetchAccountDetailsFromUnipile(account.unipileId);
+          
+          console.log(`[getUserLinkedInAccountsWithDetails] Successfully fetched Unipile details for account ${account.id}`);
+          
           // Update account in database with latest info if available
           if (unipileDetails) {
             const updated = await prisma.linkedInAccount.update({
               where: { id: account.id },
               data: {
-                profileName:
-                  unipileDetails.name || unipileDetails.profileName || account.profileName,
+                profileName: unipileDetails.name || unipileDetails.profileName || account.profileName,
                 profileUrl: unipileDetails.profileUrl || unipileDetails.url || account.profileUrl,
-                avatarUrl:
-                  unipileDetails.avatarUrl ||
-                  unipileDetails.avatar ||
-                  unipileDetails.picture ||
-                  account.avatarUrl,
-                accountType:
-                  unipileDetails.accountType || unipileDetails.type || account.accountType,
+                avatarUrl: unipileDetails.avatarUrl || unipileDetails.avatar || unipileDetails.picture || account.avatarUrl,
+                accountType: unipileDetails.accountType || unipileDetails.type || account.accountType,
                 lastSyncAt: new Date(),
               },
             });
@@ -213,31 +240,44 @@ class LinkedInService {
             };
           }
 
+          console.warn(`[getUserLinkedInAccountsWithDetails] Unipile returned null/empty details for account ${account.id}`);
           return {
             ...account,
             unipileDetails: null,
           };
         } catch (error: any) {
-          console.warn(`Failed to fetch details for account ${account.unipileId}:`, error.message);
-          // Return account without Unipile details if fetch fails
+          console.error(`[getUserLinkedInAccountsWithDetails] Failed to fetch details for account ${account.id} (unipileId: ${account.unipileId}):`, {
+            error: error.message,
+            stack: error.stack,
+            response: error.response?.data,
+            status: error.response?.status,
+          });
+          // Return account without Unipile details if fetch fails, but still include basic account info
           return {
             ...account,
             unipileDetails: null,
             fetchError: error.message,
           };
         }
-      }),
+      })
     );
 
-    return accountsWithDetails
-      .map((result) => {
-        if (result.status === 'fulfilled') {
-          return result.value;
-        }
-        // If promise was rejected, return the original account
-        return accounts.find((acc) => acc.id === result.reason?.accountId) || null;
-      })
-      .filter(Boolean);
+    const results = accountsWithDetails.map((result, index) => {
+      if (result.status === "fulfilled") {
+        return result.value;
+      }
+      // If promise was rejected, return the original account with error info
+      const account = accounts[index];
+      console.error(`[getUserLinkedInAccountsWithDetails] Promise rejected for account ${account?.id}:`, result.reason);
+      return {
+        ...account,
+        unipileDetails: null,
+        fetchError: result.reason?.message || "Unknown error",
+      };
+    }).filter(Boolean);
+
+    console.log(`[getUserLinkedInAccountsWithDetails] Returning ${results.length} accounts with details`);
+    return results;
   }
 
   /**
@@ -252,69 +292,74 @@ class LinkedInService {
   async generateHostedAuthLink(
     userId: string,
     tenantId: string,
-    type: 'create' | 'reconnect' = 'create',
-    accountId?: string,
+    type: "create" | "reconnect" = "create",
+    accountId?: string
   ) {
     if (!unipileConfig.enabled) {
       throw new Error(
-        'Unipile is not configured. Please check UNIPILE_DSN and UNIPILE_ACCESS_TOKEN.',
+        "Unipile is not configured. Please check UNIPILE_DSN and UNIPILE_ACCESS_TOKEN."
       );
     }
 
     let apiUrl = unipileConfig.dsn;
     const apiKey = unipileConfig.accessToken;
-    const baseUrl = process.env.API_BASE_URL || 'http://localhost:8000';
+    const baseUrl = process.env.API_BASE_URL || "http://localhost:8000";
 
     // Ensure apiUrl has protocol (https://)
-    if (!apiUrl.startsWith('http://') && !apiUrl.startsWith('https://')) {
+    if (!apiUrl.startsWith("http://") && !apiUrl.startsWith("https://")) {
       apiUrl = `https://${apiUrl}`;
     }
 
     // Remove trailing slash if present
-    apiUrl = apiUrl.replace(/\/$/, '');
+    apiUrl = apiUrl.replace(/\/$/, "");
 
     // Generate expiration (5 minutes from now)
-    const expiresOn = new Date(Date.now() + 55 * 60 * 1000).toISOString();
+    const expiresOn = new Date(Date.now() + 5 * 60 * 1000).toISOString();
+
     // Webhook callback URL - Unipile will call this after user connects
-    // const notify_url: `${liveUrl}`;
+    const notifyUrl = `${baseUrl}/api/v1/unipile/auth/callback`;
 
     // Payload exactly as per Unipile documentation
     const payload: any = {
       type,
-      providers: ['LINKEDIN'], // Only LinkedIn
+      providers: ["LINKEDIN"], // Only LinkedIn
       api_url: apiUrl,
       expiresOn,
-      notify_url: `${liveUrl}/api/v1/unipile/auth/callback`,
+      notify_url: notifyUrl,
       name: userId, // Internal user ID - will be returned in webhook as "name"
     };
 
     // For reconnect, add account_id
-    if (type === 'reconnect' && accountId) {
+    if (type === "reconnect" && accountId) {
       payload.reconnect_account = accountId;
     }
 
     try {
       // Construct full URL for axios request
       const requestUrl = `${apiUrl}/api/v1/hosted/accounts/link`;
+      
+      console.log("[LinkedIn Auth] Generating Hosted Auth link for user:", userId);
+      console.log("[LinkedIn Auth] Request URL:", requestUrl);
+      console.log("[LinkedIn Auth] Payload:", JSON.stringify(payload, null, 2));
 
-      console.log('[LinkedIn Auth] Generating Hosted Auth link for user:', userId);
-      console.log('[LinkedIn Auth] Request URL:', requestUrl);
-      console.log('[LinkedIn Auth] Payload:', JSON.stringify(payload, null, 2));
-
-      const response = await axios.post(requestUrl, payload, {
-        headers: {
-          'X-API-KEY': apiKey,
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        },
-      });
+      const response = await axios.post(
+        requestUrl,
+        payload,
+        {
+          headers: {
+            "X-API-KEY": apiKey,
+            "Content-Type": "application/json",
+            Accept: "application/json",
+          },
+        }
+      );
 
       if (!response.data?.url) {
-        console.error('[LinkedIn Auth] Invalid response:', response.data);
-        throw new Error('Invalid response from Unipile API: Missing URL');
+        console.error("[LinkedIn Auth] Invalid response:", response.data);
+        throw new Error("Invalid response from Unipile API: Missing URL");
       }
 
-      console.log('[LinkedIn Auth] ✅ Auth URL generated successfully');
+      console.log("[LinkedIn Auth] ✅ Auth URL generated successfully");
 
       return {
         url: response.data.url,
@@ -322,26 +367,28 @@ class LinkedInService {
         type,
       };
     } catch (error: any) {
-      console.error('[LinkedIn Auth] ❌ Error generating hosted auth link:', {
+      console.error("[LinkedIn Auth] ❌ Error generating hosted auth link:", {
         message: error.message,
         code: error.code,
         response: error.response?.data,
         url: error.config?.url,
       });
-
+      
       // Provide more helpful error messages
-      if (error.code === 'ERR_BAD_REQUEST' || error.message.includes('Unsupported protocol')) {
+      if (error.code === "ERR_BAD_REQUEST" || error.message.includes("Unsupported protocol")) {
         throw new Error(
-          `Invalid Unipile API URL. Please check UNIPILE_DSN in .env file. Expected format: https://apiXXX.unipile.com:XXXX. Current value: ${unipileConfig.dsn}`,
+          `Invalid Unipile API URL. Please check UNIPILE_DSN in .env file. Expected format: https://apiXXX.unipile.com:XXXX. Current value: ${unipileConfig.dsn}`
         );
       }
-
+      
       if (error.response?.status === 401) {
-        throw new Error('Invalid Unipile API key. Please check UNIPILE_ACCESS_TOKEN in .env file.');
+        throw new Error("Invalid Unipile API key. Please check UNIPILE_ACCESS_TOKEN in .env file.");
       }
-
+      
       throw new Error(
-        error.response?.data?.message || error.message || 'Failed to generate hosted auth link',
+        error.response?.data?.message ||
+          error.message ||
+          "Failed to generate hosted auth link"
       );
     }
   }
@@ -352,53 +399,320 @@ class LinkedInService {
    */
   async fetchAccountDetailsFromUnipile(accountId: string) {
     if (!unipileConfig.enabled) {
-      throw new Error('Unipile is not configured');
+      throw new Error("Unipile is not configured");
     }
 
     let apiUrl = unipileConfig.dsn;
     const apiKey = unipileConfig.accessToken;
 
     // Ensure apiUrl has protocol
-    if (!apiUrl.startsWith('http://') && !apiUrl.startsWith('https://')) {
+    if (!apiUrl.startsWith("http://") && !apiUrl.startsWith("https://")) {
       apiUrl = `https://${apiUrl}`;
     }
-    apiUrl = apiUrl.replace(/\/$/, '');
+    apiUrl = apiUrl.replace(/\/$/, "");
 
     try {
-      console.log(
-        `[fetchAccountDetailsFromUnipile] Fetching account ${accountId} from: ${apiUrl}/api/v1/accounts/${accountId}`,
+      console.log(`[fetchAccountDetailsFromUnipile] Fetching account ${accountId} from: ${apiUrl}/api/v1/accounts/${accountId}`);
+      
+      const response = await axios.get(
+        `${apiUrl}/api/v1/accounts/${accountId}`,
+        {
+          headers: {
+            "X-API-KEY": apiKey,
+            "Content-Type": "application/json",
+            Accept: "application/json",
+          },
+        }
       );
-
-      const response = await axios.get(`${apiUrl}/api/v1/accounts/${accountId}`, {
-        headers: {
-          'X-API-KEY': apiKey,
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        },
-      });
 
       console.log(`[fetchAccountDetailsFromUnipile] Response status: ${response.status}`);
-      console.log(
-        `[fetchAccountDetailsFromUnipile] Response data keys:`,
-        Object.keys(response.data || {}),
-      );
-      console.log(
-        `[fetchAccountDetailsFromUnipile] Full response:`,
-        JSON.stringify(response.data, null, 2),
-      );
+      console.log(`[fetchAccountDetailsFromUnipile] Response data keys:`, Object.keys(response.data || {}));
+      console.log(`[fetchAccountDetailsFromUnipile] Full response:`, JSON.stringify(response.data, null, 2));
 
       return response.data;
     } catch (error: any) {
-      console.error('Error fetching account details from Unipile:', error);
+      console.error("Error fetching account details from Unipile:", error);
       if (error.response?.status === 404) {
         throw new Error(`Account ${accountId} not found in Unipile`);
       }
       throw new Error(
         error.response?.data?.message ||
           error.message ||
-          'Failed to fetch account details from Unipile',
+          "Failed to fetch account details from Unipile"
       );
     }
+  }
+
+  /**
+   * Fetch all accounts from Unipile API
+   * Returns list of all connected LinkedIn accounts
+   */
+  async fetchAllUnipileAccounts() {
+    console.log("[fetchAllUnipileAccounts] ====== START ======");
+    console.log("[fetchAllUnipileAccounts] Unipile config:", {
+      enabled: unipileConfig.enabled,
+      dsn: unipileConfig.dsn,
+      hasAccessToken: !!unipileConfig.accessToken,
+    });
+
+    if (!unipileConfig.enabled) {
+      throw new Error("Unipile is not configured. Check UNIPILE_DSN and UNIPILE_ACCESS_TOKEN in .env");
+    }
+
+    let apiUrl = unipileConfig.dsn;
+    const apiKey = unipileConfig.accessToken;
+
+    if (!apiUrl.startsWith("http://") && !apiUrl.startsWith("https://")) {
+      apiUrl = `https://${apiUrl}`;
+    }
+    apiUrl = apiUrl.replace(/\/$/, "");
+
+    try {
+      const fullUrl = `${apiUrl}/api/v1/accounts`;
+      console.log(`[fetchAllUnipileAccounts] Making request to: ${fullUrl}`);
+      console.log(`[fetchAllUnipileAccounts] Using API key: ${apiKey?.substring(0, 10)}...`);
+      
+      const response = await axios.get(fullUrl, {
+        headers: {
+          "X-API-KEY": apiKey,
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        timeout: 10000, // 10 second timeout
+      });
+
+      console.log(`[fetchAllUnipileAccounts] ✅ Response status: ${response.status}`);
+      console.log(`[fetchAllUnipileAccounts] Response data type:`, typeof response.data);
+      console.log(`[fetchAllUnipileAccounts] Response data:`, JSON.stringify(response.data, null, 2));
+
+      // Unipile might return an array or an object with accounts array
+      let accounts = [];
+      if (Array.isArray(response.data)) {
+        accounts = response.data;
+      } else if (response.data?.accounts) {
+        accounts = response.data.accounts;
+      } else if (response.data?.data) {
+        accounts = response.data.data;
+      } else if (response.data?.items) {
+        accounts = response.data.items;
+      }
+
+      console.log(`[fetchAllUnipileAccounts] ✅ Found ${accounts.length} accounts`);
+      if (accounts.length > 0) {
+        console.log(`[fetchAllUnipileAccounts] First account:`, JSON.stringify(accounts[0], null, 2));
+      }
+
+      console.log("[fetchAllUnipileAccounts] ====== END ======");
+      return accounts;
+    } catch (error: any) {
+      console.error("[fetchAllUnipileAccounts] ❌ ERROR:", error.message);
+      if (error.response) {
+        console.error("[fetchAllUnipileAccounts] Response status:", error.response.status);
+        console.error("[fetchAllUnipileAccounts] Response data:", JSON.stringify(error.response.data, null, 2));
+        console.error("[fetchAllUnipileAccounts] Response headers:", error.response.headers);
+      } else if (error.request) {
+        console.error("[fetchAllUnipileAccounts] No response received. Request details:", {
+          url: error.config?.url,
+          method: error.config?.method,
+          timeout: error.code === 'ECONNABORTED' ? 'Request timed out' : 'No timeout',
+        });
+      }
+      throw new Error(
+        error.response?.data?.message ||
+          error.message ||
+          "Failed to fetch accounts from Unipile"
+      );
+    }
+  }
+
+  /**
+   * Sync all Unipile accounts to database for a user
+   * Fetches all accounts from Unipile and creates/updates them in database
+   */
+  /**
+   * Verify tenant exists in database
+   */
+  async verifyTenantExists(tenantId: string): Promise<boolean> {
+    const tenant = await prisma.tenant.findUnique({
+      where: { id: tenantId },
+      select: { id: true, name: true, slug: true },
+    });
+    
+    if (!tenant) {
+      console.error(`[verifyTenantExists] Tenant ${tenantId} does not exist in database`);
+      return false;
+    }
+    
+    console.log(`[verifyTenantExists] Tenant verified: ${tenant.name} (${tenant.slug})`);
+    return true;
+  }
+
+  async syncAllUnipileAccounts(userId: string, isAdmin: boolean = false, tenantId: string | null = null) {
+    console.log(`[syncAllUnipileAccounts] ====== SYNC START ======`);
+    console.log(`[syncAllUnipileAccounts] Parameters:`, { userId, isAdmin, tenantId });
+    
+    // Determine tenantId
+    let finalTenantId: string;
+    if (tenantId) {
+      finalTenantId = tenantId;
+      console.log(`[syncAllUnipileAccounts] Using provided tenantId: ${finalTenantId}`);
+    } else if (isAdmin) {
+      console.log(`[syncAllUnipileAccounts] Admin user, getting admin tenant...`);
+      finalTenantId = await this.getOrCreateAdminTenant(userId);
+      console.log(`[syncAllUnipileAccounts] Admin tenantId: ${finalTenantId}`);
+    } else {
+      console.log(`[syncAllUnipileAccounts] Regular user, looking up tenantId...`);
+      const user = await prisma.user.findUnique({
+        where: { id: userId },
+        select: { tenantId: true, email: true },
+      });
+      if (!user) {
+        throw new Error(`User ${userId} not found in database`);
+      }
+      if (!user.tenantId) {
+        throw new Error(`User ${user.email} has no tenant associated. Please contact support.`);
+      }
+      finalTenantId = user.tenantId;
+      console.log(`[syncAllUnipileAccounts] User tenantId: ${finalTenantId}`);
+    }
+
+    // Verify tenant exists in database
+    console.log(`[syncAllUnipileAccounts] Verifying tenant ${finalTenantId} exists...`);
+    const tenantExists = await this.verifyTenantExists(finalTenantId);
+    if (!tenantExists) {
+      throw new Error(`Tenant ${finalTenantId} does not exist in database. Please check your tenant configuration.`);
+    }
+    console.log(`[syncAllUnipileAccounts] ✅ Tenant verified`);
+
+    // Fetch all accounts from Unipile
+    console.log(`[syncAllUnipileAccounts] Fetching accounts from Unipile...`);
+    const unipileAccounts = await this.fetchAllUnipileAccounts();
+    console.log(`[syncAllUnipileAccounts] ✅ Found ${unipileAccounts.length} accounts in Unipile`);
+
+    const results = {
+      created: 0,
+      updated: 0,
+      errors: [] as string[],
+      accounts: [] as any[],
+    };
+
+    if (unipileAccounts.length === 0) {
+      console.log(`[syncAllUnipileAccounts] ⚠️ No accounts found in Unipile. User may not have connected any accounts yet.`);
+      return results;
+    }
+
+    // Process each account
+    console.log(`[syncAllUnipileAccounts] Processing ${unipileAccounts.length} accounts...`);
+    for (let i = 0; i < unipileAccounts.length; i++) {
+      const unipileAccount = unipileAccounts[i];
+      console.log(`[syncAllUnipileAccounts] [${i + 1}/${unipileAccounts.length}] Processing account:`, JSON.stringify(unipileAccount, null, 2));
+      
+      try {
+        const accountId = unipileAccount.id || unipileAccount.account_id;
+        if (!accountId) {
+          console.warn(`[syncAllUnipileAccounts] Skipping account without ID:`, unipileAccount);
+          continue;
+        }
+
+        console.log(`[syncAllUnipileAccounts] Account ID: ${accountId}`);
+
+        // Check if account already exists
+        const existing = await prisma.linkedInAccount.findUnique({
+          where: { unipileId: accountId },
+        });
+
+        // Extract profile information from Unipile response
+        const profileName = unipileAccount.name || 
+                           unipileAccount.connection_params?.im?.username ||
+                           unipileAccount.profileName || 
+                           unipileAccount.username || 
+                           `LinkedIn Account ${accountId.slice(0, 8)}`;
+                           
+        const publicIdentifier = unipileAccount.connection_params?.im?.publicIdentifier || '';
+        const profileUrl = unipileAccount.profileUrl || 
+                          unipileAccount.url || 
+                          (publicIdentifier ? `https://linkedin.com/in/${publicIdentifier}` : null);
+                          
+        const avatarUrl = unipileAccount.avatarUrl || 
+                         unipileAccount.avatar || 
+                         unipileAccount.picture;
+                         
+        const accountType = unipileAccount.type === "LINKEDIN" ? "SALES_NAVIGATOR" : (unipileAccount.accountType || unipileAccount.type || "SALES_NAVIGATOR");
+        
+        // Check sources for status
+        const hasOkSource = unipileAccount.sources?.some((s: any) => s.status === "OK");
+        const status = hasOkSource ? "OK" : "CREDENTIALS";
+
+        console.log(`[syncAllUnipileAccounts] Extracted data:`, {
+          accountId,
+          profileName,
+          profileUrl,
+          avatarUrl,
+          accountType,
+          status,
+        });
+
+        if (existing) {
+          console.log(`[syncAllUnipileAccounts] Account exists, checking tenant...`);
+          // Update existing account
+          if (existing.tenantId !== finalTenantId) {
+            console.warn(`[syncAllUnipileAccounts] ⚠️ Account ${accountId} belongs to different tenant (${existing.tenantId}), skipping update`);
+            continue;
+          }
+
+          console.log(`[syncAllUnipileAccounts] Updating existing account ${existing.id}...`);
+          const updated = await prisma.linkedInAccount.update({
+            where: { unipileId: accountId },
+            data: {
+              profileName: profileName || existing.profileName,
+              profileUrl: profileUrl || existing.profileUrl,
+              avatarUrl: avatarUrl || existing.avatarUrl,
+              accountType: accountType || existing.accountType,
+              status: status || existing.status,
+              isActive: status === "OK",
+              lastSyncAt: new Date(),
+            },
+          });
+          console.log(`[syncAllUnipileAccounts] ✅ Updated account ${updated.id}`);
+          results.updated++;
+          results.accounts.push(updated);
+        } else {
+          console.log(`[syncAllUnipileAccounts] Account doesn't exist, creating new...`);
+          
+          // Create new account
+          console.log(`[syncAllUnipileAccounts] Creating account in database with tenantId: ${finalTenantId}`);
+          const created = await prisma.linkedInAccount.create({
+            data: {
+              unipileId: accountId,
+              tenantId: finalTenantId,
+              profileName: profileName,
+              profileUrl: profileUrl || null,
+              avatarUrl: avatarUrl || null,
+              accountType: accountType,
+              isActive: status === "OK",
+              status: status,
+              lastSyncAt: new Date(),
+            },
+          });
+          console.log(`[syncAllUnipileAccounts] ✅ Created account:`, {
+            id: created.id,
+            unipileId: created.unipileId,
+            tenantId: created.tenantId,
+            profileName: created.profileName,
+          });
+          results.created++;
+          results.accounts.push(created);
+        }
+      } catch (error: any) {
+        const errorMsg = `Failed to sync account ${unipileAccount.id || 'unknown'}: ${error.message}`;
+        console.error(`[syncAllUnipileAccounts] ❌ ${errorMsg}`);
+        console.error(`[syncAllUnipileAccounts] Error stack:`, error.stack);
+        results.errors.push(errorMsg);
+      }
+    }
+
+    console.log(`[syncAllUnipileAccounts] Sync complete: ${results.created} created, ${results.updated} updated, ${results.errors.length} errors`);
+    return results;
   }
 
   /**
@@ -407,16 +721,16 @@ class LinkedInService {
    */
   async fetchAllUnipileData(accountId: string) {
     if (!unipileConfig.enabled) {
-      throw new Error('Unipile is not configured');
+      throw new Error("Unipile is not configured");
     }
 
     let apiUrl = unipileConfig.dsn;
     const apiKey = unipileConfig.accessToken;
 
-    if (!apiUrl.startsWith('http://') && !apiUrl.startsWith('https://')) {
+    if (!apiUrl.startsWith("http://") && !apiUrl.startsWith("https://")) {
       apiUrl = `https://${apiUrl}`;
     }
-    apiUrl = apiUrl.replace(/\/$/, '');
+    apiUrl = apiUrl.replace(/\/$/, "");
 
     const data: any = {
       account: null,
@@ -429,16 +743,19 @@ class LinkedInService {
     try {
       // 1. Get account details
       try {
-        const accountResponse = await axios.get(`${apiUrl}/api/v1/accounts/${accountId}`, {
-          headers: {
-            'X-API-KEY': apiKey,
-            'Content-Type': 'application/json',
-            Accept: 'application/json',
-          },
-        });
+        const accountResponse = await axios.get(
+          `${apiUrl}/api/v1/accounts/${accountId}`,
+          {
+            headers: {
+              "X-API-KEY": apiKey,
+              "Content-Type": "application/json",
+              Accept: "application/json",
+            },
+          }
+        );
         data.account = accountResponse.data;
       } catch (error: any) {
-        data.errors.push({ endpoint: 'account', error: error.message });
+        data.errors.push({ endpoint: "account", error: error.message });
       }
 
       // 2. Get messages (if endpoint exists)
@@ -447,16 +764,16 @@ class LinkedInService {
           `${apiUrl}/api/v1/accounts/${accountId}/messages`,
           {
             headers: {
-              'X-API-KEY': apiKey,
-              'Content-Type': 'application/json',
-              Accept: 'application/json',
+              "X-API-KEY": apiKey,
+              "Content-Type": "application/json",
+              Accept: "application/json",
             },
-          },
+          }
         );
         data.messages = messagesResponse.data;
       } catch (error: any) {
         // Messages endpoint might not exist, that's okay
-        data.errors.push({ endpoint: 'messages', error: error.message });
+        data.errors.push({ endpoint: "messages", error: error.message });
       }
 
       // 3. Get connections (if endpoint exists)
@@ -465,38 +782,43 @@ class LinkedInService {
           `${apiUrl}/api/v1/accounts/${accountId}/connections`,
           {
             headers: {
-              'X-API-KEY': apiKey,
-              'Content-Type': 'application/json',
-              Accept: 'application/json',
+              "X-API-KEY": apiKey,
+              "Content-Type": "application/json",
+              Accept: "application/json",
             },
-          },
+          }
         );
         data.connections = connectionsResponse.data;
       } catch (error: any) {
         // Connections endpoint might not exist, that's okay
-        data.errors.push({ endpoint: 'connections', error: error.message });
+        data.errors.push({ endpoint: "connections", error: error.message });
       }
 
       // 4. Get profile (if endpoint exists)
       try {
-        const profileResponse = await axios.get(`${apiUrl}/api/v1/accounts/${accountId}/profile`, {
-          headers: {
-            'X-API-KEY': apiKey,
-            'Content-Type': 'application/json',
-            Accept: 'application/json',
-          },
-        });
+        const profileResponse = await axios.get(
+          `${apiUrl}/api/v1/accounts/${accountId}/profile`,
+          {
+            headers: {
+              "X-API-KEY": apiKey,
+              "Content-Type": "application/json",
+              Accept: "application/json",
+            },
+          }
+        );
         data.profile = profileResponse.data;
       } catch (error: any) {
         // Profile endpoint might not exist, that's okay
-        data.errors.push({ endpoint: 'profile', error: error.message });
+        data.errors.push({ endpoint: "profile", error: error.message });
       }
 
       return data;
     } catch (error: any) {
-      console.error('Error fetching Unipile data:', error);
+      console.error("Error fetching Unipile data:", error);
       throw new Error(
-        error.response?.data?.message || error.message || 'Failed to fetch Unipile data',
+        error.response?.data?.message ||
+          error.message ||
+          "Failed to fetch Unipile data"
       );
     }
   }
@@ -506,20 +828,12 @@ class LinkedInService {
    * @param accountId - Unipile account ID from redirect
    * @param userId - Authenticated user ID
    */
-  async handleSuccessCallback(
-    accountId: string,
-    userId: string,
-  ): Promise<{
-    success: boolean;
-    account: any;
-    unipileDetails?: any; // <-- ADD THIS
-    message: string;
-  }> {
+  async handleSuccessCallback(accountId: string, userId: string) {
     if (!accountId || !userId) {
-      throw new Error('Account ID and User ID are required');
+      throw new Error("Account ID and User ID are required");
     }
 
-    console.log('[handleSuccessCallback] Starting with:', { accountId, userId });
+    console.log("[handleSuccessCallback] Starting with:", { accountId, userId });
 
     // Find user or admin to get tenantId
     // First check if it's an admin
@@ -533,7 +847,7 @@ class LinkedInService {
     let isAdmin = false;
 
     if (admin) {
-      console.log('[handleSuccessCallback] Admin user detected:', admin.id);
+      console.log("[handleSuccessCallback] Admin user detected:", admin.id);
       isAdmin = true;
       userEmail = admin.email;
       // Get or create admin tenant
@@ -542,7 +856,7 @@ class LinkedInService {
       // Regular user
       const user = await prisma.user.findUnique({
         where: { id: userId },
-        select: {
+        select: { 
           id: true,
           email: true,
           tenantId: true,
@@ -550,23 +864,23 @@ class LinkedInService {
             select: {
               id: true,
               name: true,
-            },
-          },
+            }
+          }
         },
       });
 
       if (!user) {
-        console.error('[handleSuccessCallback] User not found in database:', userId);
+        console.error("[handleSuccessCallback] User not found in database:", userId);
         const allUsers = await prisma.user.findMany({
           take: 5,
           select: { id: true, email: true },
         });
-        console.error('[handleSuccessCallback] Available users (sample):', allUsers);
+        console.error("[handleSuccessCallback] Available users (sample):", allUsers);
         throw new Error(`User ${userId} not found in database. Please login again.`);
       }
 
       if (!user.tenantId) {
-        console.error('[handleSuccessCallback] User has no tenant:', { userId, email: user.email });
+        console.error("[handleSuccessCallback] User has no tenant:", { userId, email: user.email });
         throw new Error(`User ${user.email} has no tenant associated. Please contact support.`);
       }
 
@@ -576,7 +890,13 @@ class LinkedInService {
 
     // tenantId is now determined (either from admin system tenant or user's tenant)
 
-    console.log('[handleSuccessCallback] User/Admin found:', {
+    // Verify tenant exists in database
+    const tenantExists = await this.verifyTenantExists(tenantId);
+    if (!tenantExists) {
+      throw new Error(`Tenant ${tenantId} does not exist in database. Cannot save LinkedIn account.`);
+    }
+
+    console.log("[handleSuccessCallback] User/Admin found:", {
       userId,
       email: userEmail,
       tenantId,
@@ -588,18 +908,18 @@ class LinkedInService {
     let profileName: string | undefined;
     let profileUrl: string | undefined;
     let avatarUrl: string | undefined;
-    let accountType: string = 'SALES_NAVIGATOR';
+    let accountType: string = "SALES_NAVIGATOR";
 
     try {
       accountDetails = await this.fetchAccountDetailsFromUnipile(accountId);
-      console.log('[handleSuccessCallback] Account details fetched:', accountDetails);
-
+      console.log("[handleSuccessCallback] Account details fetched:", accountDetails);
+      
       // Extract profile information from Unipile response
       if (accountDetails) {
         profileName = accountDetails.name || accountDetails.profileName || accountDetails.username;
         profileUrl = accountDetails.profileUrl || accountDetails.url;
         avatarUrl = accountDetails.avatarUrl || accountDetails.avatar || accountDetails.picture;
-
+        
         // Determine account type if available
         if (accountDetails.accountType) {
           accountType = accountDetails.accountType;
@@ -608,10 +928,7 @@ class LinkedInService {
         }
       }
     } catch (error: any) {
-      console.warn(
-        '[handleSuccessCallback] Could not fetch account details from Unipile:',
-        error.message,
-      );
+      console.warn("[handleSuccessCallback] Could not fetch account details from Unipile:", error.message);
       // Continue with basic account creation even if details fetch fails
     }
 
@@ -621,58 +938,51 @@ class LinkedInService {
       include: { tenant: true },
     });
 
-    console.log(
-      '[handleSuccessCallback] Existing account check:',
-      existingAccount ? 'Found' : 'Not found',
-    );
+    console.log("[handleSuccessCallback] Existing account check:", existingAccount ? "Found" : "Not found");
 
     if (existingAccount) {
       // Check if account belongs to the same tenant
       if (existingAccount.tenantId !== tenantId) {
-        throw new Error('This LinkedIn account is already connected to another organization');
+        throw new Error("This LinkedIn account is already connected to another organization");
       }
 
       // Update existing account with fetched details
       try {
         // Clean up profileName to ensure it's not "undefined" string
-        const cleanProfileName =
-          profileName && profileName !== 'undefined' && profileName.trim() !== ''
-            ? profileName.trim()
-            : existingAccount.profileName || `LinkedIn Account ${accountId.slice(0, 8)}`;
-
-        console.log('[handleSuccessCallback] Updating account with:', {
+        const cleanProfileName = (profileName && profileName !== "undefined" && profileName.trim() !== "")
+          ? profileName.trim()
+          : existingAccount.profileName || `LinkedIn Account ${accountId.slice(0, 8)}`;
+        
+        console.log("[handleSuccessCallback] Updating account with:", {
           profileName: cleanProfileName,
-          profileUrl:
-            profileUrl && profileUrl !== 'undefined' ? profileUrl : existingAccount.profileUrl,
-          avatarUrl: avatarUrl && avatarUrl !== 'undefined' ? avatarUrl : existingAccount.avatarUrl,
+          profileUrl: profileUrl && profileUrl !== "undefined" ? profileUrl : existingAccount.profileUrl,
+          avatarUrl: avatarUrl && avatarUrl !== "undefined" ? avatarUrl : existingAccount.avatarUrl,
         });
-
+        
         const updated = await prisma.linkedInAccount.update({
           where: { unipileId: accountId },
           data: {
             profileName: cleanProfileName,
-            profileUrl:
-              profileUrl && profileUrl !== 'undefined' ? profileUrl : existingAccount.profileUrl,
-            avatarUrl:
-              avatarUrl && avatarUrl !== 'undefined' ? avatarUrl : existingAccount.avatarUrl,
-            accountType: accountType || existingAccount.accountType || 'SALES_NAVIGATOR',
+            profileUrl: profileUrl && profileUrl !== "undefined" ? profileUrl : existingAccount.profileUrl,
+            avatarUrl: avatarUrl && avatarUrl !== "undefined" ? avatarUrl : existingAccount.avatarUrl,
+            accountType: accountType || existingAccount.accountType || "SALES_NAVIGATOR",
             isActive: true,
-            status: 'OK',
+            status: "OK",
             lastSyncAt: new Date(),
           },
         });
 
-        console.log('[handleSuccessCallback] Account updated successfully');
+        console.log("[handleSuccessCallback] Account updated successfully");
 
         return {
           success: true,
           account: updated,
           unipileDetails: accountDetails || null, // Include full Unipile data
-          message: 'LinkedIn account updated successfully',
+          message: "LinkedIn account updated successfully",
         };
       } catch (error: any) {
-        console.error('[handleSuccessCallback] Error updating account:', error);
-        console.error('[handleSuccessCallback] Error details:', {
+        console.error("[handleSuccessCallback] Error updating account:", error);
+        console.error("[handleSuccessCallback] Error details:", {
           code: error.code,
           meta: error.meta,
           message: error.message,
@@ -684,45 +994,87 @@ class LinkedInService {
     // Create new account
     try {
       // Clean up profileName to ensure it's not "undefined" string
-      const cleanProfileName =
-        profileName && profileName !== 'undefined' && profileName.trim() !== ''
-          ? profileName.trim()
-          : `LinkedIn Account ${accountId.slice(0, 8)}`;
+      const cleanProfileName = (profileName && profileName !== "undefined" && profileName.trim() !== "")
+        ? profileName.trim()
+        : `LinkedIn Account ${accountId.slice(0, 8)}`;
+      
+      // Note: Tenant already verified at line 815, no need to verify again
 
-      console.log('[handleSuccessCallback] Creating account with:', {
+      console.log("[handleSuccessCallback] Creating account with:", {
         unipileId: accountId,
         tenantId: tenantId,
         profileName: cleanProfileName,
         profileUrl: profileUrl || null,
         avatarUrl: avatarUrl || null,
-        accountType: accountType || 'SALES_NAVIGATOR',
+        accountType: accountType || "SALES_NAVIGATOR",
       });
+      
+      try {
+        const newAccount = await prisma.linkedInAccount.create({
+          data: {
+            unipileId: accountId,
+            tenantId: tenantId, // Use the tenantId we determined (user's tenant or admin system tenant)
+            profileName: cleanProfileName,
+            profileUrl: profileUrl && profileUrl !== "undefined" ? profileUrl : null,
+            avatarUrl: avatarUrl && avatarUrl !== "undefined" ? avatarUrl : null,
+            accountType: accountType || "SALES_NAVIGATOR",
+            isActive: true,
+            status: "OK",
+            lastSyncAt: new Date(),
+          },
+        });
 
-      const newAccount = await prisma.linkedInAccount.create({
-        data: {
-          unipileId: accountId,
-          tenantId: tenantId, // Use the tenantId we determined (user's tenant or admin system tenant)
-          profileName: cleanProfileName,
-          profileUrl: profileUrl && profileUrl !== 'undefined' ? profileUrl : null,
-          avatarUrl: avatarUrl && avatarUrl !== 'undefined' ? avatarUrl : null,
-          accountType: accountType || 'SALES_NAVIGATOR',
-          isActive: true,
-          status: 'OK',
-          lastSyncAt: new Date(),
-        },
-      });
+        console.log("[handleSuccessCallback] ✅ Account created successfully in database:", {
+          id: newAccount.id,
+          unipileId: newAccount.unipileId,
+          tenantId: newAccount.tenantId,
+          profileName: newAccount.profileName,
+        });
 
-      console.log('[handleSuccessCallback] Account created successfully');
+        return {
+          success: true,
+          account: newAccount,
+          unipileDetails: accountDetails || null, // Include full Unipile data
+          message: "LinkedIn account connected successfully",
+        };
+      } catch (createError: any) {
+        console.error("[handleSuccessCallback] ❌ Error creating account:", createError);
+        console.error("[handleSuccessCallback] Error details:", {
+          code: createError.code,
+          meta: createError.meta,
+          message: createError.message,
+        });
+        
+        // If account already exists (unique constraint violation), try to fetch it
+        if (createError.code === 'P2002') {
+          console.log("[handleSuccessCallback] Account already exists, fetching existing account...");
+          const existingAccount = await prisma.linkedInAccount.findUnique({
+            where: { unipileId: accountId },
+          });
+          
+          if (existingAccount) {
+            console.log("[handleSuccessCallback] Found existing account:", existingAccount.id);
+            return {
+              success: true,
+              account: existingAccount,
+              unipileDetails: accountDetails || null,
+              message: "LinkedIn account already exists and is connected",
+            };
+          }
+        }
+        
+        throw new Error(`Failed to create account: ${createError.message}`);
+      }
 
       return {
         success: true,
         account: newAccount,
         unipileDetails: accountDetails || null, // Include full Unipile data
-        message: 'LinkedIn account connected successfully',
+        message: "LinkedIn account connected successfully",
       };
     } catch (error: any) {
-      console.error('[handleSuccessCallback] Error creating account:', error);
-      console.error('[handleSuccessCallback] Error details:', {
+      console.error("[handleSuccessCallback] Error creating account:", error);
+      console.error("[handleSuccessCallback] Error details:", {
         code: error.code,
         meta: error.meta,
         message: error.message,
@@ -734,28 +1086,27 @@ class LinkedInService {
   /**
    * Handle webhook callback from Unipile after account connection
    * This is called automatically by Unipile when user successfully connects LinkedIn
-   *
+   * 
    * Receives: { status: "CREATION_SUCCESS", account_id: "xxx", name: "userId" }
-   *
+   * 
    * Saves: userId → LinkedIn account_id mapping in database
-   *
+   * 
    * @param callbackData - Data from Unipile webhook
    */
   async handleAuthCallback(callbackData: {
     status: string;
     account_id: string;
-    name: string;
+    name: string; // This is the userId we passed when generating auth link
   }): Promise<{
     success: boolean;
     status: string;
     account: any;
     message: string;
-    unipileDetails?: any; // <-- ADD THIS LINE
   }> {
     const { status, account_id, name: userId } = callbackData;
 
     if (!userId || !account_id) {
-      throw new Error('Missing required fields in callback: userId or account_id');
+      throw new Error("Missing required fields in callback: userId or account_id");
     }
 
     // Find user or admin to get tenantId
@@ -768,7 +1119,7 @@ class LinkedInService {
     let tenantId: string;
 
     if (admin) {
-      console.log('[handleAuthCallback] Admin user detected in webhook:', admin.id);
+      console.log("[handleAuthCallback] Admin user detected in webhook:", admin.id);
       // Get or create admin tenant
       tenantId = await this.getOrCreateAdminTenant(admin.id);
     } else {
@@ -789,7 +1140,13 @@ class LinkedInService {
       tenantId = user.tenantId;
     }
 
-    console.log('💾 [handleAuthCallback] Saving user account mapping:', {
+    // Verify tenant exists in database
+    const tenantExists = await this.verifyTenantExists(tenantId);
+    if (!tenantExists) {
+      throw new Error(`Tenant ${tenantId} does not exist in database. Cannot save LinkedIn account.`);
+    }
+
+    console.log("💾 [handleAuthCallback] Saving user account mapping:", {
       userId,
       account_id,
       status,
@@ -797,7 +1154,7 @@ class LinkedInService {
       isAdmin: !!admin,
     });
 
-    console.log('✅ [handleAuthCallback] User/Admin found:', {
+    console.log("✅ [handleAuthCallback] User/Admin found:", {
       userId,
       tenantId,
       isAdmin: !!admin,
@@ -808,55 +1165,52 @@ class LinkedInService {
     let profileName: string | undefined;
     let profileUrl: string | undefined;
     let avatarUrl: string | undefined;
-    let accountType: string = 'SALES_NAVIGATOR';
+    let accountType: string = "SALES_NAVIGATOR";
 
     try {
-      console.log('[handleAuthCallback] Fetching account details from Unipile for:', account_id);
+      console.log("[handleAuthCallback] Fetching account details from Unipile for:", account_id);
       accountDetails = await this.fetchAccountDetailsFromUnipile(account_id);
-      console.log(
-        '[handleAuthCallback] Raw Unipile response:',
-        JSON.stringify(accountDetails, null, 2),
-      );
-
+      console.log("[handleAuthCallback] Raw Unipile response:", JSON.stringify(accountDetails, null, 2));
+      
       if (accountDetails) {
         // Try multiple possible field names
-        profileName =
-          accountDetails.name ||
-          accountDetails.profileName ||
-          accountDetails.username ||
+        profileName = 
+          accountDetails.name || 
+          accountDetails.profileName || 
+          accountDetails.username || 
           accountDetails.displayName ||
           accountDetails.full_name ||
-          (accountDetails.first_name && accountDetails.last_name)
+          accountDetails.first_name && accountDetails.last_name 
             ? `${accountDetails.first_name} ${accountDetails.last_name}`.trim()
             : undefined;
-
-        profileUrl =
-          accountDetails.profileUrl ||
+        
+        profileUrl = 
+          accountDetails.profileUrl || 
           accountDetails.profile_url ||
-          accountDetails.url ||
-          accountDetails.linkedin_url ||
+          accountDetails.url || 
+          accountDetails.linkedin_url || 
           accountDetails.linkedinUrl ||
-          accountDetails.public_identifier
+          accountDetails.public_identifier 
             ? `https://linkedin.com/in/${accountDetails.public_identifier}`
             : undefined;
-
-        avatarUrl =
-          accountDetails.avatarUrl ||
+        
+        avatarUrl = 
+          accountDetails.avatarUrl || 
           accountDetails.avatar_url ||
-          accountDetails.avatar ||
-          accountDetails.picture ||
+          accountDetails.avatar || 
+          accountDetails.picture || 
           accountDetails.profile_picture ||
           accountDetails.profilePicture ||
           accountDetails.imageUrl ||
           accountDetails.image_url;
-
-        accountType =
-          accountDetails.accountType ||
+        
+        accountType = 
+          accountDetails.accountType || 
           accountDetails.account_type ||
-          accountDetails.type ||
-          'SALES_NAVIGATOR';
-
-        console.log('[handleAuthCallback] Extracted values:', {
+          accountDetails.type || 
+          "SALES_NAVIGATOR";
+        
+        console.log("[handleAuthCallback] Extracted values:", {
           profileName,
           profileUrl,
           avatarUrl,
@@ -864,17 +1218,14 @@ class LinkedInService {
         });
       }
     } catch (error: any) {
-      console.error(
-        '[handleAuthCallback] Could not fetch account details from Unipile:',
-        error.message,
-      );
-      console.error('[handleAuthCallback] Error response:', error.response?.data);
+      console.error("[handleAuthCallback] Could not fetch account details from Unipile:", error.message);
+      console.error("[handleAuthCallback] Error response:", error.response?.data);
     }
-
+    
     // Ensure we have at least a basic profile name
-    if (!profileName || profileName === 'undefined') {
+    if (!profileName || profileName === "undefined") {
       profileName = `LinkedIn Account ${account_id.slice(0, 8)}`;
-      console.log('[handleAuthCallback] Using fallback profile name:', profileName);
+      console.log("[handleAuthCallback] Using fallback profile name:", profileName);
     }
 
     // Check if account already exists in database
@@ -884,35 +1235,33 @@ class LinkedInService {
     });
 
     if (existingAccount) {
-      console.log('🔄 [handleAuthCallback] Account already exists, updating...');
-
+      console.log("🔄 [handleAuthCallback] Account already exists, updating...");
+      
       // Check if account belongs to the same tenant
       if (existingAccount.tenantId !== tenantId) {
-        throw new Error('This LinkedIn account is already connected to another organization');
+        throw new Error("This LinkedIn account is already connected to another organization");
       }
-
+      
       // Clean up profileName to ensure it's not "undefined" string
-      const cleanProfileName =
-        profileName && profileName !== 'undefined' && profileName.trim() !== ''
-          ? profileName.trim()
-          : existingAccount.profileName || `LinkedIn Account ${account_id.slice(0, 8)}`;
-
+      const cleanProfileName = (profileName && profileName !== "undefined" && profileName.trim() !== "")
+        ? profileName.trim()
+        : existingAccount.profileName || `LinkedIn Account ${account_id.slice(0, 8)}`;
+      
       // Update existing account with latest Unipile data
       const updated = await prisma.linkedInAccount.update({
         where: { unipileId: account_id },
         data: {
           profileName: cleanProfileName,
-          profileUrl:
-            profileUrl && profileUrl !== 'undefined' ? profileUrl : existingAccount.profileUrl,
-          avatarUrl: avatarUrl && avatarUrl !== 'undefined' ? avatarUrl : existingAccount.avatarUrl,
+          profileUrl: profileUrl && profileUrl !== "undefined" ? profileUrl : existingAccount.profileUrl,
+          avatarUrl: avatarUrl && avatarUrl !== "undefined" ? avatarUrl : existingAccount.avatarUrl,
           accountType: accountType || existingAccount.accountType,
-          isActive: status === 'CREATION_SUCCESS' || status === 'RECONNECTED',
-          status: status === 'CREATION_SUCCESS' || status === 'RECONNECTED' ? 'OK' : 'CREDENTIALS',
+          isActive: status === "CREATION_SUCCESS" || status === "RECONNECTED",
+          status: status === "CREATION_SUCCESS" || status === "RECONNECTED" ? "OK" : "CREDENTIALS",
           lastSyncAt: new Date(),
         },
       });
 
-      console.log('✅ [handleAuthCallback] Account updated in database:', {
+      console.log("✅ [handleAuthCallback] Account updated in database:", {
         accountId: updated.id,
         unipileId: updated.unipileId,
         profileName: updated.profileName,
@@ -922,44 +1271,45 @@ class LinkedInService {
         success: true,
         status,
         account: updated,
-        message: status === 'RECONNECTED' ? 'Account reconnected' : 'Account updated',
+        message: status === "RECONNECTED" ? "Account reconnected" : "Account updated",
       };
     }
 
     // Create new account - Save userId → LinkedIn account_id mapping
-    console.log('💾 [handleAuthCallback] Creating new account in database...');
-
+    console.log("💾 [handleAuthCallback] Creating new account in database...");
+    
     // Clean up profileName to ensure it's not "undefined" string
-    const cleanProfileName =
-      profileName && profileName !== 'undefined' && profileName.trim() !== ''
-        ? profileName.trim()
-        : `LinkedIn Account ${account_id.slice(0, 8)}`;
+    const cleanProfileName = (profileName && profileName !== "undefined" && profileName.trim() !== "")
+      ? profileName.trim()
+      : `LinkedIn Account ${account_id.slice(0, 8)}`;
+    
+    // Note: Tenant already verified at line 1028, no need to verify again
 
-    console.log('📝 [handleAuthCallback] Account data to save:', {
+    console.log("📝 [handleAuthCallback] Account data to save:", {
       unipileId: account_id,
       tenantId: tenantId, // Use determined tenantId (user's tenant or admin system tenant)
       profileName: cleanProfileName,
-      profileUrl: profileUrl && profileUrl !== 'undefined' ? profileUrl : null,
-      avatarUrl: avatarUrl && avatarUrl !== 'undefined' ? avatarUrl : null,
+      profileUrl: profileUrl && profileUrl !== "undefined" ? profileUrl : null,
+      avatarUrl: avatarUrl && avatarUrl !== "undefined" ? avatarUrl : null,
       accountType: accountType,
-      status: status === 'CREATION_SUCCESS' ? 'OK' : 'CREDENTIALS',
+      status: status === "CREATION_SUCCESS" ? "OK" : "CREDENTIALS",
     });
-
+    
     const newAccount = await prisma.linkedInAccount.create({
       data: {
         unipileId: account_id, // Unipile account ID
         tenantId: tenantId, // Link to user's organization or admin system tenant
         profileName: cleanProfileName,
-        profileUrl: profileUrl && profileUrl !== 'undefined' ? profileUrl : null,
-        avatarUrl: avatarUrl && avatarUrl !== 'undefined' ? avatarUrl : null,
+        profileUrl: profileUrl && profileUrl !== "undefined" ? profileUrl : null,
+        avatarUrl: avatarUrl && avatarUrl !== "undefined" ? avatarUrl : null,
         accountType: accountType,
-        isActive: status === 'CREATION_SUCCESS',
-        status: status === 'CREATION_SUCCESS' ? 'OK' : 'CREDENTIALS',
+        isActive: status === "CREATION_SUCCESS",
+        status: status === "CREATION_SUCCESS" ? "OK" : "CREDENTIALS",
         lastSyncAt: new Date(),
       },
     });
 
-    console.log('✅ [handleAuthCallback] Account saved to database successfully:', {
+    console.log("✅ [handleAuthCallback] Account saved to database successfully:", {
       accountId: newAccount.id,
       unipileId: newAccount.unipileId,
       profileName: newAccount.profileName,
@@ -971,7 +1321,7 @@ class LinkedInService {
       status,
       account: newAccount,
       unipileDetails: accountDetails || null, // Include full Unipile data
-      message: 'LinkedIn account connected successfully and saved to database',
+      message: "LinkedIn account connected successfully and saved to database",
     };
   }
 }

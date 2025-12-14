@@ -67,6 +67,18 @@ router.get(
 );
 
 /**
+ * POST /api/v1/unipile/linkedin/accounts/sync
+ * Manually sync all Unipile accounts to database
+ * Fetches all accounts from Unipile and creates/updates them
+ * Requires authentication
+ */
+router.post(
+  "/linkedin/accounts/sync",
+  authMiddleware(true),
+  (req, res) => linkedinController.syncAllAccounts(req, res)
+);
+
+/**
  * GET /api/v1/unipile/auth/success
  * Handle success callback from frontend after LinkedIn auth
  * Query params: ?account_id=xxx
