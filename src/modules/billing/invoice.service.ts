@@ -11,27 +11,89 @@ export async function generateInvoice(data: {
   const invoiceId = `INV-${Date.now()}`;
   const dir = path.join(process.cwd(), 'invoices');
 
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir);
+  // Create directory if it doesn't exist
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
 
-  // PDF
+  // Generate PDF
   const pdfPath = path.join(dir, `${invoiceId}.pdf`);
-  const doc = new PDFDocument();
+  const doc = new PDFDocument({ margin: 50 });
+
   doc.pipe(fs.createWriteStream(pdfPath));
-  doc.fontSize(22).text('Invoice', { align: 'center' });
-  doc.moveDown();
-  doc.fontSize(14).text(`Invoice ID: ${invoiceId}`);
-  doc.text(`Email: ${data.email}`);
-  doc.text(`Amount: $${(data.amount / 100).toFixed(2)}`);
-  doc.text(`Currency: ${data.currency.toUpperCase()}`);
-  doc.text(`Date: ${new Date().toDateString()}`);
+
+  // Header
+  doc.fontSize(24).text('INVOICE', { align: 'center' }).moveDown();
+
+  // Company Info
+  doc
+    .fontSize(10)
+    .text(process.env.COMPANY_NAME || 'TravelGrowth.AI', { align: 'left' })
+    .text(process.env.COMPANY_ADDRESS || 'Your Company Address', { align: 'left' })
+    .text(process.env.COMPANY_EMAIL || 'contact@travelgrowth.ai', { align: 'left' })
+    .moveDown();
+
+  // Invoice Details
+  doc
+    .fontSize(12)
+    .text(`Invoice Number: ${invoiceId}`, { align: 'left' })
+    .text(`Date: ${new Date().toLocaleDateString()}`, { align: 'left' })
+    .text(`Session ID: ${data.sessionId}`, { align: 'left' })
+    .moveDown(2);
+
+  // Bill To Section
+  doc.fontSize(12).text('Bill To:', { underline: true }).fontSize(10).text(data.email).moveDown(2);
+
+  // Items Table Header
+  doc
+    .fontSize(12)
+    .text('Description', 50, doc.y, { continued: true, width: 250 })
+    .text('Amount', 350, doc.y, { align: 'right' })
+    .moveDown(0.5);
+
+  // Draw line
+  doc.moveTo(50, doc.y).lineTo(550, doc.y).stroke().moveDown();
+
+  // Item
+  doc
+    .fontSize(10)
+    .text('Payment Processing Service', 50, doc.y, { continued: true, width: 250 })
+    .text(`${data.currency.toUpperCase()} $${(data.amount / 100).toFixed(2)}`, 350, doc.y, {
+      align: 'right',
+    })
+    .moveDown(2);
+
+  // Total
+  doc
+    .fontSize(12)
+    .text('Total:', 50, doc.y, { continued: true, width: 250 })
+    .text(`${data.currency.toUpperCase()} $${(data.amount / 100).toFixed(2)}`, 350, doc.y, {
+      align: 'right',
+      bold: true,
+    })
+    .moveDown(3);
+
+  // Footer
+  doc
+    .fontSize(9)
+    .text('Thank you for your business!', { align: 'center' })
+    .moveDown()
+    .fontSize(8)
+    .text('This is a computer-generated invoice. No signature required.', {
+      align: 'center',
+      color: 'gray',
+    });
+
   doc.end();
 
-  // CSV
+  // Generate CSV
   const csvPath = path.join(dir, `${invoiceId}.csv`);
-  fs.writeFileSync(
-    csvPath,
-    `Invoice ID,Email,Amount,Currency\n${invoiceId},${data.email},${data.amount / 100},${data.currency}`,
-  );
+  const csvContent = [
+    'Invoice ID,Email,Amount,Currency,Date,Session ID',
+    `${invoiceId},${data.email},${(data.amount / 100).toFixed(2)},${data.currency.toUpperCase()},${new Date().toISOString()},${data.sessionId}`,
+  ].join('\n');
 
-  return { pdfPath, csvPath };
+  fs.writeFileSync(csvPath, csvContent);
+
+  return { pdfPath, csvPath, invoiceId };
 }
