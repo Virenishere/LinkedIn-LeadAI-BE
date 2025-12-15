@@ -15,6 +15,7 @@ import billingRoutes from '../modules/billing/billing.routes.js';
 // import tenantRoutes from '../modules/tenants/tenant.routes.js';
 import enrichmentRoutes from '../modules/enrichment/enrichment.routes.js';
 import webhookRoutes from '../modules/webhooks/webhook.routes.js';
+import adminPanelRoutes from '../modules/admin/admin-panel.routes.js';
 
 const router = Router();
 
@@ -43,5 +44,8 @@ router.use('/billing', billingRoutes);
 
 // Webhooks (no auth required)
 router.use('/webhooks', webhookRoutes);
+
+// Admin Panel (admin only)
+router.use('/admin', adminPanelRoutes);
 
 export default router;

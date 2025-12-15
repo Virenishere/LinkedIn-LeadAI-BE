@@ -6,6 +6,7 @@ import { billingService } from './billing.service.js';
 import { prisma } from '../../db/prisma/client.js';
 import { generateInvoice } from './invoice.service.js';
 import { sendInvoiceEmail } from './email.service.js';
+import { userService } from '../auth/user/user.service.js';
 
 export class BillingController {
   async createCheckoutSession(req: Request, res: Response) {
@@ -132,11 +133,21 @@ export class BillingController {
         });
       }
 
+      const email = paymentDetails.customerEmail;
+      const amountTotal = paymentDetails.amountTotal;
+
+      if (!email || amountTotal == null) {
+        return res.status(400).json({
+          success: false,
+          message: 'Missing email or amount in payment details',
+        });
+      }
+
       // Generate PDF and CSV files
       const { pdfPath, csvPath, invoiceId } = await generateInvoice({
         sessionId: sessionId,
-        email: paymentDetails.customerEmail,
-        amount: paymentDetails.amountTotal,
+        email,
+        amount: amountTotal,
         currency: 'usd',
       });
 
@@ -144,35 +155,70 @@ export class BillingController {
       const invoice = await prisma.invoice.create({
         data: {
           sessionId: sessionId,
-          email: paymentDetails.customerEmail,
-          amount: paymentDetails.amountTotal,
+          email,
+          amount: amountTotal,
           currency: 'usd',
           pdfPath: pdfPath,
           csvPath: csvPath,
         },
       });
 
-      // Send email to customer and admin
+      // After invoice is created, ensure user+tenant exist and send signup link
+      try {
+        if (email) {
+          console.log('📨 [billing.createInvoice] Sending signup link to paid user:', email);
+
+          // This will create user+tenant if needed and send a 24h one-time signup link
+          await userService.sendSignupLink(email);
+
+          // Mark tenant subscription as active for this user (if tenant exists)
+          const user = await prisma.user.findFirst({
+            where: { email },
+            select: { tenantId: true },
+          });
+
+          if (user?.tenantId) {
+            await prisma.tenant.update({
+              where: { id: user.tenantId },
+              data: {
+                subscriptionStatus: 'ACTIVE',
+                // Adjust this to your actual plan name if needed
+                subscriptionTier: 'PRO',
+              },
+            });
+            console.log('✅ [billing.createInvoice] Tenant subscription marked as ACTIVE/PRO for email:', email);
+          } else {
+            console.warn('⚠️ [billing.createInvoice] No tenant found for user email when marking subscription active:', email);
+          }
+        } else {
+          console.warn('⚠️ [billing.createInvoice] No customer email in paymentDetails, cannot send signup link');
+        }
+      } catch (signupErr: any) {
+        // Do not fail invoice creation if signup email fails
+        console.error('❌ [billing.createInvoice] Error while sending signup link / updating subscription:', signupErr);
+      }
+
+      // Send email to customer and admin (invoice)
       try {
         await sendInvoiceEmail({
-          to: paymentDetails.customerEmail,
+          to: email,
           invoiceId: invoiceId,
-          amount: paymentDetails.amountTotal,
+          amount: amountTotal,
           currency: 'usd',
           pdfPath: pdfPath,
           isAdmin: false,
         });
 
         // Send notification to admin
-        const adminEmail = process.env.ADMIN_EMAIL;
+        const adminEmail = process.env.ADMIN_EMAIL || 'admin@example.com';
         await sendInvoiceEmail({
           to: adminEmail,
           invoiceId: invoiceId,
-          amount: paymentDetails.amountTotal,
+          amount: amountTotal,
           currency: 'usd',
           pdfPath: pdfPath,
           isAdmin: true,
-          customerEmail: paymentDetails.customerEmail,
+          customerEmail: email,
         });
 
         console.log('✅ Invoice emails sent successfully');

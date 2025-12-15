@@ -18,7 +18,8 @@ export async function generateInvoice(data: {
 
   // Generate PDF
   const pdfPath = path.join(dir, `${invoiceId}.pdf`);
-  const doc = new PDFDocument({ margin: 50 });
+  // Cast to any to avoid PDFKit type issues (custom props like y, moveTo, etc.)
+  const doc: any = new PDFDocument({ margin: 50 } as any);
 
   doc.pipe(fs.createWriteStream(pdfPath));
 
@@ -42,13 +43,13 @@ export async function generateInvoice(data: {
     .moveDown(2);
 
   // Bill To Section
-  doc.fontSize(12).text('Bill To:', { underline: true }).fontSize(10).text(data.email).moveDown(2);
+  doc.fontSize(12).text('Bill To:', { underline: true } as any).fontSize(10).text(data.email).moveDown(2);
 
   // Items Table Header
   doc
     .fontSize(12)
-    .text('Description', 50, doc.y, { continued: true, width: 250 })
-    .text('Amount', 350, doc.y, { align: 'right' })
+    .text('Description', 50, doc.y, { continued: true, width: 250 } as any)
+    .text('Amount', 350, doc.y, { align: 'right' } as any)
     .moveDown(0.5);
 
   // Draw line
@@ -57,32 +58,32 @@ export async function generateInvoice(data: {
   // Item
   doc
     .fontSize(10)
-    .text('Payment Processing Service', 50, doc.y, { continued: true, width: 250 })
+    .text('Payment Processing Service', 50, doc.y, { continued: true, width: 250 } as any)
     .text(`${data.currency.toUpperCase()} $${(data.amount / 100).toFixed(2)}`, 350, doc.y, {
       align: 'right',
-    })
+    } as any)
     .moveDown(2);
 
   // Total
   doc
     .fontSize(12)
-    .text('Total:', 50, doc.y, { continued: true, width: 250 })
+    .text('Total:', 50, doc.y, { continued: true, width: 250 } as any)
     .text(`${data.currency.toUpperCase()} $${(data.amount / 100).toFixed(2)}`, 350, doc.y, {
       align: 'right',
       bold: true,
-    })
+    } as any)
     .moveDown(3);
 
   // Footer
   doc
     .fontSize(9)
-    .text('Thank you for your business!', { align: 'center' })
+    .text('Thank you for your business!', { align: 'center' } as any)
     .moveDown()
     .fontSize(8)
     .text('This is a computer-generated invoice. No signature required.', {
       align: 'center',
       color: 'gray',
-    });
+    } as any);
 
   doc.end();
 

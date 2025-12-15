@@ -3,6 +3,7 @@ import Stripe from 'stripe';
 import { prisma } from '../../db/prisma/client.js';
 import { generateInvoice } from './invoice.service.js';
 import { sendInvoiceEmail } from './email.service.js';
+import { userService } from '../auth/user/user.service.js';
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
 
@@ -125,12 +126,20 @@ class BillingService {
       // 3️⃣ Client email
       try {
         console.log('📨 Sending email to client...');
-        await sendInvoiceEmail(
-          session.customer_details!.email!,
-          'Your Payment Invoice',
-          '<p>Thank you for your payment. Invoice attached.</p>',
-          invoiceFiles.pdfPath,
-        );
+        const amountTotal = session.amount_total;
+        const email = session.customer_details?.email;
+        if (!email || amountTotal == null) {
+          console.warn('⚠️ Missing email or amount on session, skipping invoice email');
+        } else {
+          await sendInvoiceEmail({
+            to: email,
+            invoiceId: invoiceFiles.invoiceId,
+            amount: amountTotal,
+            currency: session.currency!,
+            pdfPath: invoiceFiles.pdfPath,
+            isAdmin: false,
+          });
+        }
         console.log('✅ Client email sent');
       } catch (err) {
         console.error('❌ Client email failed:', err);
@@ -139,15 +148,66 @@ class BillingService {
       // 4️⃣ Admin email
       try {
         console.log('📨 Sending email to admin...');
-        await sendInvoiceEmail(
-          'admin@example.com',
-          'New Payment Received',
-          `<p>New payment from ${session.customer_details!.email}</p>`,
-          invoiceFiles.pdfPath,
-        );
+        const amountTotal = session.amount_total;
+        const customerEmail = session.customer_details?.email;
+        const adminEmail = process.env.ADMIN_EMAIL || 'admin@example.com';
+
+        if (amountTotal == null) {
+          console.warn('⚠️ Missing amount on session, skipping admin invoice email');
+        } else {
+          const baseParams = {
+            to: adminEmail,
+            invoiceId: invoiceFiles.invoiceId,
+            amount: amountTotal,
+            currency: session.currency!,
+            pdfPath: invoiceFiles.pdfPath,
+            isAdmin: true as const,
+          };
+
+          const params = customerEmail
+            ? { ...baseParams, customerEmail }
+            : baseParams;
+
+          await sendInvoiceEmail(params as any);
+        }
         console.log('✅ Admin email sent');
       } catch (err) {
         console.error('❌ Admin email failed:', err);
+      }
+
+      // 5️⃣ Auto-send signup link (24h, one-time) to user
+      try {
+        const email = session.customer_details?.email;
+        if (email) {
+          console.log('📨 Sending signup link to paid user:', email);
+          await userService.sendSignupLink(email);
+          console.log('✅ Signup link email sent to user');
+
+          // Mark tenant subscription as active for this user
+          const user = await prisma.user.findFirst({
+            where: { email },
+            select: { tenantId: true },
+          });
+
+          if (user?.tenantId) {
+            await prisma.tenant.update({
+              where: { id: user.tenantId },
+              data: {
+                subscriptionStatus: 'ACTIVE',
+                // You can change this to match your actual plan
+                subscriptionTier: 'PRO',
+              },
+            });
+            console.log('✅ Tenant subscription marked as ACTIVE/PRO for email:', email);
+          } else {
+            console.warn('⚠️ No tenant found for user email when marking subscription active:', email);
+          }
+        } else {
+          console.warn('⚠️ No customer email found on session, cannot send signup link');
+        }
+      } catch (err) {
+        // IMPORTANT: Do not fail webhook if signup email fails
+        console.error('❌ Failed to send signup link after payment:', err);
       }
 
       console.log('🎉 Webhook completed successfully');
@@ -226,3 +286,4 @@ class BillingService {
 }
 
 export const billingService = new BillingService();
+
