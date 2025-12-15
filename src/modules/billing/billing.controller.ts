@@ -164,7 +164,7 @@ export class BillingController {
         });
 
         // Send notification to admin
-        const adminEmail = process.env.ADMIN_EMAIL || 'admin@travelgrowth.ai';
+        const adminEmail = process.env.ADMIN_EMAIL;
         await sendInvoiceEmail({
           to: adminEmail,
           invoiceId: invoiceId,
