@@ -16,7 +16,7 @@ import billingRoutes from '../modules/billing/billing.routes.js';
 import enrichmentRoutes from '../modules/enrichment/enrichment.routes.js';
 import webhookRoutes from '../modules/webhooks/webhook.routes.js';
 import adminPanelRoutes from '../modules/admin/admin-panel.routes.js';
-
+import sseRoutes from '../modules/SSE/sse.routes.js';
 const router = Router();
 
 // ============================================================================
@@ -31,7 +31,7 @@ router.use('/auth', authRoutes);
 
 // LinkedIn/Unipile Integration
 router.use('/unipile', linkedinRoutes);
-
+router.use('/sse',sseRoutes)
 // Core Modules
 // router.use('/prospects', prospectRoutes);
 // router.use('/scraper', scraperRoutes);
