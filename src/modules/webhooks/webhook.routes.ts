@@ -59,10 +59,12 @@ router.get('/unipile', authenticateToken, async (req: AuthRequest, res: Response
     }
 
     // ✅ Filter webhooks by account_ids that belong to this tenant
-    where.payload = {
-      path: ['account_id'],
-      in: accountIds,
-    };
+    where.OR = accountIds.map((accountId) => ({
+      payload: {
+        path: ['account_id'],
+        equals: accountId,
+      },
+    }));
 
     if (type) {
       where.type = type;
