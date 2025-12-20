@@ -1,6 +1,6 @@
-import { Request, Response } from "express";
-import { unipileWebhookService } from "./unipile.service.js";
-import { pushToClient } from "../SSE/sse.manager.js";
+import { Request, Response } from 'express';
+import { unipileWebhookService } from './unipile.service.js';
+import { pushToClient } from '../SSE/sse.manager.js';
 
 /**
  * Unipile Webhook Controller
@@ -17,12 +17,9 @@ export async function handleUnipileWebhook(req: Request, res: Response) {
 
     /* ================= LOGGING ================= */
 
-    console.log(
-      "[Unipile Webhook] Full payload:",
-      JSON.stringify(event, null, 2)
-    );
+    console.log('[Unipile Webhook] Full payload:', JSON.stringify(event, null, 2));
 
-    console.log("[Unipile Webhook] Received event:", {
+    console.log('[Unipile Webhook] Received event:', {
       type: event?.type,
       accountId: event?.account_id,
       timestamp: new Date().toISOString(),
@@ -41,15 +38,13 @@ export async function handleUnipileWebhook(req: Request, res: Response) {
     if (event?.account_id) {
       pushToClient(event.account_id, {
         id: result.eventId,
-        source: "UNIPILE",
+        source: 'UNIPILE',
         type: event.type,
         payload: event,
         createdAt: new Date().toISOString(),
       });
     } else {
-      console.warn(
-        "[Unipile Webhook] No account_id found, skipping SSE push"
-      );
+      console.warn('[Unipile Webhook] No account_id found, skipping SSE push');
     }
 
     /* ================= RESPONSE ================= */
@@ -57,10 +52,10 @@ export async function handleUnipileWebhook(req: Request, res: Response) {
     res.status(200).json({
       success: true,
       eventId: result.eventId,
-      message: "Webhook received",
+      message: 'Webhook received',
     });
   } catch (error: any) {
-    console.error("[Unipile Webhook] Processing error:", error);
+    console.error('[Unipile Webhook] Processing error:', error);
 
     /**
      * IMPORTANT:
@@ -68,7 +63,40 @@ export async function handleUnipileWebhook(req: Request, res: Response) {
      */
     res.status(200).json({
       success: false,
-      error: error?.message || "Webhook processing failed",
+      error: error?.message || 'Webhook processing failed',
     });
   }
 }
+
+export const getUnipileWebhooks = async (req, res) => {
+  try {
+    const tenantId = req.user?.tenantId;
+
+    if (!tenantId) {
+      return res.status(401).json({
+        success: false,
+        error: 'Tenant not found',
+      });
+    }
+
+    const limit = Math.min(Number(req.query.limit) || 100, 500);
+
+    const webhooks = await prisma.webhook.findMany({
+      where: { tenantId },
+      orderBy: { createdAt: 'desc' },
+      take: limit,
+    });
+
+    return res.status(200).json({
+      success: true,
+      data: { webhooks },
+    });
+  } catch (error) {
+    console.error('❌ Webhook fetch error:', error);
+
+    return res.status(500).json({
+      success: false,
+      error: error.message || 'Failed to fetch webhooks',
+    });
+  }
+};

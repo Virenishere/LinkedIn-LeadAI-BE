@@ -10,13 +10,16 @@ import billingRoutes from '../modules/billing/billing.routes.js';
 // import scraperRoutes from './v1/scraper.routes.js';
 // import connectionRoutes from './v1/connections.routes.js';
 // import sequencerRoutes from './v1/sequencer.routes.js';
-// import aiRoutes from '../modules/ai/ai.routes.js';
+import aiRoutes from '../modules/ai/ai.routes.js';
 // import analyticsRoutes from '../modules/analytics/analytics.routes.js';
 // import tenantRoutes from '../modules/tenants/tenant.routes.js';
 import enrichmentRoutes from '../modules/enrichment/enrichment.routes.js';
 import webhookRoutes from '../modules/webhooks/webhook.routes.js';
 import adminPanelRoutes from '../modules/admin/admin-panel.routes.js';
 import sseRoutes from '../modules/SSE/sse.routes.js';
+import messagesRoutes from '../modules/messages/message.routes.js';
+
+
 const router = Router();
 
 // ============================================================================
@@ -38,10 +41,10 @@ router.use('/sse',sseRoutes)
 // router.use('/connections', connectionRoutes);
 router.use('/enrichment', enrichmentRoutes);
 // router.use('/sequencer', sequencerRoutes);
-// router.use('/ai', aiRoutes);
+router.use('/ai', aiRoutes);
 // router.use('/analytics', analyticsRoutes);
 router.use('/billing', billingRoutes);
-
+router.use('/messages', messagesRoutes);
 // Webhooks (no auth required)
 router.use('/webhooks', webhookRoutes);
 

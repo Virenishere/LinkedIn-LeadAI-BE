@@ -1,12 +1,16 @@
-import { openai } from '../../config/openai.js';
-import { prisma } from '../../db/prisma/client.js';
+import { openai, aiConfig } from '../../config/openai.js';
 import { profileAnalysisPrompt } from './prompts/profile-analysis.js';
 import { message1Prompt, message2Prompt, message3Prompt } from './prompts/index.js';
-
 /**
  * AI Service
  * Handles OpenAI/DeepSeek interactions for profile analysis and message generation
  */
+
+// Helper to get prisma client
+async function getPrisma() {
+  const { prisma } = await import('../../db/prisma/client.js');
+  return prisma;
+}
 
 interface ProspectData {
   firstName: string;
@@ -31,11 +35,106 @@ interface MessageGenerationOptions {
   previousMessages?: string[];
 }
 
+interface ConversationAnalysis {
+  chatId: string;
+  participantName: string;
+  messageCount: number;
+  sentiment: 'POSITIVE' | 'NEUTRAL' | 'NEGATIVE' | 'MIXED';
+  keyTopics: string[];
+  summary: string;
+  suggestedActions: string[];
+  conversationStage: 'INITIAL' | 'ENGAGED' | 'INTERESTED' | 'NEGOTIATING' | 'CLOSED';
+}
+
+interface GenerateReplyOptions {
+  chatId: string;
+  tenantId: string;
+  tone?: 'CASUAL' | 'PROFESSIONAL' | 'FRIENDLY';
+  additionalContext?: string;
+}
+
+interface OptimizeMessageOptions {
+  message: string;
+  tone?: 'CASUAL' | 'PROFESSIONAL' | 'FRIENDLY';
+  context?: string;
+  tenantId: string;
+}
+
 class AIService {
+  /**
+   * Check if AI is available and throw error if not
+   */
+  private ensureAIAvailable() {
+    if (!aiConfig.enabled || !openai) {
+      throw new Error(
+        `AI features are currently disabled. ${
+          aiConfig.provider === 'DEEPSEEK'
+            ? 'DEEPSEEK_API_KEY is not configured.'
+            : 'OPENAI_API_KEY is not configured.'
+        }`,
+      );
+    }
+  }
+
+  /**
+   * Make AI completion request with error handling
+   */
+  private async makeCompletion(
+    systemPrompt: string,
+    userPrompt: string,
+    options: {
+      temperature?: number;
+      maxTokens?: number;
+    } = {},
+  ) {
+    this.ensureAIAvailable();
+
+    try {
+      const response = await openai!.chat.completions.create({
+        model: aiConfig.model,
+        messages: [
+          {
+            role: 'system',
+            content: systemPrompt,
+          },
+          {
+            role: 'user',
+            content: userPrompt,
+          },
+        ],
+        temperature: options.temperature ?? aiConfig.temperature,
+        max_tokens: options.maxTokens ?? aiConfig.maxTokens,
+      });
+
+      const content = response.choices[0]?.message?.content;
+
+      if (!content) {
+        throw new Error('No content received from AI provider');
+      }
+
+      return content;
+    } catch (error: any) {
+      console.error('AI completion error:', error);
+
+      // Handle specific error types
+      if (error.code === 'insufficient_quota') {
+        throw new Error('AI provider quota exceeded. Please check your account.');
+      }
+
+      if (error.code === 'invalid_api_key') {
+        throw new Error('Invalid API key. Please check your configuration.');
+      }
+
+      throw new Error(`AI request failed: ${error.message}`);
+    }
+  }
+
   /**
    * Analyze prospect profile using AI
    */
   async analyzeProfile(prospectId: string, tenantId: string): Promise<ProfileAnalysis> {
+    const prisma = await getPrisma();
+
     // Get prospect
     const prospect = await prisma.prospect.findFirst({
       where: {
@@ -58,55 +157,33 @@ class AIService {
       position: prospect.position ?? undefined,
     };
 
-    try {
-      const prompt = profileAnalysisPrompt(profileData);
+    const prompt = profileAnalysisPrompt(profileData);
 
-      if (!openai) {
-        throw new Error('OpenAI client is not initialized');
-      }
+    const content = await this.makeCompletion(
+      'You are an expert sales analyst who understands B2B pain points and business challenges.',
+      prompt,
+      { temperature: 0.7, maxTokens: 500 },
+    );
 
-      const response = await openai.chat.completions.create({
-        model: process.env.OPENAI_MODEL || 'gpt-4o-mini',
-        messages: [
-          {
-            role: 'system',
-            content:
-              'You are an expert sales analyst who understands B2B pain points and business challenges.',
-          },
-          {
-            role: 'user',
-            content: prompt,
-          },
-        ],
-        temperature: 0.7,
-        max_tokens: 500,
-      });
+    // Parse the AI response
+    const analysis = this.parseProfileAnalysis(content);
 
-      const content = response.choices[0]?.message?.content || '';
+    // Update prospect with enrichment data
+    await prisma.prospect.update({
+      where: { id: prospectId },
+      data: {
+        profileSummary: analysis.summary,
+        painPoints: analysis.painPoints,
+        interests: analysis.interests,
+        enrichedAt: new Date(),
+        status: 'ENRICHED',
+      },
+    });
 
-      // Parse the AI response
-      const analysis = this.parseProfileAnalysis(content);
+    // Log usage
+    await this.logAIUsage(tenantId);
 
-      // Update prospect with enrichment data
-      await prisma.prospect.update({
-        where: { id: prospectId },
-        data: {
-          profileSummary: analysis.summary,
-          painPoints: analysis.painPoints,
-          interests: analysis.interests,
-          enrichedAt: new Date(),
-          status: 'ENRICHED',
-        },
-      });
-
-      // Log usage
-      await this.logAIUsage(tenantId);
-
-      return analysis;
-    } catch (error: any) {
-      console.error('Profile analysis error:', error);
-      throw new Error(`Failed to analyze profile: ${error.message}`);
-    }
+    return analysis;
   }
 
   /**
@@ -137,38 +214,397 @@ class AIService {
       previousMessages,
     });
 
-    try {
-      if (!openai) {
-        throw new Error('OpenAI client is not initialized');
-      }
+    const message = await this.makeCompletion(
+      'You are an expert LinkedIn outreach specialist who writes compelling, personalized messages that get responses.',
+      prompt,
+      { temperature: 0.8, maxTokens: 300 },
+    );
 
-      const response = await openai.chat.completions.create({
-        model: process.env.OPENAI_MODEL || 'gpt-4o-mini',
-        messages: [
-          {
-            role: 'system',
-            content:
-              'You are an expert LinkedIn outreach specialist who writes compelling, personalized messages that get responses.',
-          },
-          {
-            role: 'user',
-            content: prompt,
-          },
-        ],
-        temperature: 0.8,
-        max_tokens: 300,
+    // Log usage
+    await this.logAIUsage(tenantId);
+
+    return message.trim();
+  }
+
+  /**
+   * Scrape all webhooks and analyze conversations
+   */
+  async scrapeAndAnalyzeAllConversations(tenantId: string, limit: number = 100) {
+    const prisma = await getPrisma();
+
+    // Fetch all webhooks for the tenant
+    const webhooks = await prisma.webhookEvent.findMany({
+      where: { tenantId },
+      orderBy: { createdAt: 'desc' },
+      take: limit,
+    });
+
+    if (webhooks.length === 0) {
+      return {
+        totalConversations: 0,
+        analyses: [],
+        message: 'No conversations found',
+      };
+    }
+
+    // Group by chat_id
+    const conversationMap = new Map<string, any[]>();
+
+    webhooks.forEach((webhook) => {
+      const payload = webhook.payload as any;
+      const chatId = payload.chat_id;
+
+      if (!conversationMap.has(chatId)) {
+        conversationMap.set(chatId, []);
+      }
+      conversationMap.get(chatId)!.push(webhook);
+    });
+
+    // Analyze each conversation
+    const analyses: ConversationAnalysis[] = [];
+
+    for (const [chatId, messages] of conversationMap.entries()) {
+      try {
+        const analysis = await this.analyzeConversation(chatId, tenantId);
+        analyses.push(analysis);
+
+        // Small delay to avoid rate limits
+        await this.delay(300);
+      } catch (error) {
+        console.error(`Failed to analyze conversation ${chatId}:`, error);
+      }
+    }
+
+    return {
+      totalConversations: conversationMap.size,
+      totalMessages: webhooks.length,
+      analyses,
+      scrapedAt: new Date().toISOString(),
+    };
+  }
+
+  /**
+   * Analyze a single conversation
+   */
+  async analyzeConversation(chatId: string, tenantId: string): Promise<ConversationAnalysis> {
+    const prisma = await getPrisma();
+
+    let webhooks: any[] = [];
+
+    try {
+      // ✅ Remove tenantId filter
+      webhooks = await prisma.$queryRaw`
+      SELECT * FROM "WebhookEvent"
+      WHERE "payload"->>'chat_id' = ${chatId}
+      ORDER BY "createdAt" ASC
+    `;
+    } catch (queryError) {
+      console.log('JSON query failed, trying alternative method...');
+      const allWebhooks = await prisma.webhookEvent.findMany({
+        orderBy: { createdAt: 'asc' },
       });
 
-      const message = response.choices[0]?.message?.content || '';
-
-      // Log usage
-      await this.logAIUsage(tenantId);
-
-      return message.trim();
-    } catch (error: any) {
-      console.error('Message generation error:', error);
-      throw new Error(`Failed to generate message: ${error.message}`);
+      // ✅ REASSIGN (remove 'const')
+      webhooks = allWebhooks.filter((w: any) => {
+        const payload = w.payload as any;
+        return payload?.chat_id === chatId;
+      });
     }
+
+    if (!Array.isArray(webhooks) || webhooks.length === 0) {
+      throw new Error('No messages found for this conversation');
+    }
+
+    // Build conversation context
+    const messages = webhooks.map((w: any) => {
+      const payload = w.payload as any;
+      return {
+        sender: payload.sender?.attendee_name || 'Unknown',
+        message: payload.message,
+        timestamp: payload.timestamp,
+      };
+    });
+
+    const firstPayload = webhooks[0].payload as any;
+    const participantName = firstPayload.attendees?.[0]?.attendee_name || 'Unknown';
+
+    // Create prompt for AI analysis
+    const conversationText = messages.map((m) => `[${m.sender}]: ${m.message}`).join('\n');
+
+    const prompt = `Analyze this LinkedIn conversation and provide detailed insights:
+
+CONVERSATION:
+${conversationText}
+
+PARTICIPANT: ${participantName}
+TOTAL MESSAGES: ${messages.length}
+
+Provide analysis in this format:
+
+SENTIMENT: [POSITIVE/NEUTRAL/NEGATIVE/MIXED]
+
+KEY TOPICS:
+- Topic 1
+- Topic 2
+- Topic 3
+
+SUMMARY:
+[2-3 sentence summary of the conversation]
+
+CONVERSATION STAGE: [INITIAL/ENGAGED/INTERESTED/NEGOTIATING/CLOSED]
+
+SUGGESTED ACTIONS:
+- Action 1
+- Action 2
+- Action 3`;
+
+    const content = await this.makeCompletion(
+      'You are an expert sales conversation analyst who understands LinkedIn messaging dynamics and can identify opportunities, sentiment, and next best actions.',
+      prompt,
+      { temperature: 0.7, maxTokens: 800 },
+    );
+
+    const analysis = this.parseConversationAnalysis(
+      content,
+      chatId,
+      participantName,
+      messages.length,
+    );
+
+    // Log usage
+    await this.logAIUsage(tenantId);
+
+    return analysis;
+  }
+
+  /**
+   * Generate AI reply based on conversation context
+   */
+  async generateReply(options: GenerateReplyOptions): Promise<string> {
+    const { chatId, tenantId, tone = 'PROFESSIONAL', additionalContext } = options;
+    const prisma = await getPrisma();
+
+    // Fetch conversation history
+    let webhooks: any[] = []; // ✅ Initialize as empty array
+
+    try {
+      // ✅ Remove tenantId from query since table doesn't have it
+      webhooks = await prisma.$queryRaw`
+      SELECT * FROM "WebhookEvent"
+      WHERE "payload"->>'chat_id' = ${chatId}
+      ORDER BY "createdAt" ASC
+      LIMIT 20
+    `;
+    } catch (queryError) {
+      console.log('JSON query failed, using alternative method...');
+
+      // ✅ Fetch all webhooks and filter
+      const allWebhooks = await prisma.webhookEvent.findMany({
+        orderBy: { createdAt: 'asc' },
+        take: 500, // Safety limit
+      });
+
+      // ✅ REASSIGN (not const) - filter by chatId
+      webhooks = allWebhooks
+        .filter((w: any) => {
+          const payload = w.payload as any;
+          return payload?.chat_id === chatId;
+        })
+        .slice(-20); // Last 20 messages
+    }
+
+    // ✅ Validate we have messages
+    if (!Array.isArray(webhooks) || webhooks.length === 0) {
+      throw new Error('No conversation history found');
+    }
+
+    // Build conversation context
+    const messages = webhooks.map((w: any) => {
+      const payload = w.payload as any;
+      return {
+        sender: payload.sender?.attendee_name || 'Unknown',
+        message: payload.message,
+        timestamp: payload.timestamp,
+      };
+    });
+
+    const firstPayload = webhooks[0].payload as any;
+    const participantName = firstPayload.attendees?.[0]?.attendee_name || 'Unknown';
+    const participantTitle =
+      firstPayload.attendees?.[0]?.attendee_specifics?.occupation || 'Professional';
+
+    const conversationText = messages.map((m) => `[${m.sender}]: ${m.message}`).join('\n');
+    const lastMessage = messages[messages.length - 1];
+
+    const toneGuide = {
+      CASUAL: 'casual and friendly, like talking to a colleague',
+      PROFESSIONAL: 'professional and respectful, maintaining business etiquette',
+      FRIENDLY: 'warm and approachable, building rapport',
+    }[tone];
+
+    const prompt = `Generate a thoughtful reply to this LinkedIn conversation.
+
+PARTICIPANT: ${participantName}
+ROLE: ${participantTitle}
+TONE: ${toneGuide}
+
+CONVERSATION HISTORY:
+${conversationText}
+
+LAST MESSAGE FROM ${lastMessage.sender}:
+"${lastMessage.message}"
+
+${additionalContext ? `ADDITIONAL CONTEXT:\n${additionalContext}\n` : ''}
+
+GUIDELINES:
+- Keep reply under 150 words
+- Reference specific points from their last message
+- Be natural and conversational
+- Add value or ask a relevant follow-up question
+- Maintain the conversation's natural flow
+- ${tone === 'CASUAL' ? 'Use a relaxed, friendly tone' : tone === 'FRIENDLY' ? 'Be warm but professional' : 'Stay professional and courteous'}
+
+Generate the reply now:`;
+
+    const reply = await this.makeCompletion(
+      'You are an expert LinkedIn messaging assistant who writes natural, engaging replies that build relationships and move conversations forward.',
+      prompt,
+      { temperature: 0.8, maxTokens: 300 },
+    );
+
+    // Log usage (tenantId still used for logging)
+    await this.logAIUsage(tenantId);
+
+    return reply.trim();
+  }
+  /**
+   * Suggest follow-up timing and content
+   */
+  async suggestFollowup(chatId: string, tenantId: string) {
+    const prisma = await getPrisma();
+
+    let webhooks: any[] = [];
+
+    try {
+      // ✅ Remove tenantId filter
+      webhooks = await prisma.$queryRaw`
+      SELECT * FROM "WebhookEvent"
+      WHERE "payload"->>'chat_id' = ${chatId}
+      ORDER BY "createdAt" DESC
+      LIMIT 10
+    `;
+    } catch (queryError) {
+      const allWebhooks = await prisma.webhookEvent.findMany({
+        orderBy: { createdAt: 'desc' },
+      });
+
+      // ✅ REASSIGN (remove 'const')
+      webhooks = allWebhooks
+        .filter((w: any) => {
+          const payload = w.payload as any;
+          return payload?.chat_id === chatId;
+        })
+        .slice(0, 10);
+    }
+
+    if (!Array.isArray(webhooks) || webhooks.length === 0) {
+      throw new Error('No conversation history found');
+    }
+
+    const lastMessage = webhooks[0].payload as any;
+    const lastMessageTime = new Date(lastMessage.timestamp);
+    const hoursSince = (Date.now() - lastMessageTime.getTime()) / (1000 * 60 * 60);
+
+    const messages = webhooks
+      .reverse()
+      .map((w: any) => {
+        const payload = w.payload as any;
+        return `[${payload.sender?.attendee_name}]: ${payload.message}`;
+      })
+      .join('\n');
+
+    const prompt = `Based on this LinkedIn conversation, suggest when and what to follow up with:
+
+CONVERSATION:
+${messages}
+
+HOURS SINCE LAST MESSAGE: ${Math.round(hoursSince)}
+
+Provide:
+1. TIMING: When to follow up (Now, In 1 day, In 3 days, In 1 week, etc.)
+2. REASON: Why this timing makes sense
+3. SUGGESTED MESSAGE: A brief follow-up message
+
+Format your response as:
+TIMING: [timing]
+REASON: [reason]
+MESSAGE: [message]`;
+
+    const content = await this.makeCompletion(
+      'You are an expert at timing LinkedIn follow-ups for maximum engagement.',
+      prompt,
+      { temperature: 0.7, maxTokens: 300 },
+    );
+
+    // Parse response
+    const lines = content.split('\n');
+    let timing = 'In 2-3 days';
+    let reason = 'Good time to follow up';
+    let message = '';
+
+    for (const line of lines) {
+      if (line.toLowerCase().includes('timing:')) {
+        timing = line.split(':')[1]?.trim() || timing;
+      } else if (line.toLowerCase().includes('reason:')) {
+        reason = line.split(':')[1]?.trim() || reason;
+      } else if (line.toLowerCase().includes('message:')) {
+        message = line.split(':')[1]?.trim() || '';
+      }
+    }
+
+    await this.logAIUsage(tenantId);
+
+    return { timing, reason, message: message || 'Follow up on our previous conversation.' };
+  }
+
+  /**
+   * Optimize/improve a message draft
+   */
+  async optimizeMessage(options: OptimizeMessageOptions): Promise<string> {
+    const { message, tone = 'PROFESSIONAL', context, tenantId } = options;
+
+    const toneGuide = {
+      CASUAL: 'casual and friendly',
+      PROFESSIONAL: 'professional and polished',
+      FRIENDLY: 'warm and approachable',
+    }[tone];
+
+    const prompt = `Improve this LinkedIn message while keeping its core intent:
+
+ORIGINAL MESSAGE:
+"${message}"
+
+${context ? `CONTEXT: ${context}\n` : ''}
+
+TONE: ${toneGuide}
+
+Make it:
+- More engaging and natural
+- Clear and concise
+- Error-free
+- ${tone === 'PROFESSIONAL' ? 'Professional but not robotic' : tone === 'FRIENDLY' ? 'Warm but professional' : 'Casual but respectful'}
+
+Return ONLY the improved message, nothing else.`;
+
+    const optimized = await this.makeCompletion(
+      "You are an expert at improving LinkedIn messages while preserving the sender's voice and intent.",
+      prompt,
+      { temperature: 0.7, maxTokens: 300 },
+    );
+
+    await this.logAIUsage(tenantId);
+
+    return optimized.trim();
   }
 
   /**
@@ -193,7 +629,6 @@ class AIService {
         });
       }
 
-      // Add small delay to avoid rate limits
       await this.delay(500);
     }
 
@@ -201,38 +636,21 @@ class AIService {
   }
 
   /**
-   * Analyze reply sentiment (for future use)
+   * Analyze reply sentiment
    */
   async analyzeReply(replyText: string, tenantId: string) {
     try {
-      if (!openai) {
-        throw new Error('OpenAI client is not initialized');
-      }
+      const content = await this.makeCompletion(
+        'You are an expert at analyzing LinkedIn message replies. Classify the sentiment as: INTERESTED, NOT_INTERESTED, NEUTRAL, or UNCLEAR.',
+        `Analyze this reply and provide the sentiment:\n\n"${replyText}"`,
+        { temperature: 0.3, maxTokens: 100 },
+      );
 
-      const response = await openai.chat.completions.create({
-        model: process.env.OPENAI_MODEL || 'gpt-4o-mini',
-        messages: [
-          {
-            role: 'system',
-            content:
-              'You are an expert at analyzing LinkedIn message replies. Classify the sentiment as: INTERESTED, NOT_INTERESTED, NEUTRAL, or UNCLEAR.',
-          },
-          {
-            role: 'user',
-            content: `Analyze this reply and provide the sentiment:\n\n"${replyText}"`,
-          },
-        ],
-        temperature: 0.3,
-        max_tokens: 100,
-      });
-
-      const sentiment = response.choices[0]?.message?.content || 'UNCLEAR';
-
-      // Log usage
+      const sentiment = content.trim();
       await this.logAIUsage(tenantId);
 
       return {
-        sentiment: sentiment.trim(),
+        sentiment,
         originalReply: replyText,
       };
     } catch (error: any) {
@@ -254,7 +672,6 @@ class AIService {
     let summary = '';
     const painPoints: string[] = [];
     const interests: string[] = [];
-
     let currentSection = '';
 
     for (const line of lines) {
@@ -279,7 +696,6 @@ class AIService {
       }
     }
 
-    // Fallback parsing if structured format not found
     if (!summary && lines.length > 0) {
       summary = lines.slice(0, 2).join(' ');
     }
@@ -292,9 +708,73 @@ class AIService {
   }
 
   /**
+   * Parse conversation analysis from AI response
+   */
+  private parseConversationAnalysis(
+    content: string,
+    chatId: string,
+    participantName: string,
+    messageCount: number,
+  ): ConversationAnalysis {
+    const lines = content.split('\n').filter((line) => line.trim());
+
+    let sentiment: any = 'NEUTRAL';
+    const keyTopics: string[] = [];
+    let summary = '';
+    const suggestedActions: string[] = [];
+    let conversationStage: any = 'INITIAL';
+    let currentSection = '';
+
+    for (const line of lines) {
+      const trimmed = line.trim();
+      const lower = trimmed.toLowerCase();
+
+      if (lower.includes('sentiment:')) {
+        const sentimentText = trimmed.split(':')[1]?.trim().toUpperCase();
+        if (['POSITIVE', 'NEUTRAL', 'NEGATIVE', 'MIXED'].includes(sentimentText)) {
+          sentiment = sentimentText;
+        }
+      } else if (lower.includes('key topics')) {
+        currentSection = 'topics';
+      } else if (lower.includes('summary')) {
+        currentSection = 'summary';
+      } else if (lower.includes('conversation stage')) {
+        currentSection = 'stage';
+        const stageText = trimmed.split(':')[1]?.trim().toUpperCase();
+        if (['INITIAL', 'ENGAGED', 'INTERESTED', 'NEGOTIATING', 'CLOSED'].includes(stageText)) {
+          conversationStage = stageText;
+        }
+      } else if (lower.includes('suggested actions')) {
+        currentSection = 'actions';
+      } else if (trimmed.startsWith('-')) {
+        const item = trimmed.replace(/^-\s*/, '').trim();
+        if (currentSection === 'topics' && item) {
+          keyTopics.push(item);
+        } else if (currentSection === 'actions' && item) {
+          suggestedActions.push(item);
+        }
+      } else if (currentSection === 'summary' && trimmed) {
+        summary += (summary ? ' ' : '') + trimmed;
+      }
+    }
+
+    return {
+      chatId,
+      participantName,
+      messageCount,
+      sentiment,
+      keyTopics: keyTopics.length > 0 ? keyTopics : ['General discussion'],
+      summary: summary || 'Active conversation with prospect',
+      suggestedActions: suggestedActions.length > 0 ? suggestedActions : ['Continue engagement'],
+      conversationStage,
+    };
+  }
+
+  /**
    * Log AI usage
    */
   private async logAIUsage(tenantId: string) {
+    const prisma = await getPrisma();
     const currentMonth = new Date().toISOString().slice(0, 7);
 
     await prisma.usageLog.upsert({

@@ -1,7 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { authenticateToken, AuthRequest } from '../../middlewares/auth.middleware.js';
 import { prisma } from '../../db/prisma/client.js';
-import { pushToClient, broadcastToAll } from '../sse/sse.manager.js';
+import { pushToClient, broadcastToAll } from '../SSE/sse.manager.js';
 
 const router = Router();
 
@@ -10,6 +10,7 @@ const router = Router();
  * Fetch webhooks for authenticated user's tenant
  * ✅ NOW FILTERS BY TENANT
  */
+
 router.get('/unipile', authenticateToken, async (req: AuthRequest, res: Response) => {
   try {
     const userId = req.user?.id;
@@ -24,7 +25,7 @@ router.get('/unipile', authenticateToken, async (req: AuthRequest, res: Response
 
     console.log('📥 Fetching webhooks for user:', userId, 'tenant:', tenantId);
 
-    const limit = Math.min(parseInt(req.query.limit as string) || 100, 1000);
+    const limit = Math.min(Number(req.query.limit) || 100, 500);
     const offset = parseInt(req.query.offset as string) || 0;
     const type = req.query.type as string | undefined;
     const processed = req.query.processed as string | undefined;
