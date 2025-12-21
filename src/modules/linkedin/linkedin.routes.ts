@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { linkedinController } from './linkedin.controller.js';
 import { authMiddleware } from '../../middlewares/auth.middleware.js';
-  
+
 const router = Router();
 
 // ============================================================================
@@ -34,14 +34,30 @@ router.post('/auth/reconnect', authMiddleware(true), (req, res) =>
   linkedinController.reconnectAccount(req, res),
 );
 
+
+
 /**
- * GET /api/v1/unipile/linkedin/connection-requests
- * Get LinkedIn connection requests (from Unipile webhooks)
- * Requires authentication
+ * 🔔 Unipile → LinkedIn Account Events (Webhook)
+ * POST /api/v1/unipile/linkedin/account-events
  */
-router.get('/linkedin/connection-requests', authMiddleware(true), (req, res) =>
-  linkedinController.getConnectionRequests(req, res),
+router.post(
+  "/linkedin/account-events",
+  linkedinController.accountEvents
 );
+
+/**
+ * 📥 Get LinkedIn Connection Requests
+ * GET /api/v1/unipile/linkedin/connection-requests
+ */
+router.get(
+  "/linkedin/connection-requests",
+  authMiddleware(true),
+  linkedinController.getConnectionRequests
+);
+
+
+
+
 
 /**
  * POST /api/v1/unipile/auth/callback

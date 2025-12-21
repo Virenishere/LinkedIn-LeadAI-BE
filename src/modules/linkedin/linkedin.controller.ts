@@ -130,101 +130,127 @@ class LinkedInController {
     }
   }
 
-  /**
-   * GET /api/v1/unipile/linkedin/connection-requests
-   * Returns LinkedIn connection requests for tenant
-   */
-  async getConnectionRequests(req: Request, res: Response) {
-    try {
-      const user = (req as AuthRequest).user;
+/**
+ * 🔔 Unipile LinkedIn Account Events
+ * POST /api/v1/unipile/linkedin/account-events
+ */
+async accountEvents(req: Request, res: Response) {
+  try {
+    const event = req.body;
 
-      if (!user || !user.tenantId) {
-        return res.status(401).json({
-          success: false,
-          message: 'Unauthorized',
-        });
-      }
-
-      const limit = Math.min(Number(req.query.limit) || 20, 100);
-      const offset = Number(req.query.offset) || 0;
-
-      // 1️⃣ Get tenant LinkedIn accounts
-      const accounts = await prisma.linkedInAccount.findMany({
-        where: { tenantId: user.tenantId },
-        select: { unipileId: true },
+    if (!event || !event.account_id) {
+      return res.status(200).json({
+        success: false,
+        received: true,
+        message: "Invalid account event payload",
       });
+    }
 
-      const accountIds = accounts.map((a) => a.unipileId).filter(Boolean);
+    console.log("🔔 [LinkedIn Account Event]", {
+      event: event.event,
+      accountId: event.account_id,
+    });
 
-      if (accountIds.length === 0) {
-        return res.json({
-          success: true,
-          data: [],
-          pagination: { total: 0, limit, offset, hasMore: false },
-        });
-      }
+    // Store raw event
+    await prisma.webhookEvent.create({
+      data: {
+        source: "UNIPILE",
+        type: event.event || "account_event",
+        payload: event,
+        processed: false,
+      },
+    });
 
-      // 2️⃣ Fetch connection request webhooks
-      const where = {
-        source: 'UNIPILE',
+    return res.status(200).json({
+      success: true,
+      received: true,
+    });
+  } catch (error: any) {
+    console.error("❌ accountEvents error:", error);
+    return res.status(200).json({
+      success: false,
+      received: true,
+    });
+  }
+}
+
+
+
+
+/**
+ * 📥 GET LinkedIn Connection Requests
+ * GET /api/v1/unipile/linkedin/connection-requests
+ */
+async getConnectionRequests(req: Request, res: Response) {
+  try {
+    const user = (req as AuthRequest).user;
+
+    if (!user || !user.tenantId) {
+      return res.status(401).json({
+        success: false,
+        message: "Unauthorized",
+      });
+    }
+
+    // Get LinkedIn accounts for tenant
+    const accounts = await prisma.linkedInAccount.findMany({
+      where: { tenantId: user.tenantId },
+      select: { unipileId: true },
+    });
+
+    const accountIds = accounts.map(a => a.unipileId).filter(Boolean);
+
+    if (accountIds.length === 0) {
+      return res.json({
+        success: true,
+        data: [],
+      });
+    }
+
+    const events = await prisma.webhookEvent.findMany({
+      where: {
+        source: "UNIPILE",
         payload: {
-          path: ['event'],
-          equals: 'connection_request_received',
+          path: ["event"],
+          equals: "connection_request_received",
         },
-        OR: accountIds.map((id) => ({
+        OR: accountIds.map(id => ({
           payload: {
-            path: ['account_id'],
+            path: ["account_id"],
             equals: id,
           },
         })),
-      };
+      },
+      orderBy: { createdAt: "desc" },
+    });
 
-      const [total, events] = await Promise.all([
-        prisma.webhookEvent.count({ where }),
-        prisma.webhookEvent.findMany({
-          where,
-          orderBy: { createdAt: 'desc' },
-          take: limit,
-          skip: offset,
-        }),
-      ]);
-
-      // 3️⃣ Normalize response
-      const data = events.map((e) => {
-        const p: any = e.payload;
-
-        return {
-          id: e.id,
-          accountId: p.account_id,
-          invitationId: p.invitation_id,
-          from: {
-            name: p.from?.name,
-            headline: p.from?.headline,
-            profileUrl: p.from?.profile_url,
-          },
-          receivedAt: e.createdAt,
-          processed: e.processed,
-        };
-      });
-
-      return res.json({
-        success: true,
-        data,
-        pagination: {
-          total,
-          limit,
-          offset,
-          hasMore: offset + limit < total,
+    const data = events.map(e => {
+      const p: any = e.payload;
+      return {
+        id: e.id,
+        from: {
+          name: p.from?.name,
+          headline: p.from?.headline,
+          profileUrl: p.from?.profile_url,
         },
-      });
-    } catch (error: any) {
-      console.error('[getConnectionRequests] Error:', error);
-      return res.status(500).json({
-        success: false,
-        message: 'Failed to fetch connection requests',
-      });
-    }
+        receivedAt: e.createdAt,
+        processed: e.processed,
+      };
+    });
+
+    return res.json({
+      success: true,
+      data,
+    });
+  } catch (error: any) {
+    console.error("❌ getConnectionRequests error:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Failed to fetch connection requests",
+    });
   }
+}
+
 
   async getAccounts(req: Request, res: Response) {
     try {
