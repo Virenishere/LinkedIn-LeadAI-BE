@@ -98,9 +98,6 @@ class MessagesService {
       // Optionally: Create a Message record in your database
       try {
         const webhooks = await prisma.webhookEvent.findMany({
-          where: {
-            processed: true,
-          },
           orderBy: { createdAt: 'desc' },
           take: 100,
         });

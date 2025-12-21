@@ -8,7 +8,7 @@ const router = Router();
 /**
  * GET /api/v1/sse/messages
  * Server-Sent Events endpoint for real-time messages
- * No bearer token in headers - token passed as query parameter
+ * ✅ IMPROVED: Better error handling and connection management
  */
 router.get('/messages', (req: Request, res: Response) => {
   const token = req.query.token as string;
@@ -19,7 +19,7 @@ router.get('/messages', (req: Request, res: Response) => {
   }
 
   try {
-    // Verify token using your existing auth utility
+    // Verify token
     const payload: any = verifyAccessToken(token);
     const userId = payload.sub;
 
@@ -30,68 +30,98 @@ router.get('/messages', (req: Request, res: Response) => {
 
     console.log('🔌 SSE connection request from user:', userId);
 
-    // Set SSE headers
+    // ✅ Set SSE headers BEFORE any writes
     res.setHeader('Content-Type', 'text/event-stream');
-    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     res.setHeader('Connection', 'keep-alive');
-    res.setHeader('X-Accel-Buffering', 'no'); // Disable nginx buffering
+    res.setHeader('X-Accel-Buffering', 'no');
 
-    // CORS headers for SSE
-    res.setHeader('Access-Control-Allow-Origin', '*');
+    // CORS headers
+    res.setHeader('Access-Control-Allow-Origin', req.headers.origin || '*');
     res.setHeader('Access-Control-Allow-Credentials', 'true');
 
-    // Flush headers immediately
+    // ✅ Set timeout to prevent premature closure
+    req.socket.setTimeout(0);
+    req.socket.setNoDelay(true);
+    req.socket.setKeepAlive(true);
+
+    // Flush headers
     res.flushHeaders();
 
     // Send initial connection message
-    res.write(
-      `data: ${JSON.stringify({
-        type: 'connected',
-        userId,
-        timestamp: new Date().toISOString(),
-        message: 'SSE connection established',
-      })}\n\n`,
-    );
+    const initialMessage = JSON.stringify({
+      type: 'connected',
+      userId,
+      timestamp: new Date().toISOString(),
+      message: 'SSE connection established',
+    });
 
-    // Add client to SSE manager
+    res.write(`data: ${initialMessage}\n\n`);
+
+    // Add client to manager
     addClient(userId, res);
 
-    // Keep-alive heartbeat (every 30 seconds)
-    const heartbeat = setInterval(() => {
+    // ✅ Improved heartbeat with error handling
+    const heartbeatInterval = setInterval(() => {
       try {
-        // Send a comment (ignored by EventSource but keeps connection alive)
+        if (res.writableEnded || res.socket?.destroyed) {
+          console.log('⚠️ SSE: Socket already closed for user:', userId);
+          clearInterval(heartbeatInterval);
+          removeClient(userId);
+          return;
+        }
+
+        // Send heartbeat comment
         res.write(`:heartbeat ${Date.now()}\n\n`);
-      } catch (err) {
-        console.error('❌ SSE: Heartbeat failed for user:', userId);
-        clearInterval(heartbeat);
+      } catch (err: any) {
+        console.error('❌ SSE: Heartbeat failed for user:', userId, err.message);
+        clearInterval(heartbeatInterval);
         removeClient(userId);
       }
     }, 30000);
 
-    // Handle client disconnect
-    req.on('close', () => {
+    // ✅ Handle client disconnect
+    const cleanup = () => {
       console.log('🔌 SSE connection closed for user:', userId);
-      clearInterval(heartbeat);
+      clearInterval(heartbeatInterval);
       removeClient(userId);
-    });
 
+      // Ensure response is ended
+      if (!res.writableEnded) {
+        try {
+          res.end();
+        } catch (err) {
+          console.error('❌ Error ending response:', err);
+        }
+      }
+    };
+
+    req.on('close', cleanup);
     req.on('error', (err) => {
       console.error('❌ SSE connection error for user:', userId, err.message);
-      clearInterval(heartbeat);
-      removeClient(userId);
+      cleanup();
+    });
+
+    // ✅ Handle socket errors
+    req.socket?.on('error', (err) => {
+      console.error('❌ SSE socket error for user:', userId, err.message);
+      cleanup();
     });
   } catch (err: any) {
     console.error('❌ SSE authentication error:', err.message);
-    return res.status(401).json({
-      message: err.name === 'TokenExpiredError' ? 'Token expired' : 'Invalid token',
-    });
+
+    // Only send response if headers haven't been sent
+    if (!res.headersSent) {
+      return res.status(401).json({
+        message: err.name === 'TokenExpiredError' ? 'Token expired' : 'Invalid token',
+      });
+    }
   }
 });
 
 /**
  * GET /api/v1/sse/status
- * Check SSE server status and connected clients count
- * Requires authentication
+ * Check SSE server status
  */
 router.get('/status', authenticateToken, async (req: AuthRequest, res: Response) => {
   try {
@@ -119,7 +149,6 @@ router.get('/status', authenticateToken, async (req: AuthRequest, res: Response)
 /**
  * GET /api/v1/sse/clients
  * Get list of connected clients (admin only)
- * Requires authentication and admin role
  */
 router.get('/clients', authenticateToken, async (req: AuthRequest, res: Response) => {
   try {
@@ -150,8 +179,7 @@ router.get('/clients', authenticateToken, async (req: AuthRequest, res: Response
 
 /**
  * POST /api/v1/sse/test
- * Test SSE by sending a test message to yourself
- * Requires authentication
+ * Test SSE by sending a test message
  */
 router.post('/test', authenticateToken, async (req: AuthRequest, res: Response) => {
   try {

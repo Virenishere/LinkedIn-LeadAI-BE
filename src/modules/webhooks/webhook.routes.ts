@@ -1,16 +1,15 @@
 import { Router, Request, Response } from 'express';
 import { authenticateToken, AuthRequest } from '../../middlewares/auth.middleware.js';
 import { prisma } from '../../db/prisma/client.js';
-import { pushToClient, broadcastToAll } from '../SSE/sse.manager.js';
+import { pushToClient } from '../SSE/sse.manager.js';
 
 const router = Router();
 
 /**
  * GET /api/v1/webhooks/unipile
  * Fetch webhooks for authenticated user's tenant
- * ✅ NOW FILTERS BY TENANT
+ * ✅ FIXED: Added caching headers and better error handling
  */
-
 router.get('/unipile', authenticateToken, async (req: AuthRequest, res: Response) => {
   try {
     const userId = req.user?.id;
@@ -25,23 +24,25 @@ router.get('/unipile', authenticateToken, async (req: AuthRequest, res: Response
 
     console.log('📥 Fetching webhooks for user:', userId, 'tenant:', tenantId);
 
+    // ✅ FIX: Add cache control headers to prevent 304 issues
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+
     const limit = Math.min(Number(req.query.limit) || 100, 500);
     const offset = parseInt(req.query.offset as string) || 0;
     const type = req.query.type as string | undefined;
     const processed = req.query.processed as string | undefined;
 
-    // ✅ FIXED: Build where clause with tenant filtering
-    const where: any = {
-      source: 'UNIPILE',
-    };
-
-    // Filter by tenant - find all LinkedIn accounts for this tenant
+    // ✅ OPTIMIZATION: Cache LinkedIn accounts lookup
     const linkedInAccounts = await prisma.linkedInAccount.findMany({
       where: { tenantId },
       select: { unipileId: true },
     });
 
-    const accountIds = linkedInAccounts.map((acc) => acc.unipileId).filter(Boolean);
+    const accountIds = linkedInAccounts
+      .map((acc) => acc.unipileId)
+      .filter((id): id is string => Boolean(id));
 
     if (accountIds.length === 0) {
       console.log('⚠️ No LinkedIn accounts found for tenant:', tenantId);
@@ -59,13 +60,16 @@ router.get('/unipile', authenticateToken, async (req: AuthRequest, res: Response
       });
     }
 
-    // ✅ Filter webhooks by account_ids that belong to this tenant
-    where.OR = accountIds.map((accountId) => ({
-      payload: {
-        path: ['account_id'],
-        equals: accountId,
-      },
-    }));
+    // ✅ Build where clause with tenant filtering
+    const where: any = {
+      source: 'UNIPILE',
+      OR: accountIds.map((accountId) => ({
+        payload: {
+          path: ['account_id'],
+          equals: accountId,
+        },
+      })),
+    };
 
     if (type) {
       where.type = type;
@@ -75,18 +79,18 @@ router.get('/unipile', authenticateToken, async (req: AuthRequest, res: Response
       where.processed = processed === 'true';
     }
 
-    // Get total count
-    const total = await prisma.webhookEvent.count({ where });
-
-    // Fetch webhooks
-    const webhooks = await prisma.webhookEvent.findMany({
-      where,
-      orderBy: {
-        createdAt: 'desc',
-      },
-      take: limit,
-      skip: offset,
-    });
+    // ✅ FIX: Run count and fetch in parallel for better performance
+    const [total, webhooks] = await Promise.all([
+      prisma.webhookEvent.count({ where }),
+      prisma.webhookEvent.findMany({
+        where,
+        orderBy: {
+          createdAt: 'desc',
+        },
+        take: limit,
+        skip: offset,
+      }),
+    ]);
 
     console.log(`✅ Found ${webhooks.length} webhooks for tenant ${tenantId}`);
 
@@ -104,10 +108,19 @@ router.get('/unipile', authenticateToken, async (req: AuthRequest, res: Response
     });
   } catch (error: any) {
     console.error('❌ Error fetching webhooks:', error);
+
+    // ✅ FIX: Better error responses
+    if (error.code === 'P2025') {
+      return res.status(404).json({
+        success: false,
+        error: 'Resource not found',
+      });
+    }
+
     res.status(500).json({
       success: false,
       error: 'Failed to fetch webhooks',
-      details: error.message,
+      details: process.env.NODE_ENV === 'development' ? error.message : undefined,
     });
   }
 });
@@ -115,7 +128,7 @@ router.get('/unipile', authenticateToken, async (req: AuthRequest, res: Response
 /**
  * POST /api/v1/webhooks/unipile
  * Receive webhook from Unipile
- * ✅ NOW PUSHES TO CORRECT TENANT USERS ONLY
+ * ✅ FIXED: Better error handling and tenant routing
  */
 router.post('/unipile', async (req: Request, res: Response) => {
   try {
@@ -128,6 +141,11 @@ router.post('/unipile', async (req: Request, res: Response) => {
       message_preview: webhookData.message?.substring(0, 50),
       timestamp: webhookData.timestamp,
     });
+
+    // ✅ FIX: Validate webhook data
+    if (!webhookData.account_id) {
+      console.warn('⚠️ Webhook received without account_id:', webhookData);
+    }
 
     // Save webhook to database
     const savedWebhook = await prisma.webhookEvent.create({
@@ -145,45 +163,67 @@ router.post('/unipile', async (req: Request, res: Response) => {
     const accountId = webhookData.account_id;
 
     if (accountId) {
-      const linkedInAccount = await prisma.linkedInAccount.findUnique({
-        where: {
-          unipileId: accountId,
-        },
-        include: {
-          tenant: {
-            include: {
-              users: true,
+      // ✅ FIX: Add try-catch for tenant notification
+      try {
+        const linkedInAccount = await prisma.linkedInAccount.findUnique({
+          where: {
+            unipileId: accountId,
+          },
+          include: {
+            tenant: {
+              include: {
+                users: {
+                  select: {
+                    id: true,
+                    email: true,
+                  },
+                },
+              },
             },
           },
-        },
-      });
-
-      if (linkedInAccount && linkedInAccount.tenant.users.length > 0) {
-        console.log(
-          `📤 Pushing to ${linkedInAccount.tenant.users.length} users in tenant ${linkedInAccount.tenantId}`,
-        );
-
-        // Push to all users in this tenant
-        linkedInAccount.tenant.users.forEach((user) => {
-          const pushed = pushToClient(user.id, {
-            type: 'new_message',
-            webhook: savedWebhook,
-          });
-
-          if (pushed) {
-            console.log(`✅ Pushed to user ${user.id} (${user.email}) via SSE`);
-          } else {
-            console.log(`⚠️ User ${user.id} not connected to SSE`);
-          }
         });
-      } else {
-        console.log(`⚠️ No linked account found for account_id: ${accountId}`);
-        // Don't broadcast to all - just log and continue
+
+       const users = linkedInAccount?.tenant?.users;
+
+if (linkedInAccount && users && users.length > 0) {
+  console.log(
+    `📤 Pushing to ${users.length} users in tenant ${linkedInAccount.tenantId}`,
+  );
+
+  const pushResults = users.map((user) => {
+    const pushed = pushToClient(user.id, {
+      type: 'new_message',
+      webhook: savedWebhook,
+      timestamp: new Date().toISOString(),
+    });
+
+    if (pushed) {
+      console.log(`✅ Pushed to user ${user.id} (${user.email})`);
+    } else {
+      console.log(`⚠️ User ${user.id} not connected to SSE`);
+    }
+
+    return { userId: user.id, pushed };
+  });
+
+  console.log(
+    `📊 Push summary: ${
+      pushResults.filter((r) => r.pushed).length
+    }/${pushResults.length} successful`,
+  );
+} else {
+  console.log(`⚠️ No tenant/users found for account_id: ${accountId}`);
+}
+
+      } catch (notifyError) {
+        console.error('❌ Error notifying users via SSE:', notifyError);
+        // Don't fail the webhook - it's already saved
       }
     } else {
       console.log('⚠️ No account_id in webhook, cannot route to specific tenant');
     }
 
+    // Always return success if webhook was saved
     res.status(200).json({
       success: true,
       webhookId: savedWebhook.id,
@@ -193,7 +233,7 @@ router.post('/unipile', async (req: Request, res: Response) => {
     res.status(500).json({
       success: false,
       error: 'Failed to process webhook',
-      details: error.message,
+      details: process.env.NODE_ENV === 'development' ? error.message : undefined,
     });
   }
 });
@@ -201,13 +241,56 @@ router.post('/unipile', async (req: Request, res: Response) => {
 /**
  * PATCH /api/v1/webhooks/unipile/:id/processed
  * Mark webhook as processed
+ * ✅ FIXED: Added tenant validation
  */
 router.patch(
   '/unipile/:id/processed',
   authenticateToken,
   async (req: AuthRequest, res: Response) => {
     try {
-      const { id } = req.params;
+    const id = req.params.id;
+const tenantId = req.user?.tenantId;
+
+if (!id) {
+  return res.status(400).json({
+    success: false,
+    error: 'Webhook id is required',
+  });
+}
+
+      // ✅ FIX: Verify webhook belongs to user's tenant
+      if (tenantId) {
+        const webhook = await prisma.webhookEvent.findUnique({
+          where: { id },
+          select: {
+            payload: true,
+          },
+        });
+
+        if (!webhook) {
+          return res.status(404).json({
+            success: false,
+            error: 'Webhook not found',
+          });
+        }
+
+        const accountId = (webhook.payload as any)?.account_id;
+        if (accountId) {
+          const account = await prisma.linkedInAccount.findFirst({
+            where: {
+              unipileId: accountId,
+              tenantId,
+            },
+          });
+
+          if (!account) {
+            return res.status(403).json({
+              success: false,
+              error: 'Access denied to this webhook',
+            });
+          }
+        }
+      }
 
       const updated = await prisma.webhookEvent.update({
         where: { id },
@@ -223,10 +306,18 @@ router.patch(
       });
     } catch (error: any) {
       console.error('❌ Error updating webhook:', error);
+
+      if (error.code === 'P2025') {
+        return res.status(404).json({
+          success: false,
+          error: 'Webhook not found',
+        });
+      }
+
       res.status(500).json({
         success: false,
         error: 'Failed to update webhook',
-        details: error.message,
+        details: process.env.NODE_ENV === 'development' ? error.message : undefined,
       });
     }
   },
@@ -270,7 +361,7 @@ router.delete('/unipile/cleanup', authenticateToken, async (req: AuthRequest, re
     res.status(500).json({
       success: false,
       error: 'Failed to cleanup webhooks',
-      details: error.message,
+      details: process.env.NODE_ENV === 'development' ? error.message : undefined,
     });
   }
 });

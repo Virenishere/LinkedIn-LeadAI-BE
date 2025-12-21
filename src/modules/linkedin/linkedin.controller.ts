@@ -130,6 +130,102 @@ class LinkedInController {
     }
   }
 
+  /**
+   * GET /api/v1/unipile/linkedin/connection-requests
+   * Returns LinkedIn connection requests for tenant
+   */
+  async getConnectionRequests(req: Request, res: Response) {
+    try {
+      const user = (req as AuthRequest).user;
+
+      if (!user || !user.tenantId) {
+        return res.status(401).json({
+          success: false,
+          message: 'Unauthorized',
+        });
+      }
+
+      const limit = Math.min(Number(req.query.limit) || 20, 100);
+      const offset = Number(req.query.offset) || 0;
+
+      // 1️⃣ Get tenant LinkedIn accounts
+      const accounts = await prisma.linkedInAccount.findMany({
+        where: { tenantId: user.tenantId },
+        select: { unipileId: true },
+      });
+
+      const accountIds = accounts.map((a) => a.unipileId).filter(Boolean);
+
+      if (accountIds.length === 0) {
+        return res.json({
+          success: true,
+          data: [],
+          pagination: { total: 0, limit, offset, hasMore: false },
+        });
+      }
+
+      // 2️⃣ Fetch connection request webhooks
+      const where = {
+        source: 'UNIPILE',
+        payload: {
+          path: ['event'],
+          equals: 'connection_request_received',
+        },
+        OR: accountIds.map((id) => ({
+          payload: {
+            path: ['account_id'],
+            equals: id,
+          },
+        })),
+      };
+
+      const [total, events] = await Promise.all([
+        prisma.webhookEvent.count({ where }),
+        prisma.webhookEvent.findMany({
+          where,
+          orderBy: { createdAt: 'desc' },
+          take: limit,
+          skip: offset,
+        }),
+      ]);
+
+      // 3️⃣ Normalize response
+      const data = events.map((e) => {
+        const p: any = e.payload;
+
+        return {
+          id: e.id,
+          accountId: p.account_id,
+          invitationId: p.invitation_id,
+          from: {
+            name: p.from?.name,
+            headline: p.from?.headline,
+            profileUrl: p.from?.profile_url,
+          },
+          receivedAt: e.createdAt,
+          processed: e.processed,
+        };
+      });
+
+      return res.json({
+        success: true,
+        data,
+        pagination: {
+          total,
+          limit,
+          offset,
+          hasMore: offset + limit < total,
+        },
+      });
+    } catch (error: any) {
+      console.error('[getConnectionRequests] Error:', error);
+      return res.status(500).json({
+        success: false,
+        message: 'Failed to fetch connection requests',
+      });
+    }
+  }
+
   async getAccounts(req: Request, res: Response) {
     try {
       const user = (req as AuthRequest).user;
@@ -145,7 +241,9 @@ class LinkedInController {
       // Check if client wants detailed accounts (with Unipile data)
       const includeDetails = req.query.details === 'true' || req.query.details === '1';
 
-      console.log(`[getAccounts] Fetching accounts for user ${user.id} (isAdmin: ${user.isAdmin || false}, tenantId: ${user.tenantId}), includeDetails: ${includeDetails}`);
+      console.log(
+        `[getAccounts] Fetching accounts for user ${user.id} (isAdmin: ${user.isAdmin || false}, tenantId: ${user.tenantId}), includeDetails: ${includeDetails}`,
+      );
 
       // For admins, get accounts from admin system tenant
       // For regular users, get accounts from their tenant
@@ -166,13 +264,13 @@ class LinkedInController {
       // DEBUG: If no accounts found, also return debug info
       if (accounts.length === 0) {
         const { prisma } = await import('../../db/prisma/client.js');
-        
+
         // Check if tenant exists
         const tenant = await prisma.tenant.findUnique({
           where: { id: user.tenantId || '' },
           select: { id: true, name: true, slug: true },
         });
-        
+
         const allAccounts = await prisma.linkedInAccount.findMany({
           select: {
             id: true,
@@ -184,37 +282,45 @@ class LinkedInController {
           take: 20,
           orderBy: { createdAt: 'desc' },
         });
-        
+
         // Get all tenants for debugging
         const allTenants = await prisma.tenant.findMany({
           select: { id: true, name: true, slug: true },
           take: 10,
         });
-        
+
         console.log(`[getAccounts] DEBUG: Found ${allAccounts.length} total accounts in database`);
         console.log(`[getAccounts] DEBUG: User's tenantId: ${user.tenantId}`);
         console.log(`[getAccounts] DEBUG: Tenant exists: ${tenant ? 'YES' : 'NO'}`);
         if (tenant) {
           console.log(`[getAccounts] DEBUG: Tenant name: ${tenant.name}, slug: ${tenant.slug}`);
         }
-        console.log(`[getAccounts] DEBUG: All accounts tenantIds:`, allAccounts.map(a => a.tenantId));
-        console.log(`[getAccounts] DEBUG: Available tenants:`, allTenants.map(t => ({ id: t.id, name: t.name })));
-        
+        console.log(
+          `[getAccounts] DEBUG: All accounts tenantIds:`,
+          allAccounts.map((a) => a.tenantId),
+        );
+        console.log(
+          `[getAccounts] DEBUG: Available tenants:`,
+          allTenants.map((t) => ({ id: t.id, name: t.name })),
+        );
+
         // Get full tenant information
-        const fullTenantInfo = tenant ? await prisma.tenant.findUnique({
-          where: { id: user.tenantId || '' },
-          select: {
-            id: true,
-            name: true,
-            slug: true,
-            subscriptionStatus: true,
-            subscriptionTier: true,
-            monthlyConnectionLimit: true,
-            monthlyMessageLimit: true,
-            createdAt: true,
-            trialEndsAt: true,
-          },
-        }) : null;
+        const fullTenantInfo = tenant
+          ? await prisma.tenant.findUnique({
+              where: { id: user.tenantId || '' },
+              select: {
+                id: true,
+                name: true,
+                slug: true,
+                subscriptionStatus: true,
+                subscriptionTier: true,
+                monthlyConnectionLimit: true,
+                monthlyMessageLimit: true,
+                createdAt: true,
+                trialEndsAt: true,
+              },
+            })
+          : null;
 
         return res.status(200).json({
           success: true,
@@ -233,8 +339,8 @@ class LinkedInController {
             tenant: tenant ? { id: tenant.id, name: tenant.name, slug: tenant.slug } : null,
             totalAccountsInDb: allAccounts.length,
             accounts: allAccounts,
-            availableTenants: allTenants.map(t => ({ id: t.id, name: t.name, slug: t.slug })),
-            message: tenant 
+            availableTenants: allTenants.map((t) => ({ id: t.id, name: t.name, slug: t.slug })),
+            message: tenant
               ? 'No accounts found for this tenant. Try syncing accounts from Unipile using the sync button.'
               : `Tenant ${user.tenantId} does not exist in database. Please check your tenant configuration.`,
           },
@@ -413,7 +519,7 @@ class LinkedInController {
   // Add these routes to your router
   // router.post('/linkedin/accounts/:unipileId/sync', authenticate, syncLinkedInAccount);
   // router.get('/linkedin/debug/:unipileId', authenticate, debugUnipileAccount);
-  
+
   /**
    * POST /api/v1/unipile/linkedin/accounts/sync
    * Manually sync all Unipile accounts to database
@@ -488,10 +594,13 @@ class LinkedInController {
       return res.status(500).json({
         success: false,
         message: error.message || 'Failed to sync accounts',
-        error: process.env.NODE_ENV === 'development' ? {
-          message: error.message,
-          stack: error.stack,
-        } : undefined,
+        error:
+          process.env.NODE_ENV === 'development'
+            ? {
+                message: error.message,
+                stack: error.stack,
+              }
+            : undefined,
       });
     }
   }
@@ -635,7 +744,7 @@ class LinkedInController {
         });
       } catch (callbackError: any) {
         console.error('[handleSuccess] ❌ Error in handleSuccessCallback:', callbackError);
-        
+
         // If the callback fails, try to sync all accounts as a fallback
         console.log('[handleSuccess] Attempting to sync all accounts as fallback...');
         try {
@@ -644,9 +753,12 @@ class LinkedInController {
             user.isAdmin || false,
             user.tenantId,
           );
-          
+
           if (syncResult.accounts.length > 0) {
-            console.log('[handleSuccess] ✅ Sync fallback successful, created:', syncResult.created);
+            console.log(
+              '[handleSuccess] ✅ Sync fallback successful, created:',
+              syncResult.created,
+            );
             return res.status(200).json({
               success: true,
               data: {
@@ -658,7 +770,7 @@ class LinkedInController {
         } catch (syncError) {
           console.error('[handleSuccess] ❌ Sync fallback also failed:', syncError);
         }
-        
+
         throw callbackError;
       }
     } catch (error: any) {
@@ -819,7 +931,10 @@ class LinkedInController {
       });
 
       if (!status || !account_id || !name) {
-        console.error('❌ [Unipile Webhook] Missing required fields. Body:', JSON.stringify(req.body));
+        console.error(
+          '❌ [Unipile Webhook] Missing required fields. Body:',
+          JSON.stringify(req.body),
+        );
         return res.status(200).json({
           success: false,
           received: true,
@@ -861,7 +976,7 @@ class LinkedInController {
           stack: callbackError.stack,
           code: callbackError.code,
         });
-        
+
         // Still return 200 to acknowledge receipt
         return res.status(200).json({
           success: false,

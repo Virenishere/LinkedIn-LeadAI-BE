@@ -86,7 +86,7 @@ router.post('/batch-generate-replies', aiController.batchGenerateReplies);
  *
  * Returns: Cached insights or 404 if not available
  */
-router.get('/conversation-insights/:chatId', aiController.getConversationInsights);
+// router.get('/conversation-insights/:chatId', aiController.getConversationInsights);
 
 /**
  * POST /api/v1/ai/suggest-followup
@@ -96,7 +96,7 @@ router.get('/conversation-insights/:chatId', aiController.getConversationInsight
  *
  * Returns: Timing recommendation, reason, and suggested message
  */
-router.post('/suggest-followup', aiController.suggestFollowup);
+// router.post('/suggest-followup', aiController.suggestFollowup);
 
 /**
  * POST /api/v1/ai/optimize-message
@@ -110,7 +110,7 @@ router.post('/suggest-followup', aiController.suggestFollowup);
  *
  * Returns: Original and optimized message versions
  */
-router.post('/optimize-message', aiController.optimizeMessage);
+// router.post('/optimize-message', aiController.optimizeMessage);
 
 /**
  * GET /api/v1/ai/stats
@@ -120,6 +120,6 @@ router.post('/optimize-message', aiController.optimizeMessage);
  *
  * Returns: Usage statistics including request count
  */
-router.get('/stats', aiController.getAIStats);
+// router.get('/stats', aiController.getAIStats);
 
 export default router;

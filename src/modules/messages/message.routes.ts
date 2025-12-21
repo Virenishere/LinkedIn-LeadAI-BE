@@ -7,11 +7,7 @@ const router = Router();
 // All routes require authentication
 router.use(authMiddleware());
 
-/**
- * GET /api/v1/messages/test-unipile
- * Test Unipile API connectivity and discover correct endpoints
- */
-router.get('/test-unipile', messagesController.testUnipileConnection);
+
 /**
  * POST /api/v1/messages/send
  * Send a message to a LinkedIn conversation

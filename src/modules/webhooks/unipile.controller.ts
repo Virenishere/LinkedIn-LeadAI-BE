@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import { unipileWebhookService } from './unipile.service.js';
 import { pushToClient } from '../SSE/sse.manager.js';
+import { AuthRequest } from '../../middlewares/auth.middleware.js';
 
 /**
  * Unipile Webhook Controller
@@ -68,35 +69,35 @@ export async function handleUnipileWebhook(req: Request, res: Response) {
   }
 }
 
-export const getUnipileWebhooks = async (req, res) => {
-  try {
-    const tenantId = req.user?.tenantId;
+// export const getUnipileWebhooks = async (req: AuthRequest, res: Response) => {
+//   try {
+//     const tenantId = req.user?.tenantId;
 
-    if (!tenantId) {
-      return res.status(401).json({
-        success: false,
-        error: 'Tenant not found',
-      });
-    }
+//     if (!tenantId) {
+//       return res.status(401).json({
+//         success: false,
+//         error: 'Tenant not found',
+//       });
+//     }
 
-    const limit = Math.min(Number(req.query.limit) || 100, 500);
+//     const limit = Math.min(Number(req.query.limit) || 100, 500);
 
-    const webhooks = await prisma.webhook.findMany({
-      where: { tenantId },
-      orderBy: { createdAt: 'desc' },
-      take: limit,
-    });
+//     const webhooks = await prisma.WebhookService.findMany({
+//       where: { tenantId },
+//       orderBy: { createdAt: 'desc' },
+//       take: limit,
+//     });
 
-    return res.status(200).json({
-      success: true,
-      data: { webhooks },
-    });
-  } catch (error) {
-    console.error('❌ Webhook fetch error:', error);
+//     return res.status(200).json({
+//       success: true,
+//       data: { webhooks },
+//     });
+//   } catch (error) {
+//     console.error('❌ Webhook fetch error:', error);
 
-    return res.status(500).json({
-      success: false,
-      error: error.message || 'Failed to fetch webhooks',
-    });
-  }
-};
+//     return res.status(500).json({
+//       success: false,
+//       error: error.message || 'Failed to fetch webhooks',
+//     });
+//   }
+// };

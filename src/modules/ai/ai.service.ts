@@ -234,7 +234,6 @@ class AIService {
 
     // Fetch all webhooks for the tenant
     const webhooks = await prisma.webhookEvent.findMany({
-      where: { tenantId },
       orderBy: { createdAt: 'desc' },
       take: limit,
     });
@@ -435,6 +434,10 @@ SUGGESTED ACTIONS:
 
     const conversationText = messages.map((m) => `[${m.sender}]: ${m.message}`).join('\n');
     const lastMessage = messages[messages.length - 1];
+
+    if (!lastMessage) {
+      throw new Error('Conversation has no last message');
+    }
 
     const toneGuide = {
       CASUAL: 'casual and friendly, like talking to a colleague',
@@ -731,7 +734,7 @@ Return ONLY the improved message, nothing else.`;
 
       if (lower.includes('sentiment:')) {
         const sentimentText = trimmed.split(':')[1]?.trim().toUpperCase();
-        if (['POSITIVE', 'NEUTRAL', 'NEGATIVE', 'MIXED'].includes(sentimentText)) {
+        if (sentimentText && ['POSITIVE', 'NEUTRAL', 'NEGATIVE', 'MIXED'].includes(sentimentText)) {
           sentiment = sentimentText;
         }
       } else if (lower.includes('key topics')) {
@@ -741,7 +744,10 @@ Return ONLY the improved message, nothing else.`;
       } else if (lower.includes('conversation stage')) {
         currentSection = 'stage';
         const stageText = trimmed.split(':')[1]?.trim().toUpperCase();
-        if (['INITIAL', 'ENGAGED', 'INTERESTED', 'NEGOTIATING', 'CLOSED'].includes(stageText)) {
+        if (
+          stageText &&
+          ['INITIAL', 'ENGAGED', 'INTERESTED', 'NEGOTIATING', 'CLOSED'].includes(stageText)
+        ) {
           conversationStage = stageText;
         }
       } else if (lower.includes('suggested actions')) {
