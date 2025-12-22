@@ -104,6 +104,16 @@ router.post('/linkedin/accounts/sync', authMiddleware(true), (req, res) =>
 );
 
 /**
+ * POST /api/v1/unipile/linkedin/accounts/:accountId/disconnect
+ * Disconnect (deactivate) a LinkedIn account
+ * Marks the account as inactive but doesn't delete it
+ * Requires authentication
+ */
+router.post('/linkedin/accounts/:accountId/disconnect', authMiddleware(true), (req, res) =>
+  linkedinController.disconnectAccount(req, res),
+);
+
+/**
  * GET /api/v1/unipile/auth/success
  * Handle success callback from frontend after LinkedIn auth
  * Query params: ?account_id=xxx

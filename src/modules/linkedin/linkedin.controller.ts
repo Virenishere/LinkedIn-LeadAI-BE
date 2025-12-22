@@ -43,6 +43,43 @@ class LinkedInController {
         });
       }
 
+      // ✅ CRITICAL: Check if user already has a LinkedIn account connected
+      const existingAccounts = await prisma.linkedInAccount.findMany({
+        where: {
+          tenantId,
+          isActive: true,
+        },
+      });
+
+      console.log('[generateAuthLinkGet] Existing accounts check:', {
+        tenantId,
+        existingCount: existingAccounts.length,
+      });
+
+      // If user is trying to create but already has an account, block it
+      if (type === 'create' && existingAccounts.length > 0) {
+        console.log('[generateAuthLinkGet] ❌ Blocked: User already has LinkedIn account connected');
+        return res.status(400).json({
+          success: false,
+          message: 'LinkedIn account already connected. Please disconnect the existing account first or use reconnect to refresh the session.',
+          alreadyConnected: true,
+          existingAccounts: existingAccounts.map(a => ({
+            id: a.id,
+            unipileId: a.unipileId,
+            profileName: a.profileName,
+            status: a.status,
+          })),
+        });
+      }
+
+      // If reconnect type, ensure accountId is provided
+      if (type === 'reconnect' && !accountId) {
+        return res.status(400).json({
+          success: false,
+          message: 'Account ID is required for reconnect',
+        });
+      }
+
       const result = await linkedinService.generateHostedAuthLink(
         user.id,
         tenantId,
@@ -862,6 +899,45 @@ async getConnectionRequests(req: Request, res: Response) {
         });
       }
 
+      // ✅ CRITICAL: Check if user already has a LinkedIn account connected
+      // This prevents duplicate Unipile account creation
+      const existingAccounts = await prisma.linkedInAccount.findMany({
+        where: {
+          tenantId,
+          isActive: true,
+        },
+      });
+
+      console.log('[generateAuthLink] Existing accounts check:', {
+        tenantId,
+        existingCount: existingAccounts.length,
+        accounts: existingAccounts.map(a => ({ id: a.id, unipileId: a.unipileId, profileName: a.profileName })),
+      });
+
+      // If user is trying to create but already has an account, block it
+      if ((!type || type === 'create') && existingAccounts.length > 0) {
+        console.log('[generateAuthLink] ❌ Blocked: User already has LinkedIn account connected');
+        return res.status(400).json({
+          success: false,
+          message: 'LinkedIn account already connected. Please disconnect the existing account first or use reconnect to refresh the session.',
+          alreadyConnected: true,
+          existingAccounts: existingAccounts.map(a => ({
+            id: a.id,
+            unipileId: a.unipileId,
+            profileName: a.profileName,
+            status: a.status,
+          })),
+        });
+      }
+
+      // If reconnect type, ensure accountId is provided
+      if (type === 'reconnect' && !accountId) {
+        return res.status(400).json({
+          success: false,
+          message: 'Account ID is required for reconnect',
+        });
+      }
+
       const result = await linkedinService.generateHostedAuthLink(
         user.id,
         tenantId,
@@ -1020,6 +1096,78 @@ async getConnectionRequests(req: Request, res: Response) {
         success: false,
         received: true,
         message: error.message || 'Failed to process callback',
+      });
+    }
+  }
+
+  /**
+   * POST /api/v1/unipile/linkedin/accounts/:accountId/disconnect
+   * Disconnect (deactivate) a LinkedIn account
+   * Marks the account as inactive but doesn't delete it
+   */
+  async disconnectAccount(req: Request, res: Response) {
+    try {
+      const user = (req as AuthRequest).user;
+      if (!user) {
+        return res.status(401).json({
+          success: false,
+          message: 'Unauthorized',
+        });
+      }
+
+      const { accountId } = req.params;
+
+      if (!accountId) {
+        return res.status(400).json({
+          success: false,
+          message: 'Account ID is required',
+        });
+      }
+
+      console.log('[disconnectAccount] Disconnecting account:', { accountId, userId: user.id });
+
+      // Find the account
+      const account = await prisma.linkedInAccount.findUnique({
+        where: { id: accountId },
+        include: { tenant: true },
+      });
+
+      if (!account) {
+        return res.status(404).json({
+          success: false,
+          message: 'Account not found',
+        });
+      }
+
+      // Check access - user must own this account's tenant or be admin
+      if (!user.isAdmin && user.tenantId && account.tenantId !== user.tenantId) {
+        return res.status(403).json({
+          success: false,
+          message: 'Access denied',
+        });
+      }
+
+      // Mark account as inactive
+      const updated = await prisma.linkedInAccount.update({
+        where: { id: accountId },
+        data: {
+          isActive: false,
+          status: 'DISCONNECTED',
+        },
+      });
+
+      console.log('[disconnectAccount] ✅ Account disconnected:', updated.id);
+
+      return res.status(200).json({
+        success: true,
+        message: 'LinkedIn account disconnected successfully',
+        data: updated,
+      });
+    } catch (error: any) {
+      console.error('[disconnectAccount] Error:', error);
+      return res.status(500).json({
+        success: false,
+        message: error.message || 'Failed to disconnect account',
       });
     }
   }
