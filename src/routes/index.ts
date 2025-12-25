@@ -6,9 +6,9 @@ import authRoutes from '../modules/auth/index.js';
 // Module routes
 import linkedinRoutes from '../modules/linkedin/linkedin.routes.js';
 import billingRoutes from '../modules/billing/billing.routes.js';
-// import prospectRoutes from '../modules/prospects/prospect.routes.js';
-// import scraperRoutes from './v1/scraper.routes.js';
-// import connectionRoutes from './v1/connections.routes.js';
+import prospectRoutes from '../modules/prospects/prospect.routes.js';
+import scraperRoutes from './v1/scraper.routes.js';
+import connectionRoutes from './v1/connections.routes.js';
 // import sequencerRoutes from './v1/sequencer.routes.js';
 import aiRoutes from '../modules/ai/ai.routes.js';
 // import analyticsRoutes from '../modules/analytics/analytics.routes.js';
@@ -36,9 +36,9 @@ router.use('/auth', authRoutes);
 router.use('/unipile', linkedinRoutes);
 router.use('/sse',sseRoutes)
 // Core Modules
-// router.use('/prospects', prospectRoutes);
-// router.use('/scraper', scraperRoutes);
-// router.use('/connections', connectionRoutes);
+router.use('/prospects', prospectRoutes);
+router.use('/scraper', scraperRoutes);
+router.use('/connections', connectionRoutes);
 router.use('/enrichment', enrichmentRoutes);
 // router.use('/sequencer', sequencerRoutes);
 router.use('/ai', aiRoutes);

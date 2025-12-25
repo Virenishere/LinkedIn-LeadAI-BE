@@ -1,102 +1,156 @@
-// import { Request, Response } from 'express';
-// import { connectionService } from './connection.service.js';
-// import { AuthRequest } from '../../middlewares/auth.middleware.js';
+import { Request, Response } from 'express';
+import { connectionService } from './connection.service.js';
+import { AuthRequest } from '../../middlewares/auth.middleware.js';
 
-// /**
-//  * Connection Request Controller
-//  */
+/**
+ * Connection Request Controller
+ */
 
-// /**
-//  * POST /api/v1/connections/send
-//  */
-// export async function sendConnectionRequest(req: Request, res: Response) {
-//   try {
-//     const tenantId = (req as AuthRequest).user!.tenantId;
-//     const { linkedInAccountId, prospectId, message } = req.body;
+/**
+ * POST /api/v1/connections/send
+ */
+export async function sendConnectionRequest(req: Request, res: Response) {
+  try {
+    const tenantId = (req as AuthRequest).user!.tenantId;
+    const { linkedInAccountId, prospectId, message } = req.body;
 
-//     if (!linkedInAccountId || !prospectId) {
-//       return res.status(400).json({
-//         error: 'Bad Request',
-//         message: 'linkedInAccountId and prospectId are required',
-//       });
-//     }
+    if (!tenantId) {
+      return res.status(400).json({
+        success: false,
+        message: 'Tenant ID is required',
+      });
+    }
 
-//     const result = await connectionService.sendConnectionRequest(
-//       tenantId,
-//       linkedInAccountId,
-//       prospectId,
-//       message
-//     );
+    if (!linkedInAccountId || !prospectId) {
+      return res.status(400).json({
+        success: false,
+        message: 'linkedInAccountId and prospectId are required',
+      });
+    }
 
-//     res.status(202).json({
-//       success: true,
-//       data: result,
-//     });
-//   } catch (error: any) {
-//     console.error('Send connection request error:', error);
-//     res.status(500).json({
-//       error: 'Internal Server Error',
-//       message: error.message || 'Failed to send connection request',
-//     });
-//   }
-// }
+    const result = await connectionService.sendConnectionRequest(
+      tenantId,
+      linkedInAccountId,
+      prospectId,
+      message
+    );
 
-// /**
-//  * POST /api/v1/connections/bulk-send
-//  */
-// export async function sendBulkConnections(req: Request, res: Response) {
-//   try {
-//     const tenantId = (req as AuthRequest).user!.tenantId;
-//     const { linkedInAccountId, prospectIds, message } = req.body;
+    res.status(202).json({
+      success: true,
+      data: result,
+    });
+  } catch (error: any) {
+    console.error('Send connection request error:', error);
+    res.status(500).json({
+      success: false,
+      message: error.message || 'Failed to send connection request',
+    });
+  }
+}
 
-//     if (!linkedInAccountId || !prospectIds || !Array.isArray(prospectIds)) {
-//       return res.status(400).json({
-//         error: 'Bad Request',
-//         message: 'linkedInAccountId and prospectIds (array) are required',
-//       });
-//     }
+/**
+ * POST /api/v1/connections/bulk
+ */
+export async function sendBulkConnections(req: Request, res: Response) {
+  try {
+    const tenantId = (req as AuthRequest).user!.tenantId;
+    const { accountId, prospectIds, message } = req.body;
 
-//     const results = await connectionService.sendBulkConnections(
-//       tenantId,
-//       linkedInAccountId,
-//       prospectIds,
-//       message
-//     );
+    if (!tenantId) {
+      return res.status(400).json({
+        success: false,
+        message: 'Tenant ID is required',
+      });
+    }
 
-//     res.status(202).json({
-//       success: true,
-//       data: results,
-//     });
-//   } catch (error: any) {
-//     console.error('Send bulk connections error:', error);
-//     res.status(500).json({
-//       error: 'Internal Server Error',
-//       message: error.message || 'Failed to send bulk connections',
-//     });
-//   }
-// }
+    if (!accountId || !prospectIds || !Array.isArray(prospectIds)) {
+      return res.status(400).json({
+        success: false,
+        message: 'accountId and prospectIds (array) are required',
+      });
+    }
 
-// /**
-//  * GET /api/v1/connections/status
-//  */
-// export async function getConnectionStatus(req: Request, res: Response) {
-//   try {
-//     const tenantId = (req as AuthRequest).user!.tenantId;
+    const results = await connectionService.sendBulkConnections(
+      tenantId,
+      accountId,
+      prospectIds,
+      message
+    );
 
-//     const status = await connectionService.getConnectionStatus(tenantId);
+    res.status(202).json({
+      success: true,
+      data: results,
+      message: `Scheduled ${prospectIds.length} connection requests`,
+    });
+  } catch (error: any) {
+    console.error('Send bulk connections error:', error);
+    res.status(500).json({
+      success: false,
+      message: error.message || 'Failed to send bulk connections',
+    });
+  }
+}
 
-//     res.json({
-//       success: true,
-//       data: status,
-//     });
-//   } catch (error: any) {
-//     console.error('Get connection status error:', error);
-//     res.status(500).json({
-//       error: 'Internal Server Error',
-//       message: error.message || 'Failed to get connection status',
-//     });
-//   }
-// }
+/**
+ * GET /api/v1/connections/stats
+ * Query params: ?accountId=xxx (optional)
+ */
+export async function getConnectionStats(req: Request, res: Response) {
+  try {
+    const tenantId = (req as AuthRequest).user!.tenantId;
+    const accountId = req.query.accountId as string | undefined;
+
+    if (!tenantId) {
+      return res.status(400).json({
+        success: false,
+        message: 'Tenant ID is required',
+      });
+    }
+
+    const stats = await connectionService.getConnectionStats(tenantId, accountId);
+
+    res.json({
+      success: true,
+      data: stats,
+    });
+  } catch (error: any) {
+    console.error('Get connection stats error:', error);
+    res.status(500).json({
+      success: false,
+      message: error.message || 'Failed to get connection stats',
+    });
+  }
+}
+
+/**
+ * GET /api/v1/connections/status (legacy)
+ */
+export async function getConnectionStatus(req: Request, res: Response) {
+  try {
+    const tenantId = (req as AuthRequest).user!.tenantId;
+
+    if (!tenantId) {
+      return res.status(400).json({
+        success: false,
+        message: 'Tenant ID is required',
+      });
+    }
+
+    const status = await connectionService.getConnectionStatus(tenantId);
+
+    res.json({
+      success: true,
+      data: status,
+    });
+  } catch (error: any) {
+    console.error('Get connection status error:', error);
+    res.status(500).json({
+      success: false,
+      message: error.message || 'Failed to get connection status',
+    });
+  }
+}
+
 
 // /**
 //  * POST /api/v1/connections/sync-accepted

@@ -1,34 +1,35 @@
-// import { Router } from 'express';
-// import { authMiddleware } from '../../middlewares/auth.middleware.js';
-// import * as connectionController from '../../modules/connections/connection.controller.js';
+import { Router } from 'express';
+import { authenticateToken } from '../../middlewares/auth.middleware.js';
+import * as connectionController from '../../modules/connections/connection.controller.js';
 
-// const router = Router();
+const router = Router();
 
-// // All routes require authentication
-// router.use(authMiddleware());
+// All routes require authentication
+router.use(authenticateToken);
 
-// /**
-//  * POST /api/v1/connections/send
-//  * Send connection request to a prospect
-//  */
-// router.post('/send', connectionController.sendConnectionRequest);
+/**
+ * POST /api/v1/connections/send
+ * Send connection request to a prospect
+ */
+router.post('/send', connectionController.sendConnectionRequest);
 
-// /**
-//  * POST /api/v1/connections/bulk-send
-//  * Send bulk connection requests
-//  */
-// router.post('/bulk-send', connectionController.sendBulkConnections);
+/**
+ * POST /api/v1/connections/bulk
+ * Send bulk connection requests
+ */
+router.post('/bulk', connectionController.sendBulkConnections);
 
-// /**
-//  * GET /api/v1/connections/status
-//  * Get connection status and metrics
-//  */
-// router.get('/status', connectionController.getConnectionStatus);
+/**
+ * GET /api/v1/connections/stats
+ * Get connection stats with optional accountId query param
+ */
+router.get('/stats', connectionController.getConnectionStats);
 
-// /**
-//  * POST /api/v1/connections/sync-accepted
-//  * Manually sync accepted connections
-//  */
-// router.post('/sync-accepted', connectionController.syncAcceptedConnections);
+/**
+ * GET /api/v1/connections/status
+ * Get connection status and metrics (legacy)
+ */
+router.get('/status', connectionController.getConnectionStatus);
 
-// export default router;
+export default router;
+

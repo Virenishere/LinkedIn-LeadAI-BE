@@ -2,6 +2,7 @@ import { prisma } from "../../db/prisma/client.js";
 import { unipile, unipileConfig } from "../../config/unipile.js";
 import type { ConnectLinkedInInput } from "./linkedin.validation.js";
 import axios from "axios";
+import { detectAccountTypeFromFeatures, type AccountType } from "../../config/linkedin-limits.js";
 
 class LinkedInService {
   /**
@@ -35,6 +36,140 @@ class LinkedInService {
 
     console.log("[getOrCreateAdminTenant] Created admin tenant:", newTenant.id);
     return newTenant.id;
+  }
+
+  /**
+   * Detect LinkedIn account type from Unipile account details
+   * Checks for Sales Navigator in Premium Features array
+   * @param accountDetails - Raw Unipile account response
+   * @returns Account type: SALES_NAVIGATOR | PREMIUM | BASIC
+   */
+  private detectAccountType(accountDetails: any): AccountType {
+    console.log('[detectAccountType] Analyzing account details...');
+    
+    if (!accountDetails) {
+      console.log('[detectAccountType] No account details provided, defaulting to BASIC');
+      return 'BASIC';
+    }
+
+    // Log the structure we're analyzing
+    console.log('[detectAccountType] Account structure:', {
+      hasConnectionParams: !!accountDetails.connection_params,
+      hasIm: !!accountDetails.connection_params?.im,
+      hasPremiumFeatures: !!accountDetails.connection_params?.im?.premiumFeatures,
+      premiumFeatures: accountDetails.connection_params?.im?.premiumFeatures,
+      premium_type: accountDetails.premium_type,
+      account_type: accountDetails.account_type,
+      subscription: accountDetails.subscription,
+      is_premium: accountDetails.is_premium,
+    });
+
+    // Check connection_params for premium features (PRIMARY CHECK - this is where "sales_navigator" will be found)
+    const premiumFeatures = accountDetails.connection_params?.im?.premiumFeatures;
+    if (premiumFeatures && Array.isArray(premiumFeatures)) {
+      console.log('[detectAccountType] ✅ Found premiumFeatures array:', premiumFeatures);
+      const detectedType = detectAccountTypeFromFeatures(premiumFeatures);
+      console.log('[detectAccountType] ✅ Detected from features:', detectedType);
+      if (detectedType === 'SALES_NAVIGATOR') {
+        console.log('[detectAccountType] ✅✅✅ SALES_NAVIGATOR DETECTED from premiumFeatures!');
+      }
+      return detectedType;
+    } else {
+      console.log('[detectAccountType] ⚠️ No premiumFeatures array found in connection_params.im');
+    }
+
+    // Check for Sales Navigator indicators in other fields (including trial variations)
+    const subscriptionLower = accountDetails.subscription?.toLowerCase() || '';
+    const planLower = accountDetails.plan?.toLowerCase() || '';
+    const premiumType = accountDetails.premium_type?.toLowerCase() || '';
+    const accountType = accountDetails.account_type?.toLowerCase() || '';
+    const features = Array.isArray(accountDetails.features) 
+      ? accountDetails.features.map((f: any) => String(f).toLowerCase())
+      : [];
+
+    const salesNavIndicators = [
+      premiumType === 'sales_navigator' || premiumType === 'sales navigator',
+      accountType === 'sales_navigator' || accountType === 'sales navigator',
+      subscriptionLower.includes('sales') && subscriptionLower.includes('navigator'),
+      subscriptionLower.includes('sales_navigator'),
+      subscriptionLower.includes('sales navigator'),
+      subscriptionLower.includes('salesnav'),
+      subscriptionLower.includes('navigator'),
+      planLower.includes('sales') && planLower.includes('navigator'),
+      planLower.includes('sales_navigator'),
+      planLower.includes('sales navigator'),
+      features.some((f: string) => f.includes('sales') && f.includes('navigator')),
+      features.some((f: string) => f.includes('sales_navigator')),
+      features.some((f: string) => f.includes('sales navigator')),
+      features.some((f: string) => f === 'sales_navigator' || f === 'sales navigator'),
+      // Check connection_params.im for additional fields
+      accountDetails.connection_params?.im?.subscription?.toLowerCase().includes('sales'),
+      accountDetails.connection_params?.im?.subscription?.toLowerCase().includes('navigator'),
+      accountDetails.connection_params?.im?.plan?.toLowerCase().includes('sales'),
+      accountDetails.connection_params?.im?.plan?.toLowerCase().includes('navigator'),
+      accountDetails.connection_params?.im?.account_type?.toLowerCase() === 'sales_navigator',
+      accountDetails.connection_params?.im?.premium_type?.toLowerCase() === 'sales_navigator',
+    ];
+
+    console.log('[detectAccountType] Sales Nav indicators:', salesNavIndicators);
+
+    if (salesNavIndicators.some(indicator => indicator === true)) {
+      console.log('[detectAccountType] Detected SALES_NAVIGATOR from indicators');
+      return 'SALES_NAVIGATOR';
+    }
+
+    // Check for Premium indicators
+    const premiumIndicators = [
+      accountDetails.premium_type === 'PREMIUM',
+      accountDetails.account_type === 'PREMIUM',
+      accountDetails.is_premium === true,
+      accountDetails.subscription?.toLowerCase().includes('premium'),
+    ];
+
+    console.log('[detectAccountType] Premium indicators:', premiumIndicators);
+
+    if (premiumIndicators.some(indicator => indicator === true)) {
+      console.log('[detectAccountType] Detected PREMIUM from indicators');
+      return 'PREMIUM';
+    }
+
+    // Default to SALES_NAVIGATOR if account seems active (keeping backward compatibility)
+    // This is safer than BASIC as it won't restrict features
+    console.log('[detectAccountType] No clear indicators found, defaulting to SALES_NAVIGATOR for safety');
+    return 'SALES_NAVIGATOR';
+  }
+
+  /**
+   * Manually update account type for an account
+   * @param accountId - Database account ID or Unipile ID
+   * @param accountType - New account type
+   */
+  async updateAccountType(accountId: string, accountType: AccountType): Promise<any> {
+    console.log(`[updateAccountType] Updating account ${accountId} to ${accountType}`);
+
+    // Try to find by database ID first
+    let account = await prisma.linkedInAccount.findUnique({
+      where: { id: accountId },
+    });
+
+    // If not found, try by unipileId
+    if (!account) {
+      account = await prisma.linkedInAccount.findUnique({
+        where: { unipileId: accountId },
+      });
+    }
+
+    if (!account) {
+      throw new Error(`Account ${accountId} not found`);
+    }
+
+    const updated = await prisma.linkedInAccount.update({
+      where: { id: account.id },
+      data: { accountType },
+    });
+
+    console.log(`[updateAccountType] Successfully updated account type to ${accountType}`);
+    return updated;
   }
 
   async connectLinkedIn(data: ConnectLinkedInInput, userId?: string) {
@@ -223,13 +358,17 @@ class LinkedInService {
           
           // Update account in database with latest info if available
           if (unipileDetails) {
+            // Detect account type using our detection method
+            const detectedAccountType = this.detectAccountType(unipileDetails);
+            console.log(`[getUserLinkedInAccountsWithDetails] Detected account type for account ${account.id}: ${detectedAccountType}`);
+            
             const updated = await prisma.linkedInAccount.update({
               where: { id: account.id },
               data: {
                 profileName: unipileDetails.name || unipileDetails.profileName || account.profileName,
                 profileUrl: unipileDetails.profileUrl || unipileDetails.url || account.profileUrl,
                 avatarUrl: unipileDetails.avatarUrl || unipileDetails.avatar || unipileDetails.picture || account.avatarUrl,
-                accountType: unipileDetails.accountType || unipileDetails.type || account.accountType,
+                accountType: detectedAccountType, // Use detected type instead of raw Unipile field
                 lastSyncAt: new Date(),
               },
             });
@@ -637,7 +776,7 @@ class LinkedInService {
                          unipileAccount.avatar || 
                          unipileAccount.picture;
                          
-        const accountType = unipileAccount.type === "LINKEDIN" ? "SALES_NAVIGATOR" : (unipileAccount.accountType || unipileAccount.type || "SALES_NAVIGATOR");
+        const accountType = this.detectAccountType(unipileAccount);
         
         // Check sources for status
         const hasOkSource = unipileAccount.sources?.some((s: any) => s.status === "OK");
@@ -908,7 +1047,7 @@ class LinkedInService {
     let profileName: string | undefined;
     let profileUrl: string | undefined;
     let avatarUrl: string | undefined;
-    let accountType: string = "SALES_NAVIGATOR";
+    let accountType: string = "BASIC";
 
     try {
       accountDetails = await this.fetchAccountDetailsFromUnipile(accountId);
@@ -920,12 +1059,9 @@ class LinkedInService {
         profileUrl = accountDetails.profileUrl || accountDetails.url;
         avatarUrl = accountDetails.avatarUrl || accountDetails.avatar || accountDetails.picture;
         
-        // Determine account type if available
-        if (accountDetails.accountType) {
-          accountType = accountDetails.accountType;
-        } else if (accountDetails.type) {
-          accountType = accountDetails.type;
-        }
+        // Detect account type from premium features (this will handle trial accounts too)
+        accountType = this.detectAccountType(accountDetails);
+        console.log(`[handleSuccessCallback] Detected account type: ${accountType} for account ${accountId}`);
       }
     } catch (error: any) {
       console.warn("[handleSuccessCallback] Could not fetch account details from Unipile:", error.message);
@@ -965,7 +1101,7 @@ class LinkedInService {
             profileName: cleanProfileName,
             profileUrl: profileUrl && profileUrl !== "undefined" ? profileUrl : existingAccount.profileUrl,
             avatarUrl: avatarUrl && avatarUrl !== "undefined" ? avatarUrl : existingAccount.avatarUrl,
-            accountType: accountType || existingAccount.accountType || "SALES_NAVIGATOR",
+            accountType: accountType || existingAccount.accountType || "BASIC",
             isActive: true,
             status: "OK",
             lastSyncAt: new Date(),
@@ -1006,7 +1142,7 @@ class LinkedInService {
         profileName: cleanProfileName,
         profileUrl: profileUrl || null,
         avatarUrl: avatarUrl || null,
-        accountType: accountType || "SALES_NAVIGATOR",
+        accountType: accountType || "BASIC",
       });
       
       try {
@@ -1017,7 +1153,7 @@ class LinkedInService {
             profileName: cleanProfileName,
             profileUrl: profileUrl && profileUrl !== "undefined" ? profileUrl : null,
             avatarUrl: avatarUrl && avatarUrl !== "undefined" ? avatarUrl : null,
-            accountType: accountType || "SALES_NAVIGATOR",
+            accountType: accountType || "BASIC",
             isActive: true,
             status: "OK",
             lastSyncAt: new Date(),
@@ -1159,7 +1295,7 @@ class LinkedInService {
     let profileName: string | undefined;
     let profileUrl: string | undefined;
     let avatarUrl: string | undefined;
-    let accountType: string = "SALES_NAVIGATOR";
+    let accountType: string = "BASIC";
 
     try {
       console.log("[handleAuthCallback] Fetching account details from Unipile for:", account_id);
@@ -1198,11 +1334,8 @@ class LinkedInService {
           accountDetails.imageUrl ||
           accountDetails.image_url;
         
-        accountType = 
-          accountDetails.accountType || 
-          accountDetails.account_type ||
-          accountDetails.type || 
-          "SALES_NAVIGATOR";
+        accountType = this.detectAccountType(accountDetails);
+        console.log(`[handleAuthCallback] Detected account type: ${accountType} for account ${account_id}`);
         
         console.log("[handleAuthCallback] Extracted values:", {
           profileName,
@@ -1222,11 +1355,51 @@ class LinkedInService {
       console.log("[handleAuthCallback] Using fallback profile name:", profileName);
     }
 
-    // Check if account already exists in database
-    const existingAccount = await prisma.linkedInAccount.findUnique({
+    // Extract identifiers for duplicate detection
+    const publicIdentifier = accountDetails?.connection_params?.im?.publicIdentifier || 
+                            accountDetails?.public_identifier ||
+                            accountDetails?.publicIdentifier;
+    const username = accountDetails?.connection_params?.im?.username ||
+                    accountDetails?.username ||
+                    accountDetails?.email;
+    const email = accountDetails?.connection_params?.im?.email ||
+                 accountDetails?.email;
+
+    // Check for duplicate accounts by unipileId first (primary check)
+    let existingAccount = await prisma.linkedInAccount.findUnique({
       where: { unipileId: account_id },
       include: { tenant: true },
     });
+
+    // If not found by unipileId, check by publicIdentifier or profileUrl (duplicate detection)
+    if (!existingAccount && (publicIdentifier || profileUrl)) {
+      const duplicateCheck = await prisma.linkedInAccount.findFirst({
+        where: {
+          tenantId,
+          OR: [
+            ...(publicIdentifier ? [{
+              profileUrl: { contains: publicIdentifier }
+            }] : []),
+            ...(profileUrl ? [{
+              profileUrl: profileUrl
+            }] : []),
+          ],
+        },
+        include: { tenant: true },
+      });
+
+      if (duplicateCheck) {
+        console.log("🔄 [handleAuthCallback] Found duplicate account by profileUrl/publicIdentifier, updating existing...");
+        existingAccount = duplicateCheck;
+        
+        // Update the existing account's unipileId to the new one (reconnection)
+        await prisma.linkedInAccount.update({
+          where: { id: existingAccount.id },
+          data: { unipileId: account_id },
+        });
+        existingAccount.unipileId = account_id;
+      }
+    }
 
     if (existingAccount) {
       console.log("🔄 [handleAuthCallback] Account already exists, updating...");

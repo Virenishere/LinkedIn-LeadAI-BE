@@ -102,6 +102,28 @@ const messageWorker = new Worker<MessageJob>(
         },
       });
 
+      // Update daily account usage
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+      await prisma.dailyAccountUsage.upsert({
+        where: {
+          linkedInAccountId_date: {
+            linkedInAccountId: message.linkedInAccountId,
+            date: today,
+          },
+        },
+        create: {
+          linkedInAccountId: message.linkedInAccountId,
+          date: today,
+          connectionsSent: 0,
+          inMailsSent: 0, // TODO: Detect if this is an InMail (sent to non-connection)
+          messagesSent: 1,
+        },
+        update: {
+          messagesSent: { increment: 1 },
+        },
+      });
+
       // Log usage
       await logMessageUsage(tenantId);
 

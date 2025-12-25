@@ -2,6 +2,7 @@ import { prisma } from '../../db/prisma/client.js';
 import { unipile } from '../../config/unipile.js';
 import { connectionQueue } from '../../queues/connection.queue.js';
 import type { ProspectStatus } from '../../types/prisma.js';
+import { getLimitsForAccount } from '../../config/linkedin-limits.js';
 
 /**
  * Connection Request Service
@@ -15,10 +16,26 @@ interface SendConnectionOptions {
 }
 
 class ConnectionService {
-  // Rate limits per account per day
-  private readonly DAILY_CONNECTION_LIMIT = 15;
+  // Rate limits now dynamic based on account type
   private readonly MIN_DELAY_MS = 180000; // 3 minutes
   private readonly MAX_DELAY_MS = 300000; // 5 minutes
+
+  /**
+   * Get daily connection limit for a LinkedIn account based on its type
+   */
+  private async getDailyLimit(linkedInAccountId: string): Promise<number> {
+    const account = await prisma.linkedInAccount.findUnique({
+      where: { id: linkedInAccountId },
+      select: { accountType: true },
+    });
+    
+    if (!account) {
+      throw new Error('LinkedIn account not found');
+    }
+    
+    const limits = getLimitsForAccount(account.accountType);
+    return limits.dailyConnectionRequests;
+  }
 
   /**
    * Send connection request to a prospect
@@ -169,6 +186,28 @@ class ConnectionService {
         },
       });
 
+      // Update daily usage
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+      await prisma.dailyAccountUsage.upsert({
+        where: {
+          linkedInAccountId_date: {
+            linkedInAccountId,
+            date: today,
+          },
+        },
+        create: {
+          linkedInAccountId,
+          date: today,
+          connectionsSent: 1,
+          inMailsSent: 0,
+          messagesSent: 0,
+        },
+        update: {
+          connectionsSent: { increment: 1 },
+        },
+      });
+
       // Log usage
       await this.logUsage(tenantId, 'CONNECTION');
 
@@ -260,26 +299,46 @@ class ConnectionService {
   }
 
   /**
-   * Get connection status for tenant
+   * Get connection status for tenant and account
    */
-  async getConnectionStatus(tenantId: string) {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
+  async getConnectionStats(tenantId: string, linkedInAccountId?: string) {
+    // Get daily limit for the account
+    let dailyLimit = 15; // Default to BASIC
+    if (linkedInAccountId) {
+      dailyLimit = await this.getDailyLimit(linkedInAccountId);
+    }
 
-    // Count connections sent today
-    const sentToday = await prisma.prospect.count({
-      where: {
-        tenantId,
-        connectionSentAt: {
-          gte: today,
+    // Get daily usage from DailyAccountUsage table
+    let sentToday = 0;
+    if (linkedInAccountId) {
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+      const dailyUsage = await prisma.dailyAccountUsage.findUnique({
+        where: {
+          linkedInAccountId_date: {
+            linkedInAccountId,
+            date: today,
+          },
         },
-      },
-    });
+      });
+      sentToday = dailyUsage?.connectionsSent || 0;
+    } else {
+      // Fallback to counting prospects if no accountId provided
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+      sentToday = await prisma.prospect.count({
+        where: {
+          tenantId,
+          connectionSentAt: { gte: today },
+        },
+      });
+    }
 
     // Get total pending connections
     const pending = await prisma.prospect.count({
       where: {
         tenantId,
+        ...(linkedInAccountId && { linkedInAccountId }),
         status: 'CONNECTION_PENDING',
       },
     });
@@ -288,6 +347,7 @@ class ConnectionService {
     const totalSent = await prisma.prospect.count({
       where: {
         tenantId,
+        ...(linkedInAccountId && { linkedInAccountId }),
         connectionSentAt: { not: null },
       },
     });
@@ -295,6 +355,7 @@ class ConnectionService {
     const accepted = await prisma.prospect.count({
       where: {
         tenantId,
+        ...(linkedInAccountId && { linkedInAccountId }),
         status: 'CONNECTED',
       },
     });
@@ -302,34 +363,60 @@ class ConnectionService {
     const acceptanceRate = totalSent > 0 ? (accepted / totalSent) * 100 : 0;
 
     return {
+      dailyLimit,
       sentToday,
       pending,
       totalSent,
       accepted,
-      acceptanceRate: acceptanceRate.toFixed(2),
-      remainingToday: Math.max(0, this.DAILY_CONNECTION_LIMIT - sentToday),
+      acceptanceRate: Math.round(acceptanceRate),
+      remainingToday: Math.max(0, dailyLimit - sentToday),
     };
+  }
+
+  /**
+   * Get connection status for tenant (legacy method)
+   */
+  async getConnectionStatus(tenantId: string) {
+    return this.getConnectionStats(tenantId);
+  }
+
+  /**
+   * Get or create daily usage record for an account
+   */
+  private async getOrCreateDailyUsage(linkedInAccountId: string) {
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+
+    return await prisma.dailyAccountUsage.upsert({
+      where: {
+        linkedInAccountId_date: {
+          linkedInAccountId,
+          date: today,
+        },
+      },
+      create: {
+        linkedInAccountId,
+        date: today,
+        connectionsSent: 0,
+        inMailsSent: 0,
+        messagesSent: 0,
+      },
+      update: {},
+    });
   }
 
   /**
    * Check rate limits
    */
   private async checkRateLimits(tenantId: string, linkedInAccountId: string) {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
+    // Get dynamic daily limit based on account type
+    const dailyLimit = await this.getDailyLimit(linkedInAccountId);
 
-    const sentToday = await prisma.prospect.count({
-      where: {
-        tenantId,
-        linkedInAccountId,
-        connectionSentAt: {
-          gte: today,
-        },
-      },
-    });
+    // Get or create daily usage record
+    const dailyUsage = await this.getOrCreateDailyUsage(linkedInAccountId);
 
-    if (sentToday >= this.DAILY_CONNECTION_LIMIT) {
-      throw new Error(`Daily connection limit reached (${this.DAILY_CONNECTION_LIMIT})`);
+    if (dailyUsage.connectionsSent >= dailyLimit) {
+      throw new Error(`Daily connection limit reached (${dailyLimit}/${dailyLimit})`);
     }
 
     // Check tenant monthly limits

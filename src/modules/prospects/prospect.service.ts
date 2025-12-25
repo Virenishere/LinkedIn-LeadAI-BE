@@ -20,13 +20,14 @@ class ProspectService {
   /**
    * List prospects with filters and pagination
    */
-  async listProspects(tenantId: string, filters: ListProspectsFilters) {
-    const {status, campaignId, search, page = 1, limit = 20 } = filters;
+  async listProspects(tenantId: string, filters: ListProspectsFilters & { accountId?: string }) {
+    const {status, campaignId, search, page = 1, limit = 20, accountId } = filters;
 
     const where: Prisma.ProspectWhereInput = {
       tenantId,
       ...(status && { status }),
       ...(campaignId && { campaignId }),
+      ...(accountId && { linkedInAccountId: accountId }),
       ...(search && {
         OR: [
           { fullName: { contains: search, mode: 'insensitive' as Prisma.QueryMode } },

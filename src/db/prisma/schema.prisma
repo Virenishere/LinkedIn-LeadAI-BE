@@ -140,6 +140,7 @@ model LinkedInAccount {
 
   prospects Prospect[]
   messages  Message[]
+  dailyUsage DailyAccountUsage[]
 
   @@index([tenantId])
   @@index([unipileId])
@@ -373,6 +374,28 @@ model UsageLog {
 
   @@unique([tenantId, resourceType, month])
   @@index([tenantId, month])
+}
+
+// ============================================================================
+// Daily Usage Tracking per LinkedIn Account
+// ============================================================================
+
+model DailyAccountUsage {
+  id String @id @default(uuid())
+
+  linkedInAccountId String
+  linkedInAccount   LinkedInAccount @relation(fields: [linkedInAccountId], references: [id], onDelete: Cascade)
+
+  date              DateTime @default(now())
+  connectionsSent   Int      @default(0)
+  inMailsSent       Int      @default(0)
+  messagesSent      Int      @default(0)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([linkedInAccountId, date])
+  @@index([linkedInAccountId, date])
 }
 
 // ============================================================================

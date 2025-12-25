@@ -94,6 +94,16 @@ router.get('/linkedin/accounts', authMiddleware(true), (req, res) =>
 );
 
 /**
+ * GET /api/v1/unipile/linkedin/salesnav/status
+ * Check if user has Sales Navigator enabled
+ * Query params: ?accountId=xxx (optional, to check specific account)
+ * Requires authentication
+ */
+router.get('/linkedin/salesnav/status', authMiddleware(true), (req, res) =>
+  linkedinController.checkSalesNavigatorStatus(req, res),
+);
+
+/**
  * POST /api/v1/unipile/linkedin/accounts/sync
  * Manually sync all Unipile accounts to database
  * Fetches all accounts from Unipile and creates/updates them
@@ -111,6 +121,25 @@ router.post('/linkedin/accounts/sync', authMiddleware(true), (req, res) =>
  */
 router.post('/linkedin/accounts/:accountId/disconnect', authMiddleware(true), (req, res) =>
   linkedinController.disconnectAccount(req, res),
+);
+
+/**
+ * POST /api/v1/unipile/linkedin/accounts/:accountId/update-type
+ * Manually update account type (admin/testing)
+ * Body: { accountType: "SALES_NAVIGATOR" | "PREMIUM" | "BASIC" }
+ * Requires authentication
+ */
+router.post('/linkedin/accounts/:accountId/update-type', authMiddleware(true), (req, res) =>
+  linkedinController.updateAccountType(req, res),
+);
+
+/**
+ * POST /api/v1/unipile/linkedin/accounts/:accountId/refresh-type
+ * Re-detect account type from Unipile data
+ * Requires authentication
+ */
+router.post('/linkedin/accounts/:accountId/refresh-type', authMiddleware(true), (req, res) =>
+  linkedinController.refreshAccountType(req, res),
 );
 
 /**

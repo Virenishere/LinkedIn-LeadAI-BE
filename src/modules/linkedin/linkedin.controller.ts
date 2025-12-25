@@ -289,6 +289,65 @@ async getConnectionRequests(req: Request, res: Response) {
 }
 
 
+  /**
+   * GET /api/v1/unipile/linkedin/salesnav/status
+   * Check if user has Sales Navigator enabled
+   */
+  async checkSalesNavigatorStatus(req: Request, res: Response) {
+    try {
+      const user = (req as AuthRequest).user;
+
+      if (!user) {
+        return res.status(401).json({
+          success: false,
+          message: 'Unauthorized',
+        });
+      }
+
+      const accountId = req.query.accountId as string | undefined;
+
+      // Get LinkedIn accounts
+      const accounts = accountId
+        ? await prisma.linkedInAccount.findMany({
+            where: {
+              id: accountId,
+              ...(user.tenantId ? { tenantId: user.tenantId } : {}),
+            },
+          })
+        : await linkedinService.getUserLinkedInAccounts(
+            user.id,
+            user.isAdmin || false,
+            user.tenantId || null
+          );
+
+      // Check if any account has Sales Navigator
+      const salesNavAccount = accounts.find(
+        (acc) => acc.accountType === 'SALES_NAVIGATOR'
+      );
+
+      return res.status(200).json({
+        success: true,
+        data: {
+          hasSalesNavigator: !!salesNavAccount,
+          accountId: salesNavAccount?.id || null,
+          accountType: salesNavAccount?.accountType || null,
+          accounts: accounts.map((acc) => ({
+            id: acc.id,
+            accountType: acc.accountType,
+            profileName: acc.profileName,
+            isActive: acc.isActive,
+          })),
+        },
+      });
+    } catch (error: any) {
+      console.error('[checkSalesNavigatorStatus] Error:', error);
+      return res.status(500).json({
+        success: false,
+        message: error.message || 'Failed to check Sales Navigator status',
+      });
+    }
+  }
+
   async getAccounts(req: Request, res: Response) {
     try {
       const user = (req as AuthRequest).user;
@@ -321,6 +380,16 @@ async getConnectionRequests(req: Request, res: Response) {
             user.isAdmin || false,
             user.tenantId,
           );
+
+      // Log account types for debugging
+      console.log(`[getAccounts] Account types found:`, accounts.map((a: any) => ({
+        id: a.id,
+        profileName: a.profileName,
+        accountType: a.accountType,
+        hasUnipileId: !!a.unipileId,
+        hasUnipileDetails: !!a.unipileDetails,
+        premiumFeatures: a.unipileDetails?.connection_params?.im?.premiumFeatures
+      })));
 
       console.log(`[getAccounts] Returning ${accounts.length} accounts for user ${user.id}`);
 
@@ -1168,6 +1237,157 @@ async getConnectionRequests(req: Request, res: Response) {
       return res.status(500).json({
         success: false,
         message: error.message || 'Failed to disconnect account',
+      });
+    }
+  }
+
+  /**
+   * POST /api/v1/unipile/linkedin/accounts/:accountId/update-type
+   * Manually update account type for testing/admin purposes
+   * Body: { accountType: "SALES_NAVIGATOR" | "PREMIUM" | "BASIC" }
+   */
+  async updateAccountType(req: Request, res: Response) {
+    try {
+      const user = (req as AuthRequest).user;
+      if (!user) {
+        return res.status(401).json({
+          success: false,
+          message: 'Unauthorized',
+        });
+      }
+
+      const { accountId } = req.params;
+      const { accountType } = req.body;
+
+      if (!accountId) {
+        return res.status(400).json({
+          success: false,
+          message: 'Account ID is required',
+        });
+      }
+
+      if (!accountType || !['SALES_NAVIGATOR', 'PREMIUM', 'BASIC'].includes(accountType)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Valid accountType is required (SALES_NAVIGATOR, PREMIUM, or BASIC)',
+        });
+      }
+
+      console.log('[updateAccountType] Updating account type:', { accountId, accountType, userId: user.id });
+
+      // Find the account
+      const account = await prisma.linkedInAccount.findUnique({
+        where: { id: accountId },
+      });
+
+      if (!account) {
+        return res.status(404).json({
+          success: false,
+          message: 'Account not found',
+        });
+      }
+
+      // Check access - user must own this account's tenant or be admin
+      if (!user.isAdmin && user.tenantId && account.tenantId !== user.tenantId) {
+        return res.status(403).json({
+          success: false,
+          message: 'Access denied',
+        });
+      }
+
+      // Update account type
+      const updated = await linkedinService.updateAccountType(accountId, accountType as any);
+
+      return res.status(200).json({
+        success: true,
+        message: `Account type updated to ${accountType}`,
+        data: updated,
+      });
+    } catch (error: any) {
+      console.error('[updateAccountType] Error:', error);
+      return res.status(500).json({
+        success: false,
+        message: error.message || 'Failed to update account type',
+      });
+    }
+  }
+
+  /**
+   * POST /api/v1/unipile/linkedin/accounts/:accountId/refresh-type
+   * Re-detect account type from Unipile data
+   */
+  async refreshAccountType(req: Request, res: Response) {
+    try {
+      const user = (req as AuthRequest).user;
+      if (!user) {
+        return res.status(401).json({
+          success: false,
+          message: 'Unauthorized',
+        });
+      }
+
+      const { accountId } = req.params;
+
+      if (!accountId) {
+        return res.status(400).json({
+          success: false,
+          message: 'Account ID is required',
+        });
+      }
+
+      console.log('[refreshAccountType] Refreshing account type from Unipile:', { accountId, userId: user.id });
+
+      // Find the account
+      const account = await prisma.linkedInAccount.findUnique({
+        where: { id: accountId },
+      });
+
+      if (!account) {
+        return res.status(404).json({
+          success: false,
+          message: 'Account not found',
+        });
+      }
+
+      // Check access
+      if (!user.isAdmin && user.tenantId && account.tenantId !== user.tenantId) {
+        return res.status(403).json({
+          success: false,
+          message: 'Access denied',
+        });
+      }
+
+      // Fetch fresh data from Unipile and re-detect
+      const unipileData = await linkedinService.fetchAccountDetailsFromUnipile(account.unipileId);
+      
+      console.log('[refreshAccountType] Unipile data fetched, re-syncing account...');
+      
+      // Trigger a re-sync for this account
+      const syncResult = await linkedinService.syncAllUnipileAccounts(
+        user.id,
+        user.isAdmin || false,
+        user.tenantId,
+      );
+
+      // Get the updated account
+      const updatedAccount = await prisma.linkedInAccount.findUnique({
+        where: { id: accountId },
+      });
+
+      return res.status(200).json({
+        success: true,
+        message: 'Account type refreshed from Unipile',
+        data: {
+          account: updatedAccount,
+          unipileData: unipileData,
+          syncResult: syncResult,
+        },
+      });
+    } catch (error: any) {
+      console.error('[refreshAccountType] Error:', error);
+      return res.status(500).json({
+        success: false,
+        message: error.message || 'Failed to refresh account type',
       });
     }
   }
