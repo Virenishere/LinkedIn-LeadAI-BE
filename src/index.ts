@@ -7,6 +7,9 @@ import { limiter } from './middlewares/rateLimit.middleware.js';
 import cors from 'cors';
 import cookieParser from 'cookie-parser';
 
+// ✅ START BULLMQ WORKERS
+import './workers/index.js';
+
 const app = express();
 const PORT = process.env.PORT || 8000;
 
