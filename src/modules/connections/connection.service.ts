@@ -302,22 +302,48 @@ class ConnectionService {
    * Get connection status for tenant and account
    */
   async getConnectionStats(tenantId: string, linkedInAccountId?: string) {
+    // Validate account exists and belongs to tenant if accountId is provided
+    if (linkedInAccountId) {
+      const account = await prisma.linkedInAccount.findFirst({
+        where: {
+          id: linkedInAccountId,
+          tenantId,
+        },
+        select: { id: true, accountType: true },
+      });
+
+      if (!account) {
+        throw new Error(`LinkedIn account not found or does not belong to tenant`);
+      }
+    }
+
     // Get daily limit for the account
     let dailyLimit = 15; // Default to BASIC
     if (linkedInAccountId) {
-      dailyLimit = await this.getDailyLimit(linkedInAccountId);
+      try {
+        dailyLimit = await this.getDailyLimit(linkedInAccountId);
+      } catch (error: any) {
+        // If getDailyLimit fails, log but use default
+        console.warn(`Failed to get daily limit for account ${linkedInAccountId}:`, error.message);
+        dailyLimit = 15; // Default to BASIC
+      }
     }
 
     // Get daily usage from DailyAccountUsage table
     let sentToday = 0;
     if (linkedInAccountId) {
       const today = new Date();
-      today.setHours(0, 0, 0, 0);
-      const dailyUsage = await prisma.dailyAccountUsage.findUnique({
+      today.setUTCHours(0, 0, 0, 0);
+      const tomorrow = new Date(today);
+      tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
+      
+      // Use findFirst with date range to avoid timezone/precision issues
+      const dailyUsage = await prisma.dailyAccountUsage.findFirst({
         where: {
-          linkedInAccountId_date: {
-            linkedInAccountId,
-            date: today,
+          linkedInAccountId,
+          date: {
+            gte: today,
+            lt: tomorrow,
           },
         },
       });
@@ -325,7 +351,7 @@ class ConnectionService {
     } else {
       // Fallback to counting prospects if no accountId provided
       const today = new Date();
-      today.setHours(0, 0, 0, 0);
+      today.setUTCHours(0, 0, 0, 0);
       sentToday = await prisma.prospect.count({
         where: {
           tenantId,

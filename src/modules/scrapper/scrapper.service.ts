@@ -51,53 +51,81 @@ class ScraperService {
     filters: SearchFilters,
     limit: number = 50
   ) {
-    // Verify LinkedIn account belongs to tenant and has Sales Navigator
-    const linkedInAccount = await prisma.linkedInAccount.findFirst({
-      where: {
-        id: linkedInAccountId,
+    try {
+      // Verify LinkedIn account belongs to tenant and has Sales Navigator
+      const linkedInAccount = await prisma.linkedInAccount.findFirst({
+        where: {
+          id: linkedInAccountId,
+          tenantId,
+          isActive: true,
+        },
+      });
+
+      if (!linkedInAccount) {
+        throw new Error('LinkedIn account not found or inactive');
+      }
+
+      if (linkedInAccount.accountType !== 'SALES_NAVIGATOR') {
+        throw new Error('Sales Navigator account is required for profile search');
+      }
+
+      if (!linkedInAccount.unipileId) {
+        throw new Error('LinkedIn account is not connected to Unipile. Please reconnect your LinkedIn account.');
+      }
+
+      console.log(`[searchAndStoreProfiles] Searching with filters:`, filters);
+      console.log(`[searchAndStoreProfiles] Using LinkedIn account: ${linkedInAccount.profileName} (Unipile ID: ${linkedInAccount.unipileId})`);
+
+      // Search profiles using Unipile API with the logged-in user's LinkedIn account
+      // This ensures we're searching from THEIR LinkedIn account, not random data
+      const searchResult = await this.searchProfilesViaUnipile(
+        linkedInAccount.unipileId, // Use the actual Unipile account ID from the logged-in user
+        filters,
+        limit
+      );
+
+      const profiles = searchResult.profiles;
+      const searchUnavailable = searchResult.searchUnavailable;
+
+      console.log(`[searchAndStoreProfiles] ✅ Found ${profiles.length} real profiles from your LinkedIn account via Unipile`);
+      
+      if (profiles.length === 0) {
+        if (searchUnavailable) {
+          console.warn(`[searchAndStoreProfiles] ⚠️ Profile search is not available via Unipile API (all endpoints returned 404)`);
+        } else {
+          console.warn(`[searchAndStoreProfiles] ⚠️ No profiles found. This could mean:`);
+          console.warn(`[searchAndStoreProfiles]   1. No profiles match your search filters`);
+          console.warn(`[searchAndStoreProfiles]   2. Your account doesn't have access to search`);
+        }
+      }
+
+      // Store prospects in database
+      const storedProspects = await this.storeProspects(
         tenantId,
-        isActive: true,
-      },
-    });
-
-    if (!linkedInAccount) {
-      throw new Error('LinkedIn account not found or inactive');
+        linkedInAccountId,
+        profiles
+      );
+      
+      return {
+        count: profiles.length,
+        created: storedProspects.created,
+        duplicates: storedProspects.duplicates,
+        prospects: storedProspects.prospects,
+        warning: searchUnavailable 
+          ? 'Profile search may not be available via Unipile API. All search endpoints returned 404. Please check Unipile documentation or contact support.'
+          : undefined,
+      };
+    } catch (error: any) {
+      console.error('[searchAndStoreProfiles] Error:', error);
+      console.error('[searchAndStoreProfiles] Error stack:', error.stack);
+      console.error('[searchAndStoreProfiles] Parameters:', {
+        tenantId,
+        linkedInAccountId,
+        filters,
+        limit,
+      });
+      throw error;
     }
-
-    if (linkedInAccount.accountType !== 'SALES_NAVIGATOR') {
-      throw new Error('Sales Navigator account is required for profile search');
-    }
-
-    console.log(`[searchAndStoreProfiles] Searching with filters:`, filters);
-    console.log(`[searchAndStoreProfiles] Using LinkedIn account: ${linkedInAccount.profileName} (Unipile ID: ${linkedInAccount.unipileId})`);
-
-    // Search profiles using Unipile API with the logged-in user's LinkedIn account
-    // This ensures we're searching from THEIR LinkedIn account, not random data
-    const profiles = await this.searchProfilesViaUnipile(
-      linkedInAccount.unipileId, // Use the actual Unipile account ID from the logged-in user
-      filters,
-      limit
-    );
-
-    console.log(`[searchAndStoreProfiles] ✅ Found ${profiles.length} real profiles from your LinkedIn account via Unipile`);
-    
-    if (profiles.length === 0) {
-      console.warn(`[searchAndStoreProfiles] ⚠️ No profiles found. Try adjusting your search filters.`);
-    }
-
-    // Store prospects in database
-    const storedProspects = await this.storeProspects(
-      tenantId,
-      linkedInAccountId,
-      profiles
-    );
-
-    return {
-      count: profiles.length,
-      created: storedProspects.created,
-      duplicates: storedProspects.duplicates,
-      prospects: storedProspects.prospects,
-    };
   }
 
   /**
@@ -108,15 +136,27 @@ class ScraperService {
    * @param unipileId - The actual Unipile account ID from the logged-in user's LinkedIn account
    * @param filters - Search filters (job titles, locations, etc.)
    * @param limit - Maximum number of profiles to return
-   * @returns Array of real LinkedIn profiles from the user's account
+   * @returns Object with profiles array and metadata about the search
    */
   private async searchProfilesViaUnipile(
     unipileId: string,
     filters: SearchFilters,
     limit: number
-  ): Promise<ScrapedProfile[]> {
+  ): Promise<{ profiles: ScrapedProfile[]; searchUnavailable?: boolean }> {
+    if (!unipileId) {
+      throw new Error('Unipile account ID is required');
+    }
+
     if (!unipileConfig.enabled) {
-      throw new Error('Unipile is not configured');
+      throw new Error('Unipile is not configured. Please check UNIPILE_DSN and UNIPILE_ACCESS_TOKEN environment variables.');
+    }
+
+    if (!unipileConfig.dsn) {
+      throw new Error('Unipile DSN is not configured');
+    }
+
+    if (!unipileConfig.accessToken) {
+      throw new Error('Unipile access token is not configured');
     }
 
     console.log(`[searchProfilesViaUnipile] ====== SEARCH START ======`);
@@ -167,7 +207,7 @@ class ScraperService {
           // Transform SDK results
           const profiles = this.transformUnipileResults(sdkResults?.data || sdkResults || []);
           console.log(`[searchProfilesViaUnipile] ✅ Parsed ${profiles.length} profiles from Unipile SDK`);
-          return profiles;
+          return { profiles };
         } catch (sdkError: any) {
           console.warn(`[searchProfilesViaUnipile] Unipile SDK searchPeople failed: ${sdkError.message}, trying direct API...`);
         }
@@ -221,73 +261,93 @@ class ScraperService {
       // Using the logged-in user's LinkedIn account (unipileId) to search
       // Try multiple possible Unipile API endpoints for profile search
       const possibleEndpoints = [
-        `${apiUrl}/api/v1/accounts/${unipileId}/search/people`,
-        `${apiUrl}/api/v1/accounts/${unipileId}/people/search`,
-        `${apiUrl}/api/v1/search/people`,
-        `${apiUrl}/api/v1/accounts/${unipileId}/sales-navigator/search`,
+        // Standard search endpoints
+        { method: 'POST', url: `${apiUrl}/api/v1/accounts/${unipileId}/search/people` },
+        { method: 'POST', url: `${apiUrl}/api/v1/accounts/${unipileId}/people/search` },
+        { method: 'POST', url: `${apiUrl}/api/v1/search/people` },
+        { method: 'POST', url: `${apiUrl}/api/v1/accounts/${unipileId}/sales-navigator/search` },
+        { method: 'POST', url: `${apiUrl}/api/v1/accounts/${unipileId}/sales-navigator/people` },
+        { method: 'POST', url: `${apiUrl}/api/v1/sales-navigator/search` },
+        // GET endpoints
+        { method: 'GET', url: `${apiUrl}/api/v1/accounts/${unipileId}/search/people` },
+        { method: 'GET', url: `${apiUrl}/api/v1/accounts/${unipileId}/people/search` },
+        { method: 'GET', url: `${apiUrl}/api/v1/search/people` },
+        { method: 'GET', url: `${apiUrl}/api/v1/accounts/${unipileId}/sales-navigator/search` },
       ];
 
       let response: any = null;
       let lastError: any = null;
+      let triedEndpoints: string[] = [];
 
       // Try each endpoint until one works
       for (const endpoint of possibleEndpoints) {
         try {
-          console.log(`[searchProfilesViaUnipile] Trying endpoint: ${endpoint}`);
+          const fullUrl = `${endpoint.method} ${endpoint.url}`;
+          console.log(`[searchProfilesViaUnipile] Trying ${fullUrl}`);
+          triedEndpoints.push(fullUrl);
           
-          response = await axios.post(endpoint, {
-            account_id: unipileId,
-            ...searchParams,
-          }, {
-            headers: {
-              'X-API-KEY': apiKey,
-              'Content-Type': 'application/json',
-              Accept: 'application/json',
-            },
-            timeout: 30000,
-          });
+          if (endpoint.method === 'GET') {
+            response = await axios.get(endpoint.url, {
+              params: {
+                account_id: unipileId,
+                ...searchParams,
+              },
+              headers: {
+                'X-API-KEY': apiKey,
+                'Content-Type': 'application/json',
+                Accept: 'application/json',
+              },
+              timeout: 30000,
+            });
+          } else {
+            response = await axios.post(endpoint.url, {
+              account_id: unipileId,
+              ...searchParams,
+            }, {
+              headers: {
+                'X-API-KEY': apiKey,
+                'Content-Type': 'application/json',
+                Accept: 'application/json',
+              },
+              timeout: 30000,
+            });
+          }
 
-          console.log(`[searchProfilesViaUnipile] ✅ Success with endpoint: ${endpoint}`);
+          console.log(`[searchProfilesViaUnipile] ✅ Success with ${fullUrl}`);
           console.log(`[searchProfilesViaUnipile] Response status: ${response.status}`);
           break; // Success, exit loop
         } catch (error: any) {
           lastError = error;
-          console.log(`[searchProfilesViaUnipile] ❌ Endpoint ${endpoint} failed: ${error.response?.status || error.message}`);
+          const status = error.response?.status || 'N/A';
+          const message = error.response?.data?.message || error.message || 'Unknown error';
+          console.log(`[searchProfilesViaUnipile] ❌ ${endpoint.method} ${endpoint.url} failed: ${status} - ${message}`);
           // Continue to next endpoint
         }
       }
 
       if (!response) {
-        // If all endpoints failed, try GET request with query params
-        try {
-          const getEndpoint = `${apiUrl}/api/v1/accounts/${unipileId}/search/people`;
-          console.log(`[searchProfilesViaUnipile] Trying GET request: ${getEndpoint}`);
+        // If all endpoints failed with 404, it means the search feature might not be available
+        const is404 = lastError?.response?.status === 404;
+        
+        if (is404) {
+          // Return empty results with a flag indicating search is unavailable
+          // This allows the frontend to handle it gracefully
+          console.warn(`[searchProfilesViaUnipile] ⚠️ Profile search is not available via Unipile API.`);
+          console.warn(`[searchProfilesViaUnipile] All search endpoints returned 404 (Not Found).`);
+          console.warn(`[searchProfilesViaUnipile] This feature may require a different Unipile plan or the API structure may have changed.`);
+          console.warn(`[searchProfilesViaUnipile] Tried ${triedEndpoints.length} endpoints: ${triedEndpoints.join(', ')}`);
           
-          response = await axios.get(getEndpoint, {
-            params: {
-              account_id: unipileId,
-              ...searchParams,
-            },
-            headers: {
-              'X-API-KEY': apiKey,
-              'Content-Type': 'application/json',
-              Accept: 'application/json',
-            },
-            timeout: 30000,
-          });
-          console.log(`[searchProfilesViaUnipile] ✅ Success with GET request`);
-        } catch (getError: any) {
-          lastError = getError;
-          console.error(`[searchProfilesViaUnipile] GET request also failed: ${getError.message}`);
+          // Return empty array with flag - the calling function will handle this gracefully
+          return { profiles: [], searchUnavailable: true };
         }
-      }
-
-      if (!response) {
-        throw new Error(
-          `All Unipile search endpoints failed. Last error: ${lastError?.response?.status || lastError?.message}. ` +
+        
+        // For other errors, throw an exception
+        const errorMessage = `All Unipile search endpoints failed. Last error: ${lastError?.response?.status || lastError?.message}. ` +
           `Please check Unipile API documentation for the correct search endpoint. ` +
-          `Account ID used: ${unipileId}`
-        );
+          `Account ID used: ${unipileId}. ` +
+          `Tried ${triedEndpoints.length} endpoints: ${triedEndpoints.join(', ')}`;
+        
+        throw new Error(errorMessage);
       }
 
       // Parse response - adjust based on Unipile's actual response structure
@@ -329,7 +389,7 @@ class ScraperService {
         console.warn(`[searchProfilesViaUnipile]   3. Your account doesn't have access to search`);
       }
       
-      return profiles;
+      return { profiles };
     } catch (error: any) {
       console.error('[searchProfilesViaUnipile] ❌ Error searching profiles:', error.message);
       console.error('[searchProfilesViaUnipile] Error response:', error.response?.data);
@@ -380,41 +440,68 @@ class ScraperService {
           linkedInId = urnParts[urnParts.length - 1] || linkedInId;
         }
 
+        // Ensure we have a valid LinkedIn URL
+        let validLinkedInUrl = linkedInUrl;
+        if (!validLinkedInUrl || !validLinkedInUrl.trim()) {
+          // Try to construct from public identifier
+          if (publicIdentifier) {
+            validLinkedInUrl = `https://www.linkedin.com/in/${publicIdentifier}`;
+          } else {
+            // Skip profiles without valid URL - we can't store them
+            console.warn(`[transformUnipileResults] Skipping profile ${index}: no valid LinkedIn URL`);
+            return null;
+          }
+        }
+
+        // Normalize URL
+        if (!validLinkedInUrl.startsWith('http://') && !validLinkedInUrl.startsWith('https://')) {
+          validLinkedInUrl = `https://www.${validLinkedInUrl}`;
+        }
+
+        // Ensure we have at least first and last name
+        const firstName = profile.first_name || profile.firstName || profile.given_name || '';
+        const lastName = profile.last_name || profile.lastName || profile.family_name || '';
+        
+        if (!firstName.trim() && !lastName.trim()) {
+          console.warn(`[transformUnipileResults] Skipping profile ${index}: no name data`);
+          return null;
+        }
+
         const profileData: ScrapedProfile = {
-          linkedInUrl: linkedInUrl || `https://linkedin.com/in/profile-${index}`, // Fallback if no URL
+          linkedInUrl: validLinkedInUrl,
           linkedInId: linkedInId || null,
-          firstName: profile.first_name || profile.firstName || profile.given_name || '',
-          lastName: profile.last_name || profile.lastName || profile.family_name || '',
+          firstName: firstName || 'Unknown',
+          lastName: lastName || 'Unknown',
           fullName: profile.full_name || 
                    profile.name ||
                    profile.display_name ||
-                   `${profile.first_name || profile.firstName || ''} ${profile.last_name || profile.lastName || ''}`.trim() ||
+                   `${firstName} ${lastName}`.trim() ||
                    'Unknown',
           headline: profile.headline || 
                    profile.title || 
                    profile.current_position?.title ||
-                   profile.position?.title,
+                   profile.position?.title || null,
           location: profile.location || 
                    profile.geo_location ||
                    profile.location_name ||
-                   profile.current_location,
+                   profile.current_location || null,
           company: profile.company?.name || 
                   profile.current_company?.name ||
                   profile.current_company ||
                   profile.company ||
-                  profile.company_name,
+                  profile.company_name || null,
           position: profile.position || 
                    profile.current_position?.title ||
                    profile.current_position ||
                    profile.job_title ||
                    profile.title ||
-                   profile.headline?.split(' at ')[0], // Extract from headline if available
+                   (profile.headline ? profile.headline.split(' at ')[0] : null) || null,
           avatarUrl: profile.profile_picture_url || 
                     profile.avatar_url ||
                     profile.profile_picture ||
                     profile.picture ||
                     profile.avatar ||
-                    profile.image_url,
+                    profile.image_url || null,
         };
 
         // Log first profile for debugging
@@ -426,9 +513,12 @@ class ScraperService {
         }
 
         return profileData;
-      }).filter((p: ScrapedProfile) => {
-        // Filter out invalid profiles - must have at least a name or LinkedIn URL
-        return (p.fullName && p.fullName !== 'Unknown') || p.linkedInUrl;
+      })
+      .filter((p: ScrapedProfile | null): p is ScrapedProfile => {
+        // Filter out null profiles and invalid ones
+        if (!p) return false;
+        // Must have valid LinkedIn URL and at least a name
+        return !!(p.linkedInUrl && p.linkedInUrl.trim() && (p.firstName || p.lastName));
       });
   }
 
@@ -555,12 +645,39 @@ class ScraperService {
 
     for (const profile of profiles) {
       try {
+        // Validate required fields
+        if (!profile.linkedInUrl || !profile.linkedInUrl.trim()) {
+          console.warn(`Skipping prospect: missing LinkedIn URL for ${profile.fullName || 'Unknown'}`);
+          continue;
+        }
+
+        if (!profile.firstName || !profile.firstName.trim()) {
+          console.warn(`Skipping prospect: missing first name for LinkedIn URL ${profile.linkedInUrl}`);
+          continue;
+        }
+
+        if (!profile.lastName || !profile.lastName.trim()) {
+          console.warn(`Skipping prospect: missing last name for LinkedIn URL ${profile.linkedInUrl}`);
+          continue;
+        }
+
+        // Ensure fullName is set
+        const fullName = profile.fullName && profile.fullName.trim() && profile.fullName !== 'Unknown'
+          ? profile.fullName.trim()
+          : `${profile.firstName.trim()} ${profile.lastName.trim()}`.trim();
+
+        // Normalize LinkedIn URL
+        let normalizedLinkedInUrl = profile.linkedInUrl.trim();
+        if (!normalizedLinkedInUrl.startsWith('http://') && !normalizedLinkedInUrl.startsWith('https://')) {
+          normalizedLinkedInUrl = `https://${normalizedLinkedInUrl}`;
+        }
+
         // Check if prospect already exists (dedupe by LinkedIn URL or ID)
         const existing = await prisma.prospect.findFirst({
           where: {
             tenantId,
             OR: [
-              { linkedInUrl: profile.linkedInUrl },
+              { linkedInUrl: normalizedLinkedInUrl },
               ...(profile.linkedInId ? [{ linkedInId: profile.linkedInId }] : []),
             ],
           },
@@ -575,7 +692,16 @@ class ScraperService {
         // Create new prospect
         const prospect = await prisma.prospect.create({
           data: {
-            ...profile,
+            linkedInUrl: normalizedLinkedInUrl,
+            linkedInId: profile.linkedInId || null,
+            firstName: profile.firstName.trim(),
+            lastName: profile.lastName.trim(),
+            fullName: fullName,
+            headline: profile.headline || null,
+            location: profile.location || null,
+            company: profile.company || null,
+            position: profile.position || null,
+            avatarUrl: profile.avatarUrl || null,
             tenantId,
             linkedInAccountId,
             campaignId: campaignId || null,
@@ -590,7 +716,18 @@ class ScraperService {
         created++;
         prospects.push(prospect);
       } catch (error: any) {
-        console.error(`Error storing prospect ${profile.fullName}:`, error);
+        console.error(`Error storing prospect ${profile.fullName || profile.linkedInUrl}:`, error);
+        console.error('Error details:', {
+          message: error.message,
+          code: error.code,
+          meta: error.meta,
+          profile: {
+            linkedInUrl: profile.linkedInUrl,
+            firstName: profile.firstName,
+            lastName: profile.lastName,
+          },
+        });
+        // Continue processing other prospects even if one fails
       }
     }
 

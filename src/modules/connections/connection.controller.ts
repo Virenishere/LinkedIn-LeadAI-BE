@@ -115,7 +115,19 @@ export async function getConnectionStats(req: Request, res: Response) {
     });
   } catch (error: any) {
     console.error('Get connection stats error:', error);
-    res.status(500).json({
+    console.error('Error stack:', error.stack);
+    console.error('Request params:', { tenantId, accountId });
+    
+    // Check if it's a client error (account not found, validation, etc.)
+    const isClientError = 
+      error.message?.includes('not found') ||
+      error.message?.includes('does not belong') ||
+      error.message?.includes('required') ||
+      error.message?.includes('invalid');
+
+    const statusCode = isClientError ? 400 : 500;
+    
+    res.status(statusCode).json({
       success: false,
       message: error.message || 'Failed to get connection stats',
     });
