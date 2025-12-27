@@ -1,8 +1,9 @@
 import { prisma } from '../../db/prisma/client.js';
-import { unipile } from '../../config/unipile.js';
+import { unipile, unipileConfig } from '../../config/unipile.js';
 import { connectionQueue } from '../../queues/connection.queue.js';
 import type { ProspectStatus } from '../../types/prisma.js';
 import { getLimitsForAccount } from '../../config/linkedin-limits.js';
+import axios from 'axios';
 
 /**
  * Connection Request Service
@@ -156,6 +157,10 @@ class ConnectionService {
       throw new Error('LinkedIn account not found or inactive');
     }
 
+    if (!linkedInAccount.unipileId) {
+      throw new Error('LinkedIn account is not connected to Unipile');
+    }
+
     // Get prospect
     const prospect = await prisma.prospect.findFirst({
       where: {
@@ -168,21 +173,87 @@ class ConnectionService {
       throw new Error('Prospect not found');
     }
 
+    // Get LinkedIn ID (provider_id) from prospect
+    // LinkedIn ID can be in linkedInId field or extracted from linkedInUrl
+    let providerId = prospect.linkedInId;
+    
+    if (!providerId && prospect.linkedInUrl) {
+      // Extract LinkedIn ID from URL
+      // Format: https://linkedin.com/in/username or https://www.linkedin.com/in/username
+      const urlMatch = prospect.linkedInUrl.match(/linkedin\.com\/in\/([^\/\?]+)/);
+      if (urlMatch) {
+        providerId = urlMatch[1];
+      }
+    }
+
+    if (!providerId) {
+      throw new Error('Prospect LinkedIn ID not found. Cannot send connection request without LinkedIn ID.');
+    }
+
     try {
-      // Send connection request via Unipile
-      // TODO: Replace with actual Unipile API call
-      // Example: const result = await unipile.sendInvitation({ account_id: ..., recipient_id: ..., message: ... });
-      const result: any = {
-        success: true,
-        invitation_id: `inv_${Date.now()}`,
+      // Prepare API URL
+      let apiUrl = unipileConfig.dsn;
+      if (!apiUrl.startsWith("http://") && !apiUrl.startsWith("https://")) {
+        apiUrl = `https://${apiUrl}`;
+      }
+      apiUrl = apiUrl.replace(/\/$/, "");
+
+      // Prepare request body according to Unipile API docs
+      const requestBody: any = {
+        provider_id: providerId,
+        account_id: linkedInAccount.unipileId,
       };
 
-      // Update prospect
+      // Add optional message (max 300 chars)
+      if (message && message.trim()) {
+        if (message.length > 300) {
+          throw new Error('Invitation message cannot exceed 300 characters');
+        }
+        requestBody.message = message.trim();
+      }
+
+      // Add optional email if available
+      if (prospect.email) {
+        requestBody.user_email = prospect.email;
+      }
+
+      console.log(`[executeConnectionRequest] Sending invitation to ${providerId} via Unipile API`);
+      console.log(`[executeConnectionRequest] Account ID: ${linkedInAccount.unipileId}`);
+      console.log(`[executeConnectionRequest] Endpoint: ${apiUrl}/api/v1/users/invite`);
+
+      // Send connection request via Unipile API
+      const response = await axios.post(
+        `${apiUrl}/api/v1/users/invite`,
+        requestBody,
+        {
+          headers: {
+            'X-API-KEY': unipileConfig.accessToken,
+            'Content-Type': 'application/json',
+          },
+          timeout: 30000,
+        }
+      );
+
+      const result = response.data;
+      console.log(`[executeConnectionRequest] ✅ Invitation sent successfully`);
+      console.log(`[executeConnectionRequest] Invitation ID: ${result.invitation_id}`);
+      
+      if (result.usage) {
+        console.log(`[executeConnectionRequest] Usage: ${result.usage}%`);
+      }
+
+      // Update prospect with invitation ID
       await prisma.prospect.update({
         where: { id: prospectId },
         data: {
           status: 'CONNECTION_PENDING' as ProspectStatus,
           connectionSentAt: new Date(),
+          // Store invitation ID if available
+          ...(result.invitation_id && { 
+            notes: prospect.notes 
+              ? `${prospect.notes}\nInvitation ID: ${result.invitation_id}`
+              : `Invitation ID: ${result.invitation_id}`
+          }),
         },
       });
 
@@ -214,10 +285,70 @@ class ConnectionService {
       return {
         success: true,
         prospectId,
+        invitationId: result.invitation_id,
+        usage: result.usage,
         unipileResult: result,
       };
     } catch (error: any) {
-      console.error('Connection request failed:', error);
+      console.error('[executeConnectionRequest] ❌ Connection request failed:', error.message);
+      
+      // Handle specific Unipile API errors
+      if (error.response) {
+        const status = error.response.status;
+        const errorData = error.response.data;
+        
+        console.error(`[executeConnectionRequest] Unipile API error: ${status}`);
+        console.error(`[executeConnectionRequest] Error details:`, errorData);
+
+        let errorMessage = 'Failed to send connection request';
+        
+        switch (status) {
+          case 400:
+            errorMessage = errorData?.message || 'Bad request - check invitation message length (max 300 chars)';
+            break;
+          case 401:
+            errorMessage = 'Unauthorized - LinkedIn account appears to be disconnected';
+            break;
+          case 403:
+            errorMessage = 'Forbidden - Feature not subscribed or not authenticated properly';
+            break;
+          case 404:
+            errorMessage = 'Account not found in Unipile';
+            break;
+          case 422:
+            errorMessage = 'Invalid account - account is not designed for this feature';
+            break;
+          case 429:
+            errorMessage = 'Too many requests - provider cannot accept more requests. Please try again later.';
+            break;
+          case 500:
+            errorMessage = errorData?.type === 'errors/provider_error' 
+              ? 'Provider error - LinkedIn is experiencing operational problems'
+              : 'Internal server error';
+            break;
+          case 501:
+            errorMessage = 'Feature not implemented yet';
+            break;
+          case 503:
+            errorMessage = 'Service unavailable - no client session or network issues';
+            break;
+          case 504:
+            errorMessage = 'Request timeout - please try again';
+            break;
+          default:
+            errorMessage = errorData?.message || error.message || 'Unknown error';
+        }
+
+        // Update prospect status to indicate failure
+        await prisma.prospect.update({
+          where: { id: prospectId },
+          data: {
+            notes: `Connection request failed: ${errorMessage}`,
+          },
+        });
+
+        throw new Error(errorMessage);
+      }
 
       // Update prospect status to indicate failure
       await prisma.prospect.update({

@@ -11,13 +11,22 @@ import { AuthRequest } from '../../middlewares/auth.middleware.js';
  */
 export async function sendConnectionRequest(req: Request, res: Response) {
   try {
-    const tenantId = (req as AuthRequest).user!.tenantId;
+    const user = (req as AuthRequest).user;
+    
+    if (!user) {
+      return res.status(401).json({
+        success: false,
+        message: 'Unauthorized - user not found',
+      });
+    }
+
+    const tenantId = user.tenantId;
     const { linkedInAccountId, prospectId, message } = req.body;
 
     if (!tenantId) {
       return res.status(400).json({
         success: false,
-        message: 'Tenant ID is required',
+        message: 'Tenant ID is required. This endpoint requires a user account with a tenant.',
       });
     }
 
@@ -53,13 +62,22 @@ export async function sendConnectionRequest(req: Request, res: Response) {
  */
 export async function sendBulkConnections(req: Request, res: Response) {
   try {
-    const tenantId = (req as AuthRequest).user!.tenantId;
+    const user = (req as AuthRequest).user;
+    
+    if (!user) {
+      return res.status(401).json({
+        success: false,
+        message: 'Unauthorized - user not found',
+      });
+    }
+
+    const tenantId = user.tenantId;
     const { accountId, prospectIds, message } = req.body;
 
     if (!tenantId) {
       return res.status(400).json({
         success: false,
-        message: 'Tenant ID is required',
+        message: 'Tenant ID is required. This endpoint requires a user account with a tenant.',
       });
     }
 
@@ -97,13 +115,22 @@ export async function sendBulkConnections(req: Request, res: Response) {
  */
 export async function getConnectionStats(req: Request, res: Response) {
   try {
-    const tenantId = (req as AuthRequest).user!.tenantId;
+    const user = (req as AuthRequest).user;
+    
+    if (!user) {
+      return res.status(401).json({
+        success: false,
+        message: 'Unauthorized - user not found',
+      });
+    }
+
+    const tenantId = user.tenantId;
     const accountId = req.query.accountId as string | undefined;
 
     if (!tenantId) {
       return res.status(400).json({
         success: false,
-        message: 'Tenant ID is required',
+        message: 'Tenant ID is required. This endpoint requires a user account with a tenant.',
       });
     }
 
@@ -116,7 +143,19 @@ export async function getConnectionStats(req: Request, res: Response) {
   } catch (error: any) {
     console.error('Get connection stats error:', error);
     console.error('Error stack:', error.stack);
-    console.error('Request params:', { tenantId, accountId });
+    
+    // Safely log request params
+    try {
+      const user = (req as AuthRequest).user;
+      const accountId = req.query.accountId as string | undefined;
+      console.error('Request params:', { 
+        userId: user?.id,
+        tenantId: user?.tenantId,
+        accountId 
+      });
+    } catch (logError) {
+      console.error('Error logging request params:', logError);
+    }
     
     // Check if it's a client error (account not found, validation, etc.)
     const isClientError = 
@@ -139,12 +178,21 @@ export async function getConnectionStats(req: Request, res: Response) {
  */
 export async function getConnectionStatus(req: Request, res: Response) {
   try {
-    const tenantId = (req as AuthRequest).user!.tenantId;
+    const user = (req as AuthRequest).user;
+    
+    if (!user) {
+      return res.status(401).json({
+        success: false,
+        message: 'Unauthorized - user not found',
+      });
+    }
+
+    const tenantId = user.tenantId;
 
     if (!tenantId) {
       return res.status(400).json({
         success: false,
-        message: 'Tenant ID is required',
+        message: 'Tenant ID is required. This endpoint requires a user account with a tenant.',
       });
     }
 

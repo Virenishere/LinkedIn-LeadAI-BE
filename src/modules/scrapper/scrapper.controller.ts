@@ -14,7 +14,14 @@ export async function startSalesNavScrape(req: Request, res: Response) {
     });
   }
 
-  await scraperService.queueSalesNavScrapeFromFilters(user!.tenantId, accountId, filters, limit);
+  if (!user?.tenantId) {
+    return res.status(401).json({
+      success: false,
+      message: 'User not authenticated',
+    });
+  }
+
+  await scraperService.queueSalesNavScrapeFromFilters(user.tenantId, accountId, filters, limit);
 
   res.json({
     success: true,

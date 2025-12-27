@@ -1,11 +1,11 @@
 import { Job } from 'bullmq';
-import { unipile } from '../config/unipile.js';
-import { prisma } from '../db/prisma/client.js';
+import { prisma } from '../../db/prisma/client.js';
+import { scraperService } from './scrapper.service.js';
 
 export async function salesNavScraperWorker(job: Job) {
   console.log('[Scraper Worker] Processing job', job.id);
 
-  const { tenantId, linkedInAccountId, searchUrl, limit } = job.data;
+  const { tenantId, linkedInAccountId, searchUrl, filters, limit } = job.data;
 
   const account = await prisma.linkedInAccount.findUnique({
     where: { id: linkedInAccountId },
@@ -15,41 +15,21 @@ export async function salesNavScraperWorker(job: Job) {
     throw new Error('Unipile account not found');
   }
 
-  // 🔥 REAL WORK DONE HERE
-  await unipile.openUrl({
-    account_id: account.unipileId,
-    url: searchUrl,
-  });
+  // Use advanced scraper service with Unipile API + fallback
+  const result = await scraperService.searchAndStoreProfiles(
+    tenantId,
+    linkedInAccountId,
+    account.unipileId,
+    filters || {}, // Use filters if provided
+    limit || 25
+  );
 
-  await new Promise((r) => setTimeout(r, 8000));
+  console.log(`[Scraper Worker] ✅ Completed: ${result.created} new, ${result.duplicates} duplicates (${result.method})`);
 
-  const profiles = await unipile.extract({
-    account_id: account.unipileId,
-    selector: "a[href*='/in/']",
-    limit,
-  });
-
-  for (const profileUrl of profiles) {
-    await prisma.prospect.upsert({
-      where: {
-        tenantId_linkedInUrl: {
-          tenantId,
-          linkedInUrl: profileUrl,
-        },
-      },
-      update: {},
-      create: {
-        tenantId,
-        linkedInAccountId,
-        linkedInUrl: profileUrl,
-        firstName: 'Unknown',
-        lastName: 'Unknown',
-        status: 'SCRAPED',
-      },
-    });
-  }
-
-  console.log(`[Scraper Worker] Scraped ${profiles.length} profiles`);
-
-  return { scraped: profiles.length };
+  return {
+    totalScraped: result.count,
+    newProspects: result.created,
+    duplicates: result.duplicates,
+    method: result.method,
+  };
 }
