@@ -10,6 +10,7 @@ class MessagesService {
   /**
    * Send a message via Unipile API
    */
+  
   async sendMessage(options: SendMessageOptions): Promise<any> {
     const { chatId, message, tenantId } = options;
 

@@ -18,8 +18,7 @@ import webhookRoutes from '../modules/webhooks/webhook.routes.js';
 import adminPanelRoutes from '../modules/admin/admin-panel.routes.js';
 import sseRoutes from '../modules/SSE/sse.routes.js';
 import messagesRoutes from '../modules/messages/message.routes.js';
-
-
+import scrapperRoutes from '../modules/scrapper/scrapper.routes.js';
 const router = Router();
 
 // ============================================================================
@@ -34,7 +33,7 @@ router.use('/auth', authRoutes);
 
 // LinkedIn/Unipile Integration
 router.use('/unipile', linkedinRoutes);
-router.use('/sse',sseRoutes)
+router.use('/sse', sseRoutes);
 // Core Modules
 router.use('/prospects', prospectRoutes);
 router.use('/scraper', scraperRoutes);
@@ -47,7 +46,7 @@ router.use('/billing', billingRoutes);
 router.use('/messages', messagesRoutes);
 // Webhooks (no auth required)
 router.use('/webhooks', webhookRoutes);
-
+router.use('/scrapper', scrapperRoutes);
 // Admin Panel (admin only)
 router.use('/admin', adminPanelRoutes);
 

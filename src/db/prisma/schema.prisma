@@ -138,8 +138,8 @@ model LinkedInAccount {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  prospects Prospect[]
-  messages  Message[]
+  prospects  Prospect[]
+  messages   Message[]
   dailyUsage DailyAccountUsage[]
 
   @@index([tenantId])
@@ -166,10 +166,12 @@ model Prospect {
   avatarUrl   String?
 
   // Enrichment Data (AI-generated)
-  profileSummary String?   @db.Text
-  painPoints     String[] // Array of pain points
-  interests      String[]
-  enrichedAt     DateTime?
+  profileSummary String? @db.Text
+  painPoints     Json?
+  interests      Json?
+  tags           Json?
+
+  enrichedAt DateTime?
 
   // Connection Status
   status               ProspectStatus @default(SCRAPED)
@@ -190,8 +192,7 @@ model Prospect {
 
   // Metadata
   source String? // "SALES_NAVIGATOR" | "MANUAL" | "CSV_IMPORT"
-  tags   String[]
-  notes  String?  @db.Text
+  notes  String? @db.Text
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -386,10 +387,10 @@ model DailyAccountUsage {
   linkedInAccountId String
   linkedInAccount   LinkedInAccount @relation(fields: [linkedInAccountId], references: [id], onDelete: Cascade)
 
-  date              DateTime @default(now())
-  connectionsSent   Int      @default(0)
-  inMailsSent       Int      @default(0)
-  messagesSent      Int      @default(0)
+  date            DateTime @default(now())
+  connectionsSent Int      @default(0)
+  inMailsSent     Int      @default(0)
+  messagesSent    Int      @default(0)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt

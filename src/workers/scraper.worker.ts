@@ -38,13 +38,13 @@ const scraperWorker = new Worker<ScraperJob>(
         tenantId,
         linkedInAccountId,
         unipileId,
-        options
+        options,
       );
 
       await job.updateProgress(100);
 
       console.log(
-        `[Scraper Worker] Job ${job.id} completed: ${result.totalScraped} profiles scraped`
+        `[Scraper Worker] Job ${job.id} completed: ${result.totalScraped} profiles scraped`,
       );
 
       return result;
@@ -60,7 +60,7 @@ const scraperWorker = new Worker<ScraperJob>(
       max: 5, // Max 5 jobs
       duration: 60000, // Per 60 seconds
     },
-  }
+  },
 );
 
 // Worker event handlers
