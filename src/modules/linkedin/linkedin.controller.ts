@@ -236,7 +236,7 @@ class LinkedInController {
         });
       }
 
-      const { keywords, location, industry, company_size, limit } = req.body || {};
+      const { keywords, location, industry, company_size, limit, offset } = req.body || {};
 
       // ✅ Guard: at least one search input required
       if (!keywords && !location && !industry && !company_size) {
@@ -263,7 +263,8 @@ class LinkedInController {
         location,
         industry,
         company_size,
-        limit,
+        limit: limit ?? 25,
+        offset: offset ?? 0,
       });
 
       console.log('[searchLeads] Results received:', {
