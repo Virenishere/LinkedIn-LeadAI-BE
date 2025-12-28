@@ -257,20 +257,24 @@ class LinkedInController {
       });
 
       // ✅ Delegate logic to service (same pattern as auth, invite, message)
-      const results = await linkedinService.searchLeads({
+      const searchResult = await linkedinService.searchLeads({
         tenantId: user.tenantId,
-        keywords: 'software engineer',
-        location: 'San Francisco',
-        limit: 25,
+        keywords,
+        location,
+        industry,
+        company_size,
+        limit,
       });
 
       console.log('[searchLeads] Results received:', {
-        count: Array.isArray(results) ? results.length : 'unknown',
+        success: searchResult.success,
+        total: searchResult.total,
+        resultsCount: Array.isArray(searchResult.results) ? searchResult.results.length : 0,
       });
 
       return res.status(200).json({
         success: true,
-        data: results,
+        data: searchResult,
       });
     } catch (error: any) {
       console.error('❌ [searchLeads] Error:', {

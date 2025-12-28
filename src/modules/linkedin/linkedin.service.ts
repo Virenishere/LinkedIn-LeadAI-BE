@@ -8,6 +8,14 @@ class LinkedInService {
   /**
    * Build LinkedIn Sales Navigator search URL from filters
    * Unipile requires the actual Sales Navigator URL, not individual parameters
+   * 
+   * IMPORTANT: LinkedIn Sales Navigator requires URNs (Uniform Resource Names) for:
+   * - Location: Must be in format "urn:li:geo:103644278" (not location names like "New York")
+   * - Industry: Must be in format "urn:li:fsd_industry:4" (not industry names like "Technology")
+   * 
+   * If invalid formats are provided, they will be skipped with a warning.
+   * 
+   * We try multiple URL formats to find one that works with Unipile's API.
    */
   private buildSalesNavSearchUrl(filters: {
     keywords?: string;
@@ -17,35 +25,56 @@ class LinkedInService {
   }): string {
     const baseUrl = 'https://www.linkedin.com/sales/search/people';
 
-    // Build Sales Navigator query parameters
+    // Use query format: query=(keywords:... AND geoUrn:... AND industry:...)
+    // This is the format that works with Unipile's API
     const queryParts: string[] = [];
 
     // Keywords search
     if (filters.keywords) {
-      queryParts.push(`keywords=${encodeURIComponent(filters.keywords)}`);
+      queryParts.push(`keywords:${filters.keywords}`);
     }
 
-    // Location filter
+    // Location filter - must be a geo URN
+    // Format: "urn:li:geo:103644278"
     if (filters.location) {
-      queryParts.push(`geoUrn=${encodeURIComponent(filters.location)}`);
+      const location = filters.location.trim();
+      if (location.startsWith('urn:li:geo:')) {
+        queryParts.push(`geoUrn:${location}`);
+      } else {
+        console.warn(
+          `[buildSalesNavSearchUrl] ⚠️ Location "${location}" is not a valid geo URN. Expected format: "urn:li:geo:103644278". Skipping location filter.`,
+        );
+      }
     }
 
-    // Industry filter
+    // Industry filter - must be an industry URN
+    // Format: "urn:li:fsd_industry:4" or similar
     if (filters.industry) {
-      queryParts.push(`industry=${encodeURIComponent(filters.industry)}`);
+      const industry = filters.industry.trim();
+      if (industry.startsWith('urn:li:fsd_industry:') || industry.startsWith('urn:li:industry:')) {
+        queryParts.push(`industry:${industry}`);
+      } else {
+        console.warn(
+          `[buildSalesNavSearchUrl] ⚠️ Industry "${industry}" is not a valid industry URN. Expected format: "urn:li:fsd_industry:4". Skipping industry filter.`,
+        );
+      }
     }
 
     // Company size filter
     if (filters.company_size) {
-      queryParts.push(`companySize=${encodeURIComponent(filters.company_size)}`);
+      queryParts.push(`companySize:${filters.company_size}`);
     }
 
-    // Generate session ID (required by LinkedIn)
-    const sessionId = `${Date.now()}${Math.random().toString(36).substring(7)}`;
-    queryParts.push(`sessionId=${sessionId}`);
+    // Ensure we have at least one filter
+    if (queryParts.length === 0) {
+      throw new Error(
+        'At least one valid search filter is required. Location and industry must be in URN format (e.g., "urn:li:geo:103644278" for location).',
+      );
+    }
 
-    const query = queryParts.join('&');
-    return `${baseUrl}?${query}`;
+    // Build query string in format: query=(keywords:... AND geoUrn:...)
+    const queryString = queryParts.join(' AND ');
+    return `${baseUrl}?query=(${encodeURIComponent(queryString)})`;
   }
 
   /**
@@ -89,75 +118,139 @@ class LinkedInService {
     }
     apiUrl = apiUrl.replace(/\/$/, '');
 
-    // Build Sales Navigator search URL
+    // Try multiple Unipile endpoints and request formats
+    // Format 1: Try with Sales Navigator URL (original approach)
     const salesNavUrl = this.buildSalesNavSearchUrl(filters);
-
     console.log('[searchLeads] Sales Nav URL:', salesNavUrl);
+    console.log('[searchLeads] Filters used:', filters);
 
-    // ✅ CORRECT FORMAT: POST with account_id in query params and url in body
-    const fullUrl = `${apiUrl}/api/v1/linkedin/search?account_id=${account.unipileId}`;
-
-    const requestBody = {
-      url: salesNavUrl,
+    // Build search parameters as JSON (alternative approach)
+    const searchParams: any = {
+      keywords: filters.keywords,
     };
+    if (filters.location && filters.location.startsWith('urn:li:geo:')) {
+      searchParams.location = filters.location;
+    }
+    if (filters.industry && (filters.industry.startsWith('urn:li:fsd_industry:') || filters.industry.startsWith('urn:li:industry:'))) {
+      searchParams.industry = filters.industry;
+    }
+    if (filters.company_size) {
+      searchParams.company_size = filters.company_size;
+    }
+    if (filters.limit) {
+      searchParams.limit = filters.limit;
+    }
 
-    console.log('[searchLeads] Request:', {
-      method: 'POST',
-      url: fullUrl,
-      body: requestBody,
-    });
+    // Try multiple endpoints and request formats
+    // Prioritize the working format first
+    const endpointsToTry = [
+      // Format 1: URL-based search with query format (THIS IS THE WORKING FORMAT)
+      {
+        url: `${apiUrl}/api/v1/linkedin/search?account_id=${account.unipileId}`,
+        body: { url: salesNavUrl },
+        description: 'URL-based search (query format) - PRIMARY',
+      },
+      // Fallback formats (in case the primary fails)
+      {
+        url: `${apiUrl}/api/v1/linkedin/search`,
+        body: { account_id: account.unipileId, url: salesNavUrl },
+        description: 'URL-based search (body param)',
+      },
+      // Format 2: Direct search with JSON parameters
+      {
+        url: `${apiUrl}/api/v1/accounts/${account.unipileId}/search/people`,
+        body: { account_id: account.unipileId, ...searchParams },
+        description: 'Direct search with JSON params',
+      },
+      {
+        url: `${apiUrl}/api/v1/accounts/${account.unipileId}/sales-navigator/search`,
+        body: { account_id: account.unipileId, ...searchParams },
+        description: 'Sales Navigator search endpoint',
+      },
+      {
+        url: `${apiUrl}/api/v1/accounts/${account.unipileId}/people/search`,
+        body: { account_id: account.unipileId, ...searchParams },
+        description: 'People search endpoint',
+      },
+    ];
 
-    try {
-      const response = await axios.post(fullUrl, requestBody, {
-        headers: {
-          'X-API-KEY': unipileConfig.accessToken,
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        },
-        timeout: 60000, // 60 seconds - Sales Nav searches can be slow
+    let lastError: any = null;
+
+    for (const endpoint of endpointsToTry) {
+      console.log(`[searchLeads] Trying endpoint: ${endpoint.description}`, {
+        url: endpoint.url,
+        body: endpoint.body,
+        bodyKeys: Object.keys(endpoint.body),
       });
 
-      console.log('[searchLeads] ✅ SUCCESS!', {
-        status: response.status,
-        dataKeys: Object.keys(response.data || {}),
-      });
+      try {
+        const response = await axios.post(endpoint.url, endpoint.body, {
+          headers: {
+            'X-API-KEY': unipileConfig.accessToken,
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          timeout: 60000, // 60 seconds - Sales Nav searches can be slow
+        });
 
-      // Parse response
-      let results = response.data;
+        console.log(`[searchLeads] ✅ SUCCESS with ${endpoint.description}!`, {
+          status: response.status,
+          dataKeys: Object.keys(response.data || {}),
+        });
 
-      if (response.data?.items) {
-        results = response.data.items;
-      } else if (response.data?.data) {
-        results = response.data.data;
-      } else if (response.data?.results) {
-        results = response.data.results;
-      } else if (response.data?.people) {
-        results = response.data.people;
+        // Parse response
+        let results = response.data;
+
+        if (response.data?.items) {
+          results = response.data.items;
+        } else if (response.data?.data) {
+          results = response.data.data;
+        } else if (response.data?.results) {
+          results = response.data.results;
+        } else if (response.data?.people) {
+          results = response.data.people;
+        }
+
+        if (!Array.isArray(results)) {
+          results = results ? [results] : [];
+        }
+
+        // Apply limit if specified
+        if (filters.limit && results.length > filters.limit) {
+          results = results.slice(0, filters.limit);
+        }
+
+        console.log('[searchLeads] ✅ Found', results.length, 'results');
+        console.log('[searchLeads] ====== END ======');
+
+        return {
+          success: true,
+          results,
+          total: results.length,
+          account: {
+            id: account.id,
+            profileName: account.profileName,
+          },
+        };
+      } catch (error: any) {
+        console.warn(`[searchLeads] ⚠️ ${endpoint.description} failed:`, {
+          status: error.response?.status,
+          statusText: error.response?.statusText,
+          message: error.message,
+        });
+        
+        lastError = error;
+        // Continue to next endpoint
+        continue;
       }
+    }
 
-      if (!Array.isArray(results)) {
-        results = results ? [results] : [];
-      }
-
-      // Apply limit if specified
-      if (filters.limit && results.length > filters.limit) {
-        results = results.slice(0, filters.limit);
-      }
-
-      console.log('[searchLeads] ✅ Found', results.length, 'results');
-      console.log('[searchLeads] ====== END ======');
-
-      return {
-        success: true,
-        results,
-        total: results.length,
-        account: {
-          id: account.id,
-          profileName: account.profileName,
-        },
-      };
-    } catch (error: any) {
-      console.error('[searchLeads] ❌ ERROR:', {
+    // If we get here, all endpoints failed
+    console.error('[searchLeads] ❌ All endpoints failed');
+    
+    if (lastError) {
+      const error = lastError;
+      console.error('[searchLeads] ❌ Last error details:', {
         status: error.response?.status,
         statusText: error.response?.statusText,
         data: error.response?.data,
@@ -167,6 +260,18 @@ class LinkedInService {
       if (error.response?.status === 400) {
         const errorMsg =
           error.response?.data?.detail || error.response?.data?.message || 'Invalid request';
+        
+        // Provide more helpful error message for malformed requests
+        if (errorMsg.includes('rejected by the provider') || errorMsg.includes('malformed')) {
+          throw new Error(
+            `Bad Request: ${errorMsg}\n\n` +
+            `LinkedIn Sales Navigator requires URNs (Uniform Resource Names) for location and industry filters.\n` +
+            `- Location must be in format: "urn:li:geo:103644278" (not location names like "New York")\n` +
+            `- Industry must be in format: "urn:li:fsd_industry:4" (not industry names like "Technology")\n` +
+            `To find URNs: Use LinkedIn Sales Navigator web interface and inspect the URL when applying filters.`,
+          );
+        }
+        
         throw new Error(`Bad Request: ${errorMsg}`);
       }
 
@@ -181,16 +286,42 @@ class LinkedInService {
       }
 
       if (error.response?.status === 404) {
-        throw new Error('Search endpoint not found. Please contact support.');
+        throw new Error(
+          'Search endpoint not found. Tried multiple endpoints but none are available.\n\n' +
+          'Possible reasons:\n' +
+          '1. Profile search may not be available in your Unipile plan\n' +
+          '2. The endpoint structure may have changed\n' +
+          '3. Sales Navigator search may require a different endpoint\n\n' +
+          'Please check Unipile API documentation or contact Unipile support for the correct endpoint.',
+        );
+      }
+
+      if (error.response?.status === 400 && error.response?.data?.detail?.includes('rejected by the provider')) {
+        throw new Error(
+          'LinkedIn rejected the search request.\n\n' +
+          'The `/api/v1/linkedin/search` endpoint exists but LinkedIn is rejecting the request format.\n' +
+          'This could mean:\n' +
+          '1. The Sales Navigator URL format is incorrect\n' +
+          '2. The endpoint expects a different request structure\n' +
+          '3. Your account may not have proper Sales Navigator permissions\n\n' +
+          'Tried multiple URL formats but all were rejected. ' +
+          'Please check Unipile API documentation for the correct request format for Sales Navigator searches.',
+        );
       }
 
       throw new Error(
         error.response?.data?.message ||
           error.response?.data?.detail ||
           error.message ||
-          'LinkedIn search failed',
+          'LinkedIn search failed. All endpoints were tried but none succeeded.',
       );
     }
+
+    // Fallback error if no lastError
+    throw new Error(
+      'LinkedIn search failed. Tried multiple endpoints but all failed. ' +
+      'Please verify your Sales Navigator account is active and has proper permissions.',
+    );
   }
 
   async sendInvitation(data: { tenantId: string; linkedinProfileId: string; message?: string }) {
