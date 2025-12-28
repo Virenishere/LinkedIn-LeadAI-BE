@@ -267,6 +267,7 @@ class LinkedInController {
         offset: offset ?? 0,
       });
 
+      
       console.log('[searchLeads] Results received:', {
         success: searchResult.success,
         total: searchResult.total,
