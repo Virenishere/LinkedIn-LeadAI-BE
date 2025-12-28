@@ -36,6 +36,46 @@ router.post('/auth/reconnect', authMiddleware(true), (req, res) =>
 
 
 
+// ============================================================================
+// LinkedIn Lead Search & Outreach
+// ============================================================================
+
+/**
+ * 🔍 Search LinkedIn / Sales Navigator Leads
+ * POST /api/v1/unipile/linkedin/search
+ */
+router.post(
+  "/linkedin/search",
+  authMiddleware(true),
+  linkedinController.searchLeads
+);
+
+/**
+ * 🤝 Send LinkedIn Connection Invitation
+ * POST /api/v1/unipile/linkedin/invite
+ */
+router.post(
+  "/linkedin/invite",
+  authMiddleware(true),
+  linkedinController.sendInvitation
+);
+
+/**
+ * 💬 Send LinkedIn Message
+ * POST /api/v1/unipile/linkedin/message
+ */
+router.post(
+  "/linkedin/message",
+  authMiddleware(true),
+  linkedinController.sendMessage
+);
+
+
+
+
+
+
+
 /**
  * 🔔 Unipile → LinkedIn Account Events (Webhook)
  * POST /api/v1/unipile/linkedin/account-events

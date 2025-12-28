@@ -58,12 +58,15 @@ class LinkedInController {
 
       // If user is trying to create but already has an account, block it
       if (type === 'create' && existingAccounts.length > 0) {
-        console.log('[generateAuthLinkGet] ❌ Blocked: User already has LinkedIn account connected');
+        console.log(
+          '[generateAuthLinkGet] ❌ Blocked: User already has LinkedIn account connected',
+        );
         return res.status(400).json({
           success: false,
-          message: 'LinkedIn account already connected. Please disconnect the existing account first or use reconnect to refresh the session.',
+          message:
+            'LinkedIn account already connected. Please disconnect the existing account first or use reconnect to refresh the session.',
           alreadyConnected: true,
-          existingAccounts: existingAccounts.map(a => ({
+          existingAccounts: existingAccounts.map((a) => ({
             id: a.id,
             unipileId: a.unipileId,
             profileName: a.profileName,
@@ -167,127 +170,258 @@ class LinkedInController {
     }
   }
 
-/**
- * 🔔 Unipile LinkedIn Account Events
- * POST /api/v1/unipile/linkedin/account-events
- */
-async accountEvents(req: Request, res: Response) {
-  try {
-    const event = req.body;
+  /**
+   * 🔔 Unipile LinkedIn Account Events
+   * POST /api/v1/unipile/linkedin/account-events
+   */
+  async accountEvents(req: Request, res: Response) {
+    try {
+      const event = req.body;
 
-    if (!event || !event.account_id) {
+      if (!event || !event.account_id) {
+        return res.status(200).json({
+          success: false,
+          received: true,
+          message: 'Invalid account event payload',
+        });
+      }
+
+      console.log('🔔 [LinkedIn Account Event]', {
+        event: event.event,
+        accountId: event.account_id,
+      });
+
+      // Store raw event
+      await prisma.webhookEvent.create({
+        data: {
+          source: 'UNIPILE',
+          type: event.event || 'account_event',
+          payload: event,
+          processed: false,
+        },
+      });
+
+      return res.status(200).json({
+        success: true,
+        received: true,
+      });
+    } catch (error: any) {
+      console.error('❌ accountEvents error:', error);
       return res.status(200).json({
         success: false,
         received: true,
-        message: "Invalid account event payload",
       });
     }
-
-    console.log("🔔 [LinkedIn Account Event]", {
-      event: event.event,
-      accountId: event.account_id,
-    });
-
-    // Store raw event
-    await prisma.webhookEvent.create({
-      data: {
-        source: "UNIPILE",
-        type: event.event || "account_event",
-        payload: event,
-        processed: false,
-      },
-    });
-
-    return res.status(200).json({
-      success: true,
-      received: true,
-    });
-  } catch (error: any) {
-    console.error("❌ accountEvents error:", error);
-    return res.status(200).json({
-      success: false,
-      received: true,
-    });
   }
-}
 
+  /**
+   * 🔍 Search LinkedIn / Sales Navigator Leads
+   * POST /api/v1/unipile/linkedin/search
+   */
+  async searchLeads(req: Request, res: Response) {
+    try {
+      const user = (req as AuthRequest).user;
 
+      if (!user) {
+        return res.status(401).json({
+          success: false,
+          message: 'Unauthorized - Please login first',
+        });
+      }
 
+      if (!user.tenantId) {
+        return res.status(400).json({
+          success: false,
+          message: 'Tenant not found for user',
+        });
+      }
 
-/**
- * 📥 GET LinkedIn Connection Requests
- * GET /api/v1/unipile/linkedin/connection-requests
- */
-async getConnectionRequests(req: Request, res: Response) {
-  try {
-    const user = (req as AuthRequest).user;
+      const { keywords, location, industry, company_size, limit } = req.body || {};
 
-    if (!user || !user.tenantId) {
-      return res.status(401).json({
+      // ✅ Guard: at least one search input required
+      if (!keywords && !location && !industry && !company_size) {
+        return res.status(400).json({
+          success: false,
+          message: 'At least one search filter is required',
+        });
+      }
+
+      console.log('[searchLeads] Incoming request:', {
+        userId: user.id,
+        tenantId: user.tenantId,
+        keywords,
+        location,
+        industry,
+        company_size,
+        limit,
+      });
+
+      // ✅ Delegate logic to service (same pattern as auth, invite, message)
+      const results = await linkedinService.searchLeads({
+        tenantId: user.tenantId,
+        keywords: 'software engineer',
+        location: 'San Francisco',
+        limit: 25,
+      });
+
+      console.log('[searchLeads] Results received:', {
+        count: Array.isArray(results) ? results.length : 'unknown',
+      });
+
+      return res.status(200).json({
+        success: true,
+        data: results,
+      });
+    } catch (error: any) {
+      console.error('❌ [searchLeads] Error:', {
+        message: error.message,
+        stack: error.stack,
+      });
+
+      return res.status(500).json({
         success: false,
-        message: "Unauthorized",
+        message: error.message || 'LinkedIn lead search failed',
       });
     }
+  }
 
-    // Get LinkedIn accounts for tenant
-    const accounts = await prisma.linkedInAccount.findMany({
-      where: { tenantId: user.tenantId },
-      select: { unipileId: true },
-    });
+  async sendInvitation(req: Request, res: Response) {
+    try {
+      const user = (req as AuthRequest).user;
+      if (!user || !user.tenantId) {
+        return res.status(401).json({ success: false, message: 'Unauthorized' });
+      }
 
-    const accountIds = accounts.map(a => a.unipileId).filter(Boolean);
+      const { linkedinProfileId, message } = req.body;
 
-    if (accountIds.length === 0) {
+      if (!linkedinProfileId) {
+        return res.status(400).json({
+          success: false,
+          message: 'linkedinProfileId is required',
+        });
+      }
+
+      const result = await linkedinService.sendInvitation({
+        tenantId: user.tenantId,
+        linkedinProfileId,
+        message,
+      });
+
+      return res.json({ success: true, data: result });
+    } catch (error: any) {
+      console.error('❌ sendInvitation error:', error);
+      return res.status(500).json({
+        success: false,
+        message: error.message || 'Invitation failed',
+      });
+    }
+  }
+
+  async sendMessage(req: Request, res: Response) {
+    try {
+      const user = (req as AuthRequest).user;
+      if (!user || !user.tenantId) {
+        return res.status(401).json({ success: false, message: 'Unauthorized' });
+      }
+
+      const { conversationId, text } = req.body;
+
+      if (!conversationId || !text) {
+        return res.status(400).json({
+          success: false,
+          message: 'conversationId and text are required',
+        });
+      }
+
+      const result = await linkedinService.sendMessage({
+        tenantId: user.tenantId,
+        conversationId,
+        text,
+      });
+
+      return res.json({ success: true, data: result });
+    } catch (error: any) {
+      console.error('❌ sendMessage error:', error);
+      return res.status(500).json({
+        success: false,
+        message: error.message || 'Message failed',
+      });
+    }
+  }
+
+  /**
+   * 📥 GET LinkedIn Connection Requests
+   * GET /api/v1/unipile/linkedin/connection-requests
+   */
+  async getConnectionRequests(req: Request, res: Response) {
+    try {
+      const user = (req as AuthRequest).user;
+
+      if (!user || !user.tenantId) {
+        return res.status(401).json({
+          success: false,
+          message: 'Unauthorized',
+        });
+      }
+
+      // Get LinkedIn accounts for tenant
+      const accounts = await prisma.linkedInAccount.findMany({
+        where: { tenantId: user.tenantId },
+        select: { unipileId: true },
+      });
+
+      const accountIds = accounts.map((a) => a.unipileId).filter(Boolean);
+
+      if (accountIds.length === 0) {
+        return res.json({
+          success: true,
+          data: [],
+        });
+      }
+
+      const events = await prisma.webhookEvent.findMany({
+        where: {
+          source: 'UNIPILE',
+          payload: {
+            path: ['event'],
+            equals: 'connection_request_received',
+          },
+          OR: accountIds.map((id) => ({
+            payload: {
+              path: ['account_id'],
+              equals: id,
+            },
+          })),
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+
+      const data = events.map((e) => {
+        const p: any = e.payload;
+        return {
+          id: e.id,
+          from: {
+            name: p.from?.name,
+            headline: p.from?.headline,
+            profileUrl: p.from?.profile_url,
+          },
+          receivedAt: e.createdAt,
+          processed: e.processed,
+        };
+      });
+
       return res.json({
         success: true,
-        data: [],
+        data,
+      });
+    } catch (error: any) {
+      console.error('❌ getConnectionRequests error:', error);
+      return res.status(500).json({
+        success: false,
+        message: 'Failed to fetch connection requests',
       });
     }
-
-    const events = await prisma.webhookEvent.findMany({
-      where: {
-        source: "UNIPILE",
-        payload: {
-          path: ["event"],
-          equals: "connection_request_received",
-        },
-        OR: accountIds.map(id => ({
-          payload: {
-            path: ["account_id"],
-            equals: id,
-          },
-        })),
-      },
-      orderBy: { createdAt: "desc" },
-    });
-
-    const data = events.map(e => {
-      const p: any = e.payload;
-      return {
-        id: e.id,
-        from: {
-          name: p.from?.name,
-          headline: p.from?.headline,
-          profileUrl: p.from?.profile_url,
-        },
-        receivedAt: e.createdAt,
-        processed: e.processed,
-      };
-    });
-
-    return res.json({
-      success: true,
-      data,
-    });
-  } catch (error: any) {
-    console.error("❌ getConnectionRequests error:", error);
-    return res.status(500).json({
-      success: false,
-      message: "Failed to fetch connection requests",
-    });
   }
-}
-
 
   /**
    * GET /api/v1/unipile/linkedin/salesnav/status
@@ -317,13 +451,11 @@ async getConnectionRequests(req: Request, res: Response) {
         : await linkedinService.getUserLinkedInAccounts(
             user.id,
             user.isAdmin || false,
-            user.tenantId || null
+            user.tenantId || null,
           );
 
       // Check if any account has Sales Navigator
-      const salesNavAccount = accounts.find(
-        (acc) => acc.accountType === 'SALES_NAVIGATOR'
-      );
+      const salesNavAccount = accounts.find((acc) => acc.accountType === 'SALES_NAVIGATOR');
 
       return res.status(200).json({
         success: true,
@@ -382,14 +514,17 @@ async getConnectionRequests(req: Request, res: Response) {
           );
 
       // Log account types for debugging
-      console.log(`[getAccounts] Account types found:`, accounts.map((a: any) => ({
-        id: a.id,
-        profileName: a.profileName,
-        accountType: a.accountType,
-        hasUnipileId: !!a.unipileId,
-        hasUnipileDetails: !!a.unipileDetails,
-        premiumFeatures: a.unipileDetails?.connection_params?.im?.premiumFeatures
-      })));
+      console.log(
+        `[getAccounts] Account types found:`,
+        accounts.map((a: any) => ({
+          id: a.id,
+          profileName: a.profileName,
+          accountType: a.accountType,
+          hasUnipileId: !!a.unipileId,
+          hasUnipileDetails: !!a.unipileDetails,
+          premiumFeatures: a.unipileDetails?.connection_params?.im?.premiumFeatures,
+        })),
+      );
 
       console.log(`[getAccounts] Returning ${accounts.length} accounts for user ${user.id}`);
 
@@ -980,7 +1115,11 @@ async getConnectionRequests(req: Request, res: Response) {
       console.log('[generateAuthLink] Existing accounts check:', {
         tenantId,
         existingCount: existingAccounts.length,
-        accounts: existingAccounts.map(a => ({ id: a.id, unipileId: a.unipileId, profileName: a.profileName })),
+        accounts: existingAccounts.map((a) => ({
+          id: a.id,
+          unipileId: a.unipileId,
+          profileName: a.profileName,
+        })),
       });
 
       // If user is trying to create but already has an account, block it
@@ -988,9 +1127,10 @@ async getConnectionRequests(req: Request, res: Response) {
         console.log('[generateAuthLink] ❌ Blocked: User already has LinkedIn account connected');
         return res.status(400).json({
           success: false,
-          message: 'LinkedIn account already connected. Please disconnect the existing account first or use reconnect to refresh the session.',
+          message:
+            'LinkedIn account already connected. Please disconnect the existing account first or use reconnect to refresh the session.',
           alreadyConnected: true,
-          existingAccounts: existingAccounts.map(a => ({
+          existingAccounts: existingAccounts.map((a) => ({
             id: a.id,
             unipileId: a.unipileId,
             profileName: a.profileName,
@@ -1273,7 +1413,11 @@ async getConnectionRequests(req: Request, res: Response) {
         });
       }
 
-      console.log('[updateAccountType] Updating account type:', { accountId, accountType, userId: user.id });
+      console.log('[updateAccountType] Updating account type:', {
+        accountId,
+        accountType,
+        userId: user.id,
+      });
 
       // Find the account
       const account = await prisma.linkedInAccount.findUnique({
@@ -1335,7 +1479,10 @@ async getConnectionRequests(req: Request, res: Response) {
         });
       }
 
-      console.log('[refreshAccountType] Refreshing account type from Unipile:', { accountId, userId: user.id });
+      console.log('[refreshAccountType] Refreshing account type from Unipile:', {
+        accountId,
+        userId: user.id,
+      });
 
       // Find the account
       const account = await prisma.linkedInAccount.findUnique({
@@ -1359,9 +1506,9 @@ async getConnectionRequests(req: Request, res: Response) {
 
       // Fetch fresh data from Unipile and re-detect
       const unipileData = await linkedinService.fetchAccountDetailsFromUnipile(account.unipileId);
-      
+
       console.log('[refreshAccountType] Unipile data fetched, re-syncing account...');
-      
+
       // Trigger a re-sync for this account
       const syncResult = await linkedinService.syncAllUnipileAccounts(
         user.id,
