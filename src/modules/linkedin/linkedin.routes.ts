@@ -61,6 +61,20 @@ router.post(
 );
 
 /**
+ * 📋 Get All Sent Invitations
+ * GET /api/v1/unipile/linkedin/invitations/sent
+ * Query params:
+ *   - accountId (optional): Specific account ID
+ *   - cursor (optional): Pagination cursor
+ *   - limit (optional): Number of items (1-100, default: 10)
+ */
+router.get(
+  "/linkedin/invitations/sent",
+  authMiddleware(true),
+  linkedinController.getSentInvitations
+);
+
+/**
  * 💬 Send LinkedIn Message
  * POST /api/v1/unipile/linkedin/message
  */

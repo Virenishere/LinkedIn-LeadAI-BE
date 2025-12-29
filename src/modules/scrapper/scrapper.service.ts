@@ -573,7 +573,8 @@ class ScraperService {
 
       profiles.push({
         linkedInUrl: linkedInUrl.startsWith('http') ? linkedInUrl : `https://${linkedInUrl}`,
-        linkedInId: profile.urn_id || profile.linkedin_id || profile.id,
+        // Check multiple possible URN fields from different API response formats
+        linkedInId: profile.member_urn || profile.urn_id || profile.linkedin_id || profile.id,
         firstName: firstName || 'Unknown',
         lastName: lastName || 'Unknown',
         fullName: profile.full_name || profile.name || `${firstName} ${lastName}`.trim() || 'Unknown',
