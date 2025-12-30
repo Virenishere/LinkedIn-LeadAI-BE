@@ -35,7 +35,7 @@ class LinkedInService {
       queryParts.push(`keywords:${filters.keywords}`);
     }
 
-    // Location (URN only)
+    // Location (URN only) test
     if (filters.location?.startsWith('urn:li:geo:')) {
       queryParts.push(`geoUrn:${filters.location}`);
     }
