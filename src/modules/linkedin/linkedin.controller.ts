@@ -267,7 +267,6 @@ class LinkedInController {
         offset: offset ?? 0,
       });
 
-      
       console.log('[searchLeads] Results received:', {
         success: searchResult.success,
         total: searchResult.total,
@@ -287,6 +286,65 @@ class LinkedInController {
       return res.status(500).json({
         success: false,
         message: error.message || 'LinkedIn lead search failed',
+      });
+    }
+  }
+
+  /**
+   * 👥 Get Mutual LinkedIn Connections (Friends)
+   * GET /api/v1/unipile/linkedin/friends
+   */
+  // In linkedin.controller.ts - Updated getMutualConnections method
+
+  /**
+   * 👥 Get LinkedIn Connections
+   * GET /api/v1/unipile/linkedin/connections
+   */
+  async getMutualConnections(req: Request, res: Response) {
+    try {
+      const user = (req as AuthRequest).user;
+
+      if (!user || !user.tenantId) {
+        return res.status(401).json({
+          success: false,
+          message: 'Unauthorized',
+        });
+      }
+
+      console.log('[getMutualConnections] Fetching connections for user:', {
+        userId: user.id,
+        tenantId: user.tenantId,
+      });
+
+      const data = await linkedinService.getMutualConnections({
+        tenantId: user.tenantId,
+      });
+
+      console.log('[getMutualConnections] ✅ Success:', {
+        total: data.total,
+      });
+
+      return res.status(200).json({
+        success: true,
+        data,
+      });
+    } catch (error: any) {
+      console.error('❌ getMutualConnections error:', {
+        message: error.message,
+        status: error.response?.status,
+        data: error.response?.data,
+      });
+
+      // Return a more user-friendly error
+      const statusCode = error.response?.status === 422 ? 400 : 500;
+
+      return res.status(statusCode).json({
+        success: false,
+        message: error.message || 'Failed to fetch LinkedIn connections',
+        hint:
+          error.response?.status === 422
+            ? 'This feature requires LinkedIn Premium or Sales Navigator subscription'
+            : undefined,
       });
     }
   }

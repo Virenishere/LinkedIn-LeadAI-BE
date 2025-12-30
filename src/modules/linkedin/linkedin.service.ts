@@ -67,6 +67,92 @@ class LinkedInService {
   }
 
   /**
+   * 👥 Get Mutual Connections (Followed ∩ Followers)
+   */
+  // In linkedin.service.ts - Updated getMutualConnections method
+
+  /**
+   * 👥 Get Mutual Connections (Followed ∩ Followers)
+   * Note: This endpoint may not be available in all Unipile plans
+   */
+  async getMutualConnections(data: { tenantId: string }) {
+    const account = await prisma.linkedInAccount.findFirst({
+      where: {
+        tenantId: data.tenantId,
+        isActive: true,
+        status: 'OK',
+      },
+      orderBy: { lastSyncAt: 'desc' },
+    });
+
+    if (!account?.unipileId) {
+      throw new Error('No active LinkedIn account found');
+    }
+
+    let apiUrl = unipileConfig.dsn;
+    if (!apiUrl.startsWith('http')) {
+      apiUrl = `https://${apiUrl}`;
+    }
+    apiUrl = apiUrl.replace(/\/$/, '');
+
+    const headers = {
+      'X-API-KEY': unipileConfig.accessToken,
+      Accept: 'application/json',
+    };
+
+    try {
+      // Try the connections endpoint instead
+      console.log('[getMutualConnections] Fetching connections for account:', account.unipileId);
+
+      const response = await axios.get(`${apiUrl}/api/v1/linkedin/connections`, {
+        headers,
+        params: {
+          account_id: account.unipileId,
+          limit: 100,
+        },
+        timeout: 30000,
+      });
+
+      const connections = response.data?.items || response.data?.data || response.data || [];
+
+      console.log('[getMutualConnections] ✅ Found', connections.length, 'connections');
+
+      return {
+        total: connections.length,
+        connections: connections,
+      };
+    } catch (error: any) {
+      console.error('[getMutualConnections] Error:', {
+        status: error.response?.status,
+        statusText: error.response?.statusText,
+        data: error.response?.data,
+        message: error.message,
+      });
+
+      // If the endpoint doesn't exist, provide a helpful error
+      if (error.response?.status === 404) {
+        throw new Error(
+          'LinkedIn connections endpoint not available. This feature may not be included in your Unipile plan.',
+        );
+      }
+
+      if (error.response?.status === 422) {
+        throw new Error(
+          'Unable to fetch LinkedIn connections. This endpoint may not be available for your account type. ' +
+            'Note: Fetching followers/followed lists requires LinkedIn Premium or Sales Navigator.',
+        );
+      }
+
+      throw new Error(
+        error.response?.data?.message ||
+          error.response?.data?.detail ||
+          error.message ||
+          'Failed to fetch LinkedIn connections',
+      );
+    }
+  }
+
+  /**
    * Search LinkedIn / Sales Navigator Leads
    * CORRECT FORMAT: POST with account_id as query param and url in body
    */

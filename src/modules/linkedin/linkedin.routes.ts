@@ -143,6 +143,35 @@ router.get('/linkedin/salesnav/status', authMiddleware(true), (req, res) =>
   linkedinController.checkSalesNavigatorStatus(req, res),
 );
 
+// In linkedin.routes.ts - Updated connections route
+
+/**
+ * 👥 Get LinkedIn Connections
+ * GET /api/v1/unipile/linkedin/connections
+ * Note: This endpoint requires LinkedIn Premium or Sales Navigator
+ */
+router.get(
+  "/linkedin/connections",
+  authMiddleware(true),
+  linkedinController.getMutualConnections
+);
+
+// Alternative route name for backwards compatibility
+router.get(
+  "/linkedin/friends",
+  authMiddleware(true),
+  linkedinController.getMutualConnections
+);
+
+
+
+// // In routes
+// router.get('/linkedin/connections/test', authMiddleware(true), 
+//   (req, res) => linkedinController.testConnectionsEndpoint(req, res)
+// );
+
+
+
 /**
  * POST /api/v1/unipile/linkedin/accounts/sync
  * Manually sync all Unipile accounts to database
