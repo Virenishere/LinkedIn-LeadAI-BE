@@ -374,9 +374,54 @@ class LinkedInController {
       return res.json({ success: true, data: result });
     } catch (error: any) {
       console.error('❌ sendInvitation error:', error);
+      console.error('❌ sendInvitation error stack:', error.stack);
+      
+      // Extract error message
+      let errorMessage = 'Invitation failed';
+      if (error.message) {
+        errorMessage = error.message;
+      } else if (error.response?.data?.detail) {
+        errorMessage = error.response.data.detail;
+      } else if (error.response?.data?.message) {
+        errorMessage = error.response.data.message;
+      } else if (typeof error === 'string') {
+        errorMessage = error;
+      }
+      
       return res.status(500).json({
         success: false,
-        message: error.message || 'Invitation failed',
+        message: errorMessage,
+        error: process.env.NODE_ENV === 'development' ? {
+          stack: error.stack,
+          name: error.name,
+          response: error.response?.data,
+        } : undefined,
+      });
+    }
+  }
+
+  async getSentInvitations(req: Request, res: Response) {
+    try {
+      const user = (req as AuthRequest).user;
+      if (!user || !user.tenantId) {
+        return res.status(401).json({ success: false, message: 'Unauthorized' });
+      }
+
+      const { accountId, cursor, limit } = req.query;
+
+      const result = await linkedinService.getSentInvitations({
+        tenantId: user.tenantId,
+        accountId: accountId as string | undefined,
+        cursor: cursor as string | undefined,
+        limit: limit ? parseInt(limit as string, 10) : undefined,
+      });
+
+      return res.json({ success: true, data: result });
+    } catch (error: any) {
+      console.error('❌ getSentInvitations error:', error);
+      return res.status(500).json({
+        success: false,
+        message: error.message || 'Failed to get sent invitations',
       });
     }
   }
