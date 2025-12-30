@@ -75,6 +75,7 @@ class LinkedInService {
   /**
    * 👥 Get Mutual Connections (Followed ∩ Followers)
    * Note: This endpoint may not be available in all Unipile plans
+   * Returns empty result gracefully if endpoint is not available
    */
   async getMutualConnections(data: { tenantId: string }) {
     const account = await prisma.linkedInAccount.findFirst({
@@ -102,7 +103,7 @@ class LinkedInService {
     };
 
     try {
-      // Try the connections endpoint instead
+      // Try the connections endpoint
       console.log('[getMutualConnections] Fetching connections for account:', account.unipileId);
 
       const response = await axios.get(`${apiUrl}/api/v1/linkedin/connections`, {
@@ -130,20 +131,37 @@ class LinkedInService {
         message: error.message,
       });
 
-      // If the endpoint doesn't exist, provide a helpful error
+      // If the endpoint doesn't exist (404), return empty result gracefully
+      // This prevents repeated error logs and allows the frontend to handle it gracefully
       if (error.response?.status === 404) {
-        throw new Error(
-          'LinkedIn connections endpoint not available. This feature may not be included in your Unipile plan.',
+        console.warn(
+          '[getMutualConnections] ⚠️ Connections endpoint not available (404). Returning empty result.',
         );
+        return {
+          total: 0,
+          connections: [],
+          message:
+            'LinkedIn connections endpoint not available. This feature may not be included in your Unipile plan.',
+          available: false,
+        };
       }
 
+      // For 422 (Unprocessable Entity), also return empty result with a message
       if (error.response?.status === 422) {
-        throw new Error(
-          'Unable to fetch LinkedIn connections. This endpoint may not be available for your account type. ' +
-            'Note: Fetching followers/followed lists requires LinkedIn Premium or Sales Navigator.',
+        console.warn(
+          '[getMutualConnections] ⚠️ Connections endpoint returned 422. Returning empty result.',
         );
+        return {
+          total: 0,
+          connections: [],
+          message:
+            'Unable to fetch LinkedIn connections. This endpoint may not be available for your account type. ' +
+            'Note: Fetching followers/followed lists requires LinkedIn Premium or Sales Navigator.',
+          available: false,
+        };
       }
 
+      // For other errors, still throw to maintain error visibility
       throw new Error(
         error.response?.data?.message ||
           error.response?.data?.detail ||

@@ -299,6 +299,7 @@ class LinkedInController {
   /**
    * 👥 Get LinkedIn Connections
    * GET /api/v1/unipile/linkedin/connections
+   * Returns empty result gracefully if endpoint is not available
    */
   async getMutualConnections(req: Request, res: Response) {
     try {
@@ -319,6 +320,24 @@ class LinkedInController {
       const data = await linkedinService.getMutualConnections({
         tenantId: user.tenantId,
       });
+
+      // If endpoint is not available, return success with empty data and message
+      if (data.available === false) {
+        console.log('[getMutualConnections] ⚠️ Endpoint not available, returning empty result:', {
+          total: data.total,
+          message: data.message,
+        });
+
+        return res.status(200).json({
+          success: true,
+          data: {
+            total: data.total,
+            connections: data.connections,
+          },
+          message: data.message,
+          available: false,
+        });
+      }
 
       console.log('[getMutualConnections] ✅ Success:', {
         total: data.total,
