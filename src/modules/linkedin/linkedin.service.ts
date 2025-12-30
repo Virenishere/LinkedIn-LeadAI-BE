@@ -68,6 +68,137 @@ class LinkedInService {
   }
 
   /**
+   * Get comprehensive invitation history
+   * Combines sent invitations from API and received invitations from webhooks
+   */
+  async getInvitationHistory(data: {
+    tenantId: string;
+    accountId?: string;
+    limit?: number;
+    includeAccepted?: boolean;
+  }) {
+    const account = await prisma.linkedInAccount.findFirst({
+      where: {
+        tenantId: data.tenantId,
+        isActive: true,
+        ...(data.accountId && { id: data.accountId }),
+      },
+      orderBy: { lastSyncAt: 'desc' },
+    });
+
+    if (!account?.unipileId) {
+      throw new Error('No active LinkedIn account found');
+    }
+
+    // 1. Get all sent invitations from Unipile API
+    const sentResult = await this.getSentInvitations({
+      tenantId: data.tenantId,
+      accountId: data.accountId,
+      limit: data.limit || 100,
+    });
+
+    const sentInvitations = sentResult.items || [];
+
+    // 2. Get received invitations from database webhooks
+    const receivedInvitations = await prisma.webhookEvent.findMany({
+      where: {
+        source: 'UNIPILE',
+        payload: {
+          path: ['event'],
+          equals: 'connection_request_received',
+        },
+        OR: [
+          {
+            payload: {
+              path: ['account_id'],
+              equals: account.unipileId,
+            },
+          },
+        ],
+      },
+      orderBy: { createdAt: 'desc' },
+      take: data.limit || 50,
+    });
+
+    // 3. Get followers to check which invitations were accepted (if requested)
+    let acceptedUserIds = new Set<string>();
+
+    if (data.includeAccepted !== false) {
+      try {
+        const followersResult = await this.getFollowers({
+          tenantId: data.tenantId,
+          limit: 100,
+        });
+
+        if (followersResult.available !== false && followersResult.items) {
+          followersResult.items.forEach((follower: any) => {
+            if (follower.id) {
+              acceptedUserIds.add(follower.id);
+            }
+          });
+        }
+      } catch (error: any) {
+        console.warn(
+          '[getInvitationHistory] Could not fetch followers (non-fatal):',
+          error.message,
+        );
+      }
+    }
+
+    // 4. Categorize sent invitations into pending and accepted
+    const pending: any[] = [];
+    const accepted: any[] = [];
+
+    sentInvitations.forEach((inv: any) => {
+      const invitationData = {
+        ...inv,
+        isAccepted: acceptedUserIds.has(inv.invited_user_id),
+        status: acceptedUserIds.has(inv.invited_user_id) ? 'accepted' : 'pending',
+      };
+
+      if (acceptedUserIds.has(inv.invited_user_id)) {
+        accepted.push(invitationData);
+      } else {
+        pending.push(invitationData);
+      }
+    });
+
+    // 5. Format received invitations
+    const received = receivedInvitations.map((event) => {
+      const payload: any = event.payload;
+      return {
+        id: event.id,
+        from: {
+          name: payload.from?.name,
+          headline: payload.from?.headline,
+          profileUrl: payload.from?.profile_url,
+        },
+        receivedAt: event.createdAt,
+        processed: event.processed,
+      };
+    });
+
+    // 6. Calculate metrics
+    const totalSent = sentInvitations.length;
+    const totalPending = pending.length;
+    const totalAccepted = accepted.length;
+    const totalReceived = received.length;
+    const acceptanceRate = totalSent > 0 ? (totalAccepted / totalSent) * 100 : 0;
+
+    return {
+      sent: sentInvitations,
+      pending,
+      accepted,
+      received,
+      totalSent,
+      totalPending,
+      totalAccepted,
+      totalReceived,
+      acceptanceRate,
+    };
+  }
+
+  /**
    * 👥 Get Mutual Connections (Followed ∩ Followers)
    */
   // In linkedin.service.ts - Updated getMutualConnections method
@@ -326,7 +457,7 @@ class LinkedInService {
         }
 
         console.log('[searchLeads] ✅ Found', results.length, 'results');
-        
+
         // Automatically store results in database for easier lookup when sending invitations
         // This ensures member_urn is stored and profiles can be found by public identifier
         console.log('[searchLeads] Storing search results in database...');
@@ -334,10 +465,13 @@ class LinkedInService {
           await this.storeSearchResults(filters.tenantId, account.id, results);
           console.log('[searchLeads] ✅ Search results stored successfully');
         } catch (storeError: any) {
-          console.warn('[searchLeads] ⚠️ Failed to store search results (non-fatal):', storeError.message);
+          console.warn(
+            '[searchLeads] ⚠️ Failed to store search results (non-fatal):',
+            storeError.message,
+          );
           // Continue - storing is optional, search results are still returned
         }
-        
+
         console.log('[searchLeads] ====== END ======');
 
         return {
@@ -449,10 +583,104 @@ class LinkedInService {
   }
 
   /**
+   * 👤 Get LinkedIn Followers
+   * Uses Unipile endpoint: GET /api/v1/users/followers
+   */
+  async getFollowers(data: { tenantId: string; cursor?: string; limit?: number }) {
+    const account = await prisma.linkedInAccount.findFirst({
+      where: {
+        tenantId: data.tenantId,
+        isActive: true,
+        status: 'OK',
+      },
+      orderBy: { lastSyncAt: 'desc' },
+    });
+
+    if (!account?.unipileId) {
+      throw new Error('No active LinkedIn account found');
+    }
+
+    let apiUrl = unipileConfig.dsn;
+    if (!apiUrl.startsWith('http')) {
+      apiUrl = `https://${apiUrl}`;
+    }
+    apiUrl = apiUrl.replace(/\/$/, '');
+
+    const headers = {
+      'X-API-KEY': unipileConfig.accessToken,
+      Accept: 'application/json',
+    };
+
+    const params: any = {
+      account_id: account.unipileId,
+      limit: Math.min(Math.max(data.limit || 20, 1), 100),
+    };
+
+    if (data.cursor) {
+      params.cursor = data.cursor;
+    }
+
+    try {
+      console.log('[getFollowers] Fetching followers:', {
+        accountId: account.unipileId,
+        params,
+      });
+
+      const response = await axios.get(`${apiUrl}/api/v1/users/followers`, {
+        headers,
+        params,
+        timeout: 30000,
+      });
+
+      const items = response.data?.items || response.data?.data || response.data || [];
+
+      console.log('[getFollowers] ✅ Success:', {
+        count: Array.isArray(items) ? items.length : 0,
+      });
+
+      return {
+        total: Array.isArray(items) ? items.length : 0,
+        items,
+        cursor: response.data?.cursor || null,
+        available: true,
+      };
+    } catch (error: any) {
+      console.error('[getFollowers] Error:', {
+        status: error.response?.status,
+        data: error.response?.data,
+        message: error.message,
+      });
+
+      // Graceful handling like connections
+      if (error.response?.status === 404 || error.response?.status === 422) {
+        return {
+          total: 0,
+          items: [],
+          cursor: null,
+          available: false,
+          message:
+            'Followers endpoint not available. This feature may require LinkedIn Premium or Sales Navigator.',
+        };
+      }
+
+      throw new Error(
+        error.response?.data?.message ||
+          error.response?.data?.detail ||
+          error.message ||
+          'Failed to fetch LinkedIn followers',
+      );
+    }
+  }
+
+  /**
    * Store search results in database for easier lookup when sending invitations
    * This ensures member_urn is stored and profiles can be found by public identifier
    */
-  private async storeSearchResults(tenantId: string, linkedInAccountId: string, results: any[]): Promise<void> {
+  private async storeSearchResults(
+    tenantId: string,
+    linkedInAccountId: string,
+    results: any[],
+  ): Promise<void> {
     if (!Array.isArray(results) || results.length === 0) {
       console.log('[storeSearchResults] No results to store');
       return;
@@ -469,16 +697,20 @@ class LinkedInService {
         console.log(`[storeSearchResults] ===== FULL PROFILE DATA =====`);
         console.log(JSON.stringify(profile, null, 2));
         console.log(`[storeSearchResults] ===== END PROFILE DATA =====`);
-        
+
         // Extract profile data - search API returns public_profile_url
         const publicIdentifier = profile.public_identifier || profile.publicIdentifier;
         // Prefer public_profile_url (from search API) over profile_url (Sales Navigator URL)
-        const linkedInUrl = profile.public_profile_url || 
-                          (publicIdentifier ? `https://www.linkedin.com/in/${publicIdentifier}` : null) ||
-                          profile.profile_url;
-        
+        const linkedInUrl =
+          profile.public_profile_url ||
+          (publicIdentifier ? `https://www.linkedin.com/in/${publicIdentifier}` : null) ||
+          profile.profile_url;
+
         if (!linkedInUrl) {
-          console.warn(`[storeSearchResults] Skipping profile - no URL found:`, profile.name || publicIdentifier);
+          console.warn(
+            `[storeSearchResults] Skipping profile - no URL found:`,
+            profile.name || publicIdentifier,
+          );
           continue;
         }
 
@@ -490,12 +722,12 @@ class LinkedInService {
         // Check profile.id first as it's usually the fsd_profile format (ACoAAC...)
         // Then fall back to member_urn format (urn:li:member:...)
         let linkedInId = null;
-        
+
         // Priority 1: fsd_profile format (starts with ACo, ACw, etc.)
         const possibleFsdId = profile.id || profile.fsd_profile_id || profile.profile_id;
         if (possibleFsdId && /^AC[ow][A-Z0-9_-]+$/i.test(possibleFsdId)) {
           linkedInId = possibleFsdId;
-        } 
+        }
         // Priority 2: member_urn format (urn:li:member:...)
         else if (profile.member_urn || profile.urn_id) {
           linkedInId = profile.member_urn || profile.urn_id;
@@ -510,9 +742,9 @@ class LinkedInService {
         else if (profile.id || profile.linkedin_id) {
           linkedInId = profile.id || profile.linkedin_id;
         }
-        
+
         const memberUrn = linkedInId;
-        
+
         // Normalize URL
         let normalizedUrl = linkedInUrl.trim();
         if (!normalizedUrl.startsWith('http')) {
@@ -523,10 +755,7 @@ class LinkedInService {
         const existing = await prisma.prospect.findFirst({
           where: {
             tenantId,
-            OR: [
-              { linkedInUrl: normalizedUrl },
-              ...(memberUrn ? [{ linkedInId: memberUrn }] : []),
-            ],
+            OR: [{ linkedInUrl: normalizedUrl }, ...(memberUrn ? [{ linkedInId: memberUrn }] : [])],
           },
         });
 
@@ -534,30 +763,35 @@ class LinkedInService {
           // Update existing prospect with better ID format if available
           let shouldUpdate = false;
           const updateData: any = {};
-          
+
           // Priority 1: If we have fsd_profile ID and existing doesn't, update it
           const isFsdProfileId = memberUrn && /^AC[ow][A-Z0-9_-]+$/i.test(memberUrn);
-          const existingIsFsdProfile = existing.linkedInId && /^AC[ow][A-Z0-9_-]+$/i.test(existing.linkedInId);
-          
+          const existingIsFsdProfile =
+            existing.linkedInId && /^AC[ow][A-Z0-9_-]+$/i.test(existing.linkedInId);
+
           if (isFsdProfileId && !existingIsFsdProfile) {
             // We have fsd_profile ID, existing has member_urn or nothing - upgrade it
             updateData.linkedInId = memberUrn;
             shouldUpdate = true;
-            console.log(`[storeSearchResults] Upgrading prospect ${existing.id} from ${existing.linkedInId || 'none'} to fsd_profile ID: ${memberUrn}`);
+            console.log(
+              `[storeSearchResults] Upgrading prospect ${existing.id} from ${existing.linkedInId || 'none'} to fsd_profile ID: ${memberUrn}`,
+            );
           } else if (memberUrn && !existing.linkedInId) {
             // Existing has no ID, we have one - add it
             updateData.linkedInId = memberUrn;
             shouldUpdate = true;
-            console.log(`[storeSearchResults] Adding linkedInId to prospect ${existing.id}: ${memberUrn}`);
+            console.log(
+              `[storeSearchResults] Adding linkedInId to prospect ${existing.id}: ${memberUrn}`,
+            );
           }
-          
+
           if (shouldUpdate) {
             await prisma.prospect.update({
               where: { id: existing.id },
               data: updateData,
             });
           }
-          
+
           duplicates++;
           continue;
         }
@@ -586,15 +820,22 @@ class LinkedInService {
         });
 
         stored++;
-        console.log(`[storeSearchResults] ✅ Stored: ${profile.name || profile.first_name} (${publicIdentifier}) with URN: ${memberUrn || 'none'}`);
+        console.log(
+          `[storeSearchResults] ✅ Stored: ${profile.name || profile.first_name} (${publicIdentifier}) with URN: ${memberUrn || 'none'}`,
+        );
       } catch (error: any) {
         errors++;
-        console.warn(`[storeSearchResults] ❌ Failed to store profile ${profile.name || publicIdentifier}:`, error.message);
+        console.warn(
+          `[storeSearchResults] ❌ Failed to store profile ${profile.name || publicIdentifier}:`,
+          error.message,
+        );
         // Continue with next profile
       }
     }
 
-    console.log(`[storeSearchResults] Summary: ${stored} new, ${duplicates} duplicates, ${errors} errors`);
+    console.log(
+      `[storeSearchResults] Summary: ${stored} new, ${duplicates} duplicates, ${errors} errors`,
+    );
   }
 
   /**
@@ -602,7 +843,10 @@ class LinkedInService {
    * Note: This may not always work as Sales Navigator search requires specific filters
    * Returns null if lookup fails - caller should handle gracefully
    */
-  private async lookupProfileUrn(accountId: string, publicIdentifier: string): Promise<string | null> {
+  private async lookupProfileUrn(
+    accountId: string,
+    publicIdentifier: string,
+  ): Promise<string | null> {
     let apiUrl = unipileConfig.dsn;
     if (!apiUrl.startsWith('http://') && !apiUrl.startsWith('https://')) {
       apiUrl = `https://${apiUrl}`;
@@ -655,20 +899,25 @@ class LinkedInService {
 
       // Find matching profile by public identifier
       for (const profile of results) {
-        const profilePublicId = profile.public_identifier || 
-                               profile.publicIdentifier || 
-                               profile.profile_url?.split('/in/')[1]?.split('/')[0];
-        
+        const profilePublicId =
+          profile.public_identifier ||
+          profile.publicIdentifier ||
+          profile.profile_url?.split('/in/')[1]?.split('/')[0];
+
         // Check if this profile matches
-        if (profilePublicId === username || profilePublicId?.includes(username) || username.includes(profilePublicId)) {
+        if (
+          profilePublicId === username ||
+          profilePublicId?.includes(username) ||
+          username.includes(profilePublicId)
+        ) {
           // Extract LinkedIn ID - prioritize fsd_profile format
           let linkedInId = null;
-          
+
           // Priority 1: fsd_profile format (starts with ACo, ACw, etc.)
           const possibleFsdId = profile.id || profile.fsd_profile_id || profile.profile_id;
           if (possibleFsdId && /^AC[ow][A-Z0-9_-]+$/i.test(possibleFsdId)) {
             linkedInId = possibleFsdId;
-          } 
+          }
           // Priority 2: member_urn format
           else if (profile.member_urn || profile.urn_id) {
             linkedInId = profile.member_urn || profile.urn_id;
@@ -683,9 +932,14 @@ class LinkedInService {
           else if (profile.id || profile.linkedin_id) {
             linkedInId = profile.id || profile.linkedin_id;
           }
-          
+
           // Accept fsd_profile IDs, URNs, or numeric IDs
-          if (linkedInId && (linkedInId.startsWith('urn:li:') || /^\d+$/.test(linkedInId) || /^AC[ow][A-Z0-9_-]+$/i.test(linkedInId))) {
+          if (
+            linkedInId &&
+            (linkedInId.startsWith('urn:li:') ||
+              /^\d+$/.test(linkedInId) ||
+              /^AC[ow][A-Z0-9_-]+$/i.test(linkedInId))
+          ) {
             console.log(`[lookupProfileUrn] Found matching profile with ID: ${linkedInId}`);
             return linkedInId;
           }
@@ -697,7 +951,10 @@ class LinkedInService {
     } catch (error: any) {
       // Sales Navigator search may not support username-only searches
       // Return null gracefully instead of throwing
-      console.warn(`[lookupProfileUrn] Search failed (this is expected if profile is not in Sales Navigator):`, error.response?.status || error.message);
+      console.warn(
+        `[lookupProfileUrn] Search failed (this is expected if profile is not in Sales Navigator):`,
+        error.response?.status || error.message,
+      );
       return null;
     }
   }
@@ -724,15 +981,16 @@ class LinkedInService {
     // The linkedinProfileId might be a public identifier (username), but we need URN or numeric ID
     const originalId = data.linkedinProfileId.trim();
     let providerId = originalId;
-    
+
     // Check if it's already a URN format (accept both urn:li:member: and urn:li:fsd_profile: formats)
     const isUrn = providerId.startsWith('urn:li:');
-    
+
     // Check if it's a numeric ID
     const isNumericId = /^\d+$/.test(providerId);
-    
+
     // Check if it's already a LinkedIn URL - extract username if so
-    const isLinkedInUrl = providerId.includes('linkedin.com/in/') || providerId.includes('linkedin.com/pub/');
+    const isLinkedInUrl =
+      providerId.includes('linkedin.com/in/') || providerId.includes('linkedin.com/pub/');
     if (isLinkedInUrl) {
       // Extract username from URL
       const urlMatch = providerId.match(/linkedin\.com\/(?:in|pub)\/([^\/\?]+)/);
@@ -741,17 +999,19 @@ class LinkedInService {
         console.log(`[sendInvitation] Extracted username from URL: ${providerId}`);
       }
     }
-    
+
     // Store original format for error messages
     const wasPublicIdentifier = !isUrn && !isNumericId;
-    
+
     // Declare prospect at function scope so it's accessible in error handling
     let prospect: any = null;
-    
+
     // If it's not a URN or numeric ID, try to find it in prospects table or search
     if (!isUrn && !isNumericId) {
-      console.log(`[sendInvitation] Looking up profile "${providerId}" in database (tenantId: ${data.tenantId})...`);
-      
+      console.log(
+        `[sendInvitation] Looking up profile "${providerId}" in database (tenantId: ${data.tenantId})...`,
+      );
+
       // Try to find prospect by LinkedIn URL or public identifier (case-insensitive search)
       // Search for the identifier in both linkedInId and linkedInUrl fields
       // Also try exact URL matches
@@ -763,7 +1023,7 @@ class LinkedInService {
         `www.linkedin.com/in/${providerId}`,
         `linkedin.com/in/${providerId}`,
       ];
-      
+
       // Try multiple search strategies
       prospect = await prisma.prospect.findFirst({
         where: {
@@ -774,14 +1034,14 @@ class LinkedInService {
             // Case-insensitive contains match on linkedInUrl
             { linkedInUrl: { contains: providerId, mode: 'insensitive' } },
             // Exact URL matches
-            ...linkedInUrlVariations.map(url => ({ linkedInUrl: url })),
+            ...linkedInUrlVariations.map((url) => ({ linkedInUrl: url })),
             // Case-insensitive URL pattern matches
             { linkedInUrl: { contains: `linkedin.com/in/${providerId}`, mode: 'insensitive' } },
             { linkedInUrl: { contains: `www.linkedin.com/in/${providerId}`, mode: 'insensitive' } },
           ],
         },
       });
-      
+
       resolutionAttempts.dbLookup = true;
       if (prospect) {
         resolutionAttempts.dbFound = true;
@@ -793,69 +1053,77 @@ class LinkedInService {
       } else {
         console.log(`[sendInvitation] ❌ Not found in first database query`);
       }
-      
+
       // If not found, try searching by public identifier in URL (extract from URL)
       if (!prospect) {
         console.log(`[sendInvitation] Not found with first query, trying alternative search...`);
         // Try to find by extracting username from any stored URL
         // Use a more efficient query with raw SQL-like pattern matching
         const allProspects = await prisma.prospect.findMany({
-          where: { 
+          where: {
             tenantId: data.tenantId,
-            linkedInUrl: { 
+            linkedInUrl: {
               contains: providerId,
-              mode: 'insensitive'
-            }
+              mode: 'insensitive',
+            },
           },
           select: { id: true, linkedInUrl: true, linkedInId: true },
           take: 50, // Limit to avoid performance issues
         });
-        
-        console.log(`[sendInvitation] Found ${allProspects.length} prospects with URL containing "${providerId}"`);
-        
+
+        console.log(
+          `[sendInvitation] Found ${allProspects.length} prospects with URL containing "${providerId}"`,
+        );
+
         for (const p of allProspects) {
           if (p.linkedInUrl) {
             const urlMatch = p.linkedInUrl.match(/linkedin\.com\/in\/([^\/\?]+)/i);
             if (urlMatch && urlMatch[1].toLowerCase() === providerId.toLowerCase()) {
               prospect = await prisma.prospect.findUnique({ where: { id: p.id } });
-              console.log(`[sendInvitation] ✅ Found prospect by URL extraction: ${p.linkedInUrl}, URN: ${p.linkedInId || 'none'}`);
+              console.log(
+                `[sendInvitation] ✅ Found prospect by URL extraction: ${p.linkedInUrl}, URN: ${p.linkedInId || 'none'}`,
+              );
               break;
             }
           }
         }
-        
+
         // If still not found, log for debugging
         if (!prospect) {
-          console.log(`[sendInvitation] Profile "${providerId}" not found in database. Total prospects for tenant: ${await prisma.prospect.count({ where: { tenantId: data.tenantId } })}`);
+          console.log(
+            `[sendInvitation] Profile "${providerId}" not found in database. Total prospects for tenant: ${await prisma.prospect.count({ where: { tenantId: data.tenantId } })}`,
+          );
         } else if (prospect && !prospect.linkedInId) {
           // Update dbFound flag if prospect was found in alternative search
           resolutionAttempts.dbFound = true;
         }
       }
-      
+
       // If found and has a proper LinkedIn ID (URN or numeric), use it
       // Accept both urn:li:member: and urn:li:fsd_profile: formats
       let urnResolved = false;
-      
+
       // Force URN resolution if prospect was found but missing URN
       if (resolutionAttempts.dbFound && prospect && !prospect.linkedInId) {
         console.log(`[sendInvitation] 🔧 FORCING URN resolution - prospect found but missing URN`);
       }
-      
+
       // Check if prospect has a valid URN or fsd_profile ID
       // Valid formats: urn:li:member:..., numeric ID, or fsd_profile ID (ACoAAC... or ACwAA...)
-      const hasValidUrn = prospect?.linkedInId && 
+      const hasValidUrn =
+        prospect?.linkedInId &&
         typeof prospect.linkedInId === 'string' &&
         prospect.linkedInId.trim().length > 0 &&
-        (prospect.linkedInId.startsWith('urn:li:') || 
-         /^\d+$/.test(prospect.linkedInId) || 
-         /^AC[ow][A-Z0-9_-]+$/i.test(prospect.linkedInId));
-      
+        (prospect.linkedInId.startsWith('urn:li:') ||
+          /^\d+$/.test(prospect.linkedInId) ||
+          /^AC[ow][A-Z0-9_-]+$/i.test(prospect.linkedInId));
+
       // Check if it's a member_urn (which may not work with Unipile API)
       const isMemberUrn = prospect?.linkedInId?.startsWith('urn:li:member:');
       // Check if it's an fsd_profile ID (most reliable format)
-      const isFsdProfileId = prospect?.linkedInId && /^AC[ow][A-Z0-9_-]+$/i.test(prospect.linkedInId);
-      
+      const isFsdProfileId =
+        prospect?.linkedInId && /^AC[ow][A-Z0-9_-]+$/i.test(prospect.linkedInId);
+
       console.log(`[sendInvitation] URN check:`, {
         hasProspect: !!prospect,
         hasLinkedInId: !!prospect?.linkedInId,
@@ -866,15 +1134,17 @@ class LinkedInService {
         isMemberUrn: isMemberUrn,
         isFsdProfileId: isFsdProfileId,
       });
-      
+
       if (hasValidUrn) {
         providerId = prospect.linkedInId;
-        
+
         // If we have a member_urn, try to get fsd_profile ID via search (more reliable)
         // The Unipile API may reject member_urn format, so we should try to get fsd_profile ID
         if (isMemberUrn && !isFsdProfileId) {
-          console.log(`[sendInvitation] ⚠️ Found member_urn in database, but trying to get fsd_profile ID (more reliable)...`);
-          
+          console.log(
+            `[sendInvitation] ⚠️ Found member_urn in database, but trying to get fsd_profile ID (more reliable)...`,
+          );
+
           // Method 1: Try checking sent invitations first (fastest, might have the correct format)
           try {
             resolutionAttempts.invitationsCheck = true;
@@ -887,8 +1157,10 @@ class LinkedInService {
 
             if (sentInvitations && sentInvitations.items) {
               const items = Array.isArray(sentInvitations.items) ? sentInvitations.items : [];
-              console.log(`[sendInvitation] Checking ${items.length} sent invitations for matching profile...`);
-              
+              console.log(
+                `[sendInvitation] Checking ${items.length} sent invitations for matching profile...`,
+              );
+
               // Extract username from prospect's LinkedIn URL or use originalId
               let searchIdentifier = originalId;
               if (prospect.linkedInUrl) {
@@ -897,10 +1169,15 @@ class LinkedInService {
                   searchIdentifier = urlMatch[1];
                 }
               }
-              
+
               for (const invitation of items) {
                 const publicId = invitation.invited_user_public_id || invitation.invited_user;
-                if (publicId && (publicId === searchIdentifier || publicId.includes(searchIdentifier) || searchIdentifier.includes(publicId))) {
+                if (
+                  publicId &&
+                  (publicId === searchIdentifier ||
+                    publicId.includes(searchIdentifier) ||
+                    searchIdentifier.includes(publicId))
+                ) {
                   const invitationUrn = invitation.invited_user_id;
                   if (invitationUrn) {
                     // Found a matching invitation - use the format that worked before
@@ -908,37 +1185,51 @@ class LinkedInService {
                       // Found fsd_profile ID from previous invitation
                       providerId = invitationUrn;
                       resolutionAttempts.invitationsFound = true;
-                      console.log(`[sendInvitation] ✅ Found fsd_profile ID from sent invitations: ${providerId}`);
-                      
+                      console.log(
+                        `[sendInvitation] ✅ Found fsd_profile ID from sent invitations: ${providerId}`,
+                      );
+
                       // Update prospect with the more reliable fsd_profile ID
                       try {
                         await prisma.prospect.update({
                           where: { id: prospect.id },
                           data: { linkedInId: invitationUrn },
                         });
-                        console.log(`[sendInvitation] ✅ Updated prospect with fsd_profile ID from invitations: ${invitationUrn}`);
+                        console.log(
+                          `[sendInvitation] ✅ Updated prospect with fsd_profile ID from invitations: ${invitationUrn}`,
+                        );
                       } catch (updateError: any) {
-                        console.warn(`[sendInvitation] Failed to update prospect:`, updateError.message);
+                        console.warn(
+                          `[sendInvitation] Failed to update prospect:`,
+                          updateError.message,
+                        );
                       }
                       break; // Found it, no need to continue
                     } else if (invitationUrn.startsWith('urn:li:') || /^\d+$/.test(invitationUrn)) {
                       // Found a different format that worked before - might be worth trying
-                      console.log(`[sendInvitation] Found different format in sent invitations: ${invitationUrn}`);
+                      console.log(
+                        `[sendInvitation] Found different format in sent invitations: ${invitationUrn}`,
+                      );
                     }
                   }
                 }
               }
             }
           } catch (invitationError: any) {
-            console.warn(`[sendInvitation] Failed to check sent invitations (non-fatal):`, invitationError.message);
+            console.warn(
+              `[sendInvitation] Failed to check sent invitations (non-fatal):`,
+              invitationError.message,
+            );
           }
-          
+
           // Method 2: Check if this profile was recently stored with fsd_profile ID in search results
           // Sometimes search results are stored with fsd_profile ID but the prospect lookup found an older record
           // Also check if there are other prospects with the same linkedInId (member_urn) that might have fsd_profile ID
           try {
-            console.log(`[sendInvitation] Checking for recently stored profile with fsd_profile ID...`);
-            
+            console.log(
+              `[sendInvitation] Checking for recently stored profile with fsd_profile ID...`,
+            );
+
             // First, check if the same prospect was updated recently with fsd_profile ID
             const recentProspect = await prisma.prospect.findFirst({
               where: {
@@ -948,20 +1239,28 @@ class LinkedInService {
               },
               orderBy: { updatedAt: 'desc' },
             });
-            
-            if (recentProspect && recentProspect.linkedInId && /^AC[ow][A-Z0-9_-]+$/i.test(recentProspect.linkedInId)) {
+
+            if (
+              recentProspect &&
+              recentProspect.linkedInId &&
+              /^AC[ow][A-Z0-9_-]+$/i.test(recentProspect.linkedInId)
+            ) {
               // Found a more recent version with fsd_profile ID
               providerId = recentProspect.linkedInId;
               resolutionAttempts.searchFound = true;
-              console.log(`[sendInvitation] ✅ Found fsd_profile ID from recent prospect record: ${providerId}`);
-              
+              console.log(
+                `[sendInvitation] ✅ Found fsd_profile ID from recent prospect record: ${providerId}`,
+              );
+
               // Update the current prospect with the fsd_profile ID
               try {
                 await prisma.prospect.update({
                   where: { id: prospect.id },
                   data: { linkedInId: recentProspect.linkedInId },
                 });
-                console.log(`[sendInvitation] ✅ Updated prospect with fsd_profile ID from recent record: ${recentProspect.linkedInId}`);
+                console.log(
+                  `[sendInvitation] ✅ Updated prospect with fsd_profile ID from recent record: ${recentProspect.linkedInId}`,
+                );
               } catch (updateError: any) {
                 console.warn(`[sendInvitation] Failed to update prospect:`, updateError.message);
               }
@@ -976,34 +1275,50 @@ class LinkedInService {
                 },
                 take: 5,
               });
-              
+
               for (const otherProspect of prospectsWithSameUrn) {
-                if (otherProspect.linkedInId && /^AC[ow][A-Z0-9_-]+$/i.test(otherProspect.linkedInId)) {
+                if (
+                  otherProspect.linkedInId &&
+                  /^AC[ow][A-Z0-9_-]+$/i.test(otherProspect.linkedInId)
+                ) {
                   // Found another prospect with the same member_urn but with fsd_profile ID
                   providerId = otherProspect.linkedInId;
                   resolutionAttempts.searchFound = true;
-                  console.log(`[sendInvitation] ✅ Found fsd_profile ID from another prospect with same URN: ${providerId}`);
-                  
+                  console.log(
+                    `[sendInvitation] ✅ Found fsd_profile ID from another prospect with same URN: ${providerId}`,
+                  );
+
                   // Update the current prospect with the fsd_profile ID
                   try {
                     await prisma.prospect.update({
                       where: { id: prospect.id },
                       data: { linkedInId: otherProspect.linkedInId },
                     });
-                    console.log(`[sendInvitation] ✅ Updated prospect with fsd_profile ID from other prospect: ${otherProspect.linkedInId}`);
+                    console.log(
+                      `[sendInvitation] ✅ Updated prospect with fsd_profile ID from other prospect: ${otherProspect.linkedInId}`,
+                    );
                     break;
                   } catch (updateError: any) {
-                    console.warn(`[sendInvitation] Failed to update prospect:`, updateError.message);
+                    console.warn(
+                      `[sendInvitation] Failed to update prospect:`,
+                      updateError.message,
+                    );
                   }
                 }
               }
             }
           } catch (dbError: any) {
-            console.warn(`[sendInvitation] Failed to check recent prospect records (non-fatal):`, dbError.message);
+            console.warn(
+              `[sendInvitation] Failed to check recent prospect records (non-fatal):`,
+              dbError.message,
+            );
           }
-          
+
           // Method 3: Try Unipile search API if we didn't find fsd_profile ID from invitations or recent records
-          if (!resolutionAttempts.invitationsFound && !resolutionAttempts.searchFound || !/^AC[ow][A-Z0-9_-]+$/i.test(providerId)) {
+          if (
+            (!resolutionAttempts.invitationsFound && !resolutionAttempts.searchFound) ||
+            !/^AC[ow][A-Z0-9_-]+$/i.test(providerId)
+          ) {
             try {
               resolutionAttempts.searchApi = true;
               // Use the original public identifier (username) for search, not the member_urn
@@ -1015,56 +1330,80 @@ class LinkedInService {
                   searchIdentifier = urlMatch[1];
                 }
               }
-              console.log(`[sendInvitation] Searching for fsd_profile ID using public identifier: ${searchIdentifier}`);
+              console.log(
+                `[sendInvitation] Searching for fsd_profile ID using public identifier: ${searchIdentifier}`,
+              );
               const searchUrn = await this.lookupProfileUrn(account.unipileId, searchIdentifier);
               if (searchUrn && /^AC[ow][A-Z0-9_-]+$/i.test(searchUrn)) {
                 // Found fsd_profile ID - use it instead
                 providerId = searchUrn;
                 resolutionAttempts.searchFound = true;
                 console.log(`[sendInvitation] ✅ Found fsd_profile ID via search: ${providerId}`);
-                
+
                 // Update prospect with the more reliable fsd_profile ID
                 try {
                   await prisma.prospect.update({
                     where: { id: prospect.id },
                     data: { linkedInId: searchUrn },
                   });
-                  console.log(`[sendInvitation] ✅ Updated prospect with fsd_profile ID: ${searchUrn}`);
+                  console.log(
+                    `[sendInvitation] ✅ Updated prospect with fsd_profile ID: ${searchUrn}`,
+                  );
                 } catch (updateError: any) {
-                  console.warn(`[sendInvitation] Failed to update prospect with fsd_profile ID:`, updateError.message);
+                  console.warn(
+                    `[sendInvitation] Failed to update prospect with fsd_profile ID:`,
+                    updateError.message,
+                  );
                 }
               } else if (searchUrn) {
                 // Got a different format from search, but still update if it's different
-                console.log(`[sendInvitation] Search returned different format: ${searchUrn}, keeping original: ${prospect.linkedInId}`);
+                console.log(
+                  `[sendInvitation] Search returned different format: ${searchUrn}, keeping original: ${prospect.linkedInId}`,
+                );
               } else {
-                console.log(`[sendInvitation] Search did not find fsd_profile ID, will try member_urn formats`);
+                console.log(
+                  `[sendInvitation] Search did not find fsd_profile ID, will try member_urn formats`,
+                );
               }
             } catch (searchError: any) {
-              console.warn(`[sendInvitation] Failed to search for fsd_profile ID (non-fatal):`, searchError.message);
+              console.warn(
+                `[sendInvitation] Failed to search for fsd_profile ID (non-fatal):`,
+                searchError.message,
+              );
               // Continue with member_urn - we'll try it in the formatsToTry array
             }
           }
         }
-        
+
         urnResolved = true;
-        console.log(`[sendInvitation] ✅ Found prospect in database, using LinkedIn ID: ${providerId}`);
+        console.log(
+          `[sendInvitation] ✅ Found prospect in database, using LinkedIn ID: ${providerId}`,
+        );
       } else {
         // Prospect not found OR found but missing URN - try to resolve URN
         console.log(`[sendInvitation] ========== ENTERING URN RESOLUTION BLOCK ==========`);
-        console.log(`[sendInvitation] hasValidUrn: ${hasValidUrn}, prospect: ${!!prospect}, prospect.linkedInId: ${prospect?.linkedInId}`);
+        console.log(
+          `[sendInvitation] hasValidUrn: ${hasValidUrn}, prospect: ${!!prospect}, prospect.linkedInId: ${prospect?.linkedInId}`,
+        );
         if (prospect && !prospect.linkedInId) {
-          console.log(`[sendInvitation] ⚠️ Found prospect but missing linkedInId (URN). Prospect ID: ${prospect.id}, URL: ${prospect.linkedInUrl}`);
+          console.log(
+            `[sendInvitation] ⚠️ Found prospect but missing linkedInId (URN). Prospect ID: ${prospect.id}, URL: ${prospect.linkedInUrl}`,
+          );
           console.log(`[sendInvitation] Attempting to resolve URN via search API...`);
         } else {
-          console.log(`[sendInvitation] Profile not found in database, attempting to resolve URN...`);
+          console.log(
+            `[sendInvitation] Profile not found in database, attempting to resolve URN...`,
+          );
         }
-        
+
         // Try multiple methods to resolve URN
         // Method 1: Try Unipile search API
         try {
           console.log(`[sendInvitation] Setting resolutionAttempts.searchApi = true`);
           resolutionAttempts.searchApi = true;
-          console.log(`[sendInvitation] About to call lookupProfileUrn with accountId: ${account.unipileId}, providerId: ${providerId}`);
+          console.log(
+            `[sendInvitation] About to call lookupProfileUrn with accountId: ${account.unipileId}, providerId: ${providerId}`,
+          );
           const searchUrn = await this.lookupProfileUrn(account.unipileId, providerId);
           console.log(`[sendInvitation] lookupProfileUrn returned: ${searchUrn || 'null'}`);
           if (searchUrn) {
@@ -1072,7 +1411,7 @@ class LinkedInService {
             providerId = searchUrn;
             urnResolved = true;
             console.log(`[sendInvitation] ✅ Found profile URN via Unipile search: ${providerId}`);
-            
+
             // If we found the prospect in DB but it was missing URN, update it now
             if (prospect && !prospect.linkedInId) {
               try {
@@ -1082,7 +1421,10 @@ class LinkedInService {
                 });
                 console.log(`[sendInvitation] ✅ Updated prospect with URN: ${searchUrn}`);
               } catch (updateError: any) {
-                console.warn(`[sendInvitation] Failed to update prospect with URN:`, updateError.message);
+                console.warn(
+                  `[sendInvitation] Failed to update prospect with URN:`,
+                  updateError.message,
+                );
               }
             }
           } else {
@@ -1099,24 +1441,38 @@ class LinkedInService {
 
               if (sentInvitations && sentInvitations.items) {
                 const items = Array.isArray(sentInvitations.items) ? sentInvitations.items : [];
-                console.log(`[sendInvitation] Checking ${items.length} sent invitations for matching profile...`);
-                
+                console.log(
+                  `[sendInvitation] Checking ${items.length} sent invitations for matching profile...`,
+                );
+
                 for (const invitation of items) {
                   const publicId = invitation.invited_user_public_id || invitation.invited_user;
-                  if (publicId && (publicId === providerId || publicId.includes(providerId) || providerId.includes(publicId))) {
+                  if (
+                    publicId &&
+                    (publicId === providerId ||
+                      publicId.includes(providerId) ||
+                      providerId.includes(publicId))
+                  ) {
                     const invitationUrn = invitation.invited_user_id;
-                    if (invitationUrn && (invitationUrn.startsWith('urn:li:') || /^\d+$/.test(invitationUrn))) {
+                    if (
+                      invitationUrn &&
+                      (invitationUrn.startsWith('urn:li:') || /^\d+$/.test(invitationUrn))
+                    ) {
                       resolutionAttempts.invitationsFound = true;
                       providerId = invitationUrn;
                       urnResolved = true;
-                      console.log(`[sendInvitation] ✅ Found profile URN from sent invitations: ${providerId}`);
+                      console.log(
+                        `[sendInvitation] ✅ Found profile URN from sent invitations: ${providerId}`,
+                      );
                       break;
                     }
                   }
                 }
-                
+
                 if (!urnResolved) {
-                  console.log(`[sendInvitation] Profile not found in ${items.length} sent invitations`);
+                  console.log(
+                    `[sendInvitation] Profile not found in ${items.length} sent invitations`,
+                  );
                 }
               } else {
                 console.log(`[sendInvitation] No sent invitations found or empty response`);
@@ -1139,25 +1495,30 @@ class LinkedInService {
           });
           // Continue to error handling - don't fail here, let it fall through to the final check
         }
-        
+
         if (!urnResolved) {
-          console.log(`[sendInvitation] URN resolution failed. urnResolved: ${urnResolved}, resolutionAttempts:`, JSON.stringify(resolutionAttempts));
+          console.log(
+            `[sendInvitation] URN resolution failed. urnResolved: ${urnResolved}, resolutionAttempts:`,
+            JSON.stringify(resolutionAttempts),
+          );
           // Search failed or profile not found - provide helpful error
           const linkedInUrl = `https://www.linkedin.com/in/${providerId}`;
-          const isCompanyPage = providerId.includes('company') || providerId.includes('organization') || 
-                               !providerId.match(/^[a-z0-9-]+$/i); // Simple heuristic
-          
+          const isCompanyPage =
+            providerId.includes('company') ||
+            providerId.includes('organization') ||
+            !providerId.match(/^[a-z0-9-]+$/i); // Simple heuristic
+
           let errorMessage = `Could not resolve LinkedIn profile ID for "${originalId}".\n\n`;
           errorMessage += `The Unipile API requires one of the following ID formats:\n`;
           errorMessage += `1. fsd_profile ID: "ACoAACcLjr0B..." (most reliable, from profile.id field)\n`;
           errorMessage += `2. member_urn: "urn:li:member:123456789" (from search results)\n`;
           errorMessage += `3. Numeric LinkedIn ID: "123456789"\n\n`;
-          
+
           if (isCompanyPage) {
             errorMessage += `⚠️ Note: "${providerId}" appears to be a company/organization page. `;
             errorMessage += `Connection invitations can only be sent to individual profiles, not company pages.\n\n`;
           }
-          
+
           errorMessage += `Recommended Solutions:\n`;
           errorMessage += `1. **Use the profile ID from search results** (BEST - Use this now):\n`;
           errorMessage += `   - When you search, check the "id" field first (e.g., "ACoAACcLjr0B...")\n`;
@@ -1172,7 +1533,7 @@ class LinkedInService {
           errorMessage += `   - Query your prospects table to find profiles by linkedInUrl: "${linkedInUrl}"\n\n`;
           errorMessage += `Note: Automatic URN lookup from username is not supported because Sales Navigator `;
           errorMessage += `search requires specific filters (location, industry, etc.) and cannot search by username alone.`;
-          
+
           throw new Error(errorMessage);
         }
       }
@@ -1193,7 +1554,7 @@ class LinkedInService {
     // Try different ID formats - Unipile API may accept different formats
     // Strategy: Try multiple formats including URL, public identifier, fsd_profile, numeric, and URN
     const formatsToTry: Array<{ format: string; value: string }> = [];
-    
+
     // Priority 0: If we have the prospect's LinkedIn URL, try the public identifier and full URL
     if (prospect && prospect.linkedInUrl) {
       // Extract public identifier from the prospect's URL
@@ -1206,7 +1567,7 @@ class LinkedInService {
         formatsToTry.push({ format: 'profile_url', value: prospect.linkedInUrl });
       }
     }
-    
+
     // Priority 1: fsd_profile ID (most reliable format for Unipile API)
     if (/^AC[ow][A-Z0-9_-]+$/i.test(providerId)) {
       // Already an fsd_profile ID (starts with ACo or ACw)
@@ -1244,7 +1605,7 @@ class LinkedInService {
       }
       formatsToTry.push({ format: 'as_is', value: providerId });
     }
-    
+
     const requestBody: any = {
       account_id: account.unipileId,
     };
@@ -1261,24 +1622,24 @@ class LinkedInService {
     let lastError: any = null;
     for (const format of formatsToTry) {
       requestBody.provider_id = format.value;
-      console.log(`[sendInvitation] Trying format "${format.format}" with provider_id: ${format.value}`);
+      console.log(
+        `[sendInvitation] Trying format "${format.format}" with provider_id: ${format.value}`,
+      );
       console.log(`[sendInvitation] Full request body:`, JSON.stringify(requestBody, null, 2));
       console.log(`[sendInvitation] Request URL: ${fullUrl}`);
-      
-      try {
-        const response = await axios.post(
-          fullUrl,
-          requestBody,
-          {
-            headers: {
-              'X-API-KEY': unipileConfig.accessToken,
-              'Content-Type': 'application/json',
-            },
-            timeout: 30000,
-          },
-        );
 
-        console.log(`[sendInvitation] ✅ Invitation sent successfully with format "${format.format}"`);
+      try {
+        const response = await axios.post(fullUrl, requestBody, {
+          headers: {
+            'X-API-KEY': unipileConfig.accessToken,
+            'Content-Type': 'application/json',
+          },
+          timeout: 30000,
+        });
+
+        console.log(
+          `[sendInvitation] ✅ Invitation sent successfully with format "${format.format}"`,
+        );
         console.log(`[sendInvitation] Response:`, JSON.stringify(response.data, null, 2));
         return response.data;
       } catch (error: any) {
@@ -1289,81 +1650,108 @@ class LinkedInService {
           data: error.response?.data,
           message: error.message,
         };
-        console.warn(`[sendInvitation] Format "${format.format}" failed:`, JSON.stringify(errorDetails, null, 2));
+        console.warn(
+          `[sendInvitation] Format "${format.format}" failed:`,
+          JSON.stringify(errorDetails, null, 2),
+        );
         // Continue to next format
       }
     }
-    
+
     // All formats failed
-    console.error(`[sendInvitation] All ${formatsToTry.length} format(s) failed. Last error:`, lastError?.response?.data);
-    
+    console.error(
+      `[sendInvitation] All ${formatsToTry.length} format(s) failed. Last error:`,
+      lastError?.response?.data,
+    );
+
     // Use the last error for error handling
     if (!lastError) {
       throw new Error(
         `Failed to send invitation: No valid ID format found for "${originalId}". ` +
-        `Please search for this profile first using POST /api/v1/unipile/linkedin/search to get the fsd_profile ID.`
+          `Please search for this profile first using POST /api/v1/unipile/linkedin/search to get the fsd_profile ID.`,
       );
     }
-    
+
     const error = lastError;
-    
+
     // Check if this might be a company page
     // Company/showcase pages often have names that don't match typical person name patterns
     // Safely get LinkedIn URL - prospect might be null if not found in database
-    const linkedInUrl = (prospect && prospect.linkedInUrl) ? prospect.linkedInUrl : `https://www.linkedin.com/in/${originalId}`;
+    const linkedInUrl =
+      prospect && prospect.linkedInUrl
+        ? prospect.linkedInUrl
+        : `https://www.linkedin.com/in/${originalId}`;
     const identifier = originalId.toLowerCase();
-    
+
     // Strong indicators of company/showcase pages
-    const hasCompanyKeywords = identifier.includes('company') || 
-                               identifier.includes('organization') ||
-                               identifier.includes('showcase');
-    const hasCompanyUrlPattern = linkedInUrl.includes('/company/') ||
-                                 linkedInUrl.includes('/organization/') ||
-                                 linkedInUrl.includes('/showcase/');
-    
+    const hasCompanyKeywords =
+      identifier.includes('company') ||
+      identifier.includes('organization') ||
+      identifier.includes('showcase');
+    const hasCompanyUrlPattern =
+      linkedInUrl.includes('/company/') ||
+      linkedInUrl.includes('/organization/') ||
+      linkedInUrl.includes('/showcase/');
+
     // If API rejects all formats AND search fails, it's likely a company page
     // This is especially true if the identifier contains business-related keywords
-    const apiRejectedAllFormats = error.response?.status === 400 && 
-                                   formatsToTry.length > 1 &&
-                                   !resolutionAttempts.searchFound &&
-                                   !resolutionAttempts.invitationsFound;
-    
+    const apiRejectedAllFormats =
+      error.response?.status === 400 &&
+      formatsToTry.length > 1 &&
+      !resolutionAttempts.searchFound &&
+      !resolutionAttempts.invitationsFound;
+
     // Business-related identifiers that are often company pages
-    const businessKeywords = ['consulting', 'solutions', 'services', 'group', 'partners', 'associates', 'enterprises'];
-    const hasBusinessKeyword = businessKeywords.some(keyword => identifier.includes(keyword));
-    
+    const businessKeywords = [
+      'consulting',
+      'solutions',
+      'services',
+      'group',
+      'partners',
+      'associates',
+      'enterprises',
+    ];
+    const hasBusinessKeyword = businessKeywords.some((keyword) => identifier.includes(keyword));
+
     // If API rejected all formats and identifier has business keywords, likely a company page
-    const isCompanyPage = hasCompanyKeywords || hasCompanyUrlPattern || 
-                          (apiRejectedAllFormats && hasBusinessKeyword);
-    
+    const isCompanyPage =
+      hasCompanyKeywords || hasCompanyUrlPattern || (apiRejectedAllFormats && hasBusinessKeyword);
+
     // Log the actual error from API for debugging
     console.error(`[sendInvitation] API Error:`, {
       status: error.response?.status,
       statusText: error.response?.statusText,
       detail: error.response?.data?.detail,
       message: error.response?.data?.message,
-      providerIdSent: formatsToTry.length > 0 ? formatsToTry[formatsToTry.length - 1].value : providerId,
+      providerIdSent:
+        formatsToTry.length > 0 ? formatsToTry[formatsToTry.length - 1].value : providerId,
       originalProviderId: providerId,
       originalInput: originalId,
-      formatsTried: formatsToTry.map(f => f.format),
+      formatsTried: formatsToTry.map((f) => f.format),
       isCompanyPage: isCompanyPage,
       linkedInUrl: linkedInUrl,
     });
-    
+
     // If we get a format error, provide helpful guidance
-    if (error.response?.status === 400 && 
-        (error.response?.data?.detail?.includes("does not match provider's expected format") ||
-         error.response?.data?.detail?.includes("Invalid parameters") ||
-         error.response?.data?.detail?.includes("User ID does not match"))) {
+    if (
+      error.response?.status === 400 &&
+      (error.response?.data?.detail?.includes("does not match provider's expected format") ||
+        error.response?.data?.detail?.includes('Invalid parameters') ||
+        error.response?.data?.detail?.includes('User ID does not match'))
+    ) {
       const suggestions = [];
-      
+
       if (wasPublicIdentifier) {
         // Determine accurate database status
         let dbStatus = 'Not attempted';
         if (resolutionAttempts.dbLookup) {
           if (resolutionAttempts.dbFound) {
             // Check if we actually have a URN (might be member_urn that API rejects)
-            const hasUrn = providerId && (providerId.startsWith('urn:li:') || /^\d+$/.test(providerId) || /^AC[ow][A-Z0-9_-]+$/i.test(providerId));
+            const hasUrn =
+              providerId &&
+              (providerId.startsWith('urn:li:') ||
+                /^\d+$/.test(providerId) ||
+                /^AC[ow][A-Z0-9_-]+$/i.test(providerId));
             if (hasUrn) {
               const isMemberUrn = providerId.startsWith('urn:li:member:');
               const isFsdProfile = /^AC[ow][A-Z0-9_-]+$/i.test(providerId);
@@ -1379,14 +1767,18 @@ class LinkedInService {
             dbStatus = 'Not found in database';
           }
         }
-        
+
         const searchStatus = resolutionAttempts.searchApi
-          ? (resolutionAttempts.searchFound ? 'Found URN' : 'Failed or not found')
+          ? resolutionAttempts.searchFound
+            ? 'Found URN'
+            : 'Failed or not found'
           : 'Not attempted';
         const invitationsStatus = resolutionAttempts.invitationsCheck
-          ? (resolutionAttempts.invitationsFound ? 'Found URN' : 'Not found')
+          ? resolutionAttempts.invitationsFound
+            ? 'Found URN'
+            : 'Not found'
           : 'Not attempted';
-          
+
         // Check if this is a company page first (most important message)
         if (isCompanyPage) {
           suggestions.push(
@@ -1406,7 +1798,7 @@ class LinkedInService {
             `  "keywords": "tableau",`,
             `  "company": "Tableau",`,
             `  "limit": 25`,
-            `}`
+            `}`,
           );
         } else {
           suggestions.push(
@@ -1439,24 +1831,25 @@ class LinkedInService {
             `{`,
             `  "keywords": "${originalId.includes('-') ? originalId.replace(/-/g, ' ') : originalId}",`,
             `  "limit": 25`,
-            `}`
+            `}`,
           );
         }
       } else {
         // We tried to use a URN but API rejected it
-        const lastFormatTried = formatsToTry.length > 0 ? formatsToTry[formatsToTry.length - 1].value : providerId;
-        
+        const lastFormatTried =
+          formatsToTry.length > 0 ? formatsToTry[formatsToTry.length - 1].value : providerId;
+
         // isCompanyPage is already computed above in the error handling section
-        
+
         suggestions.push(
           `⚠️ The Unipile API rejected all tried ID formats for this profile.`,
-          `Tried formats: ${formatsToTry.map(f => f.format).join(', ')}`,
+          `Tried formats: ${formatsToTry.map((f) => f.format).join(', ')}`,
           `Last format tried: "${lastFormatTried}"`,
           `Original input: "${originalId}"`,
           `LinkedIn URL: ${linkedInUrl}`,
           ``,
         );
-        
+
         if (isCompanyPage) {
           suggestions.push(
             `⚠️ IMPORTANT: "${originalId}" appears to be a company/organization page.`,
@@ -1468,14 +1861,14 @@ class LinkedInService {
             `1. Search for individual employees using the search endpoint`,
             `2. Use their individual profile URLs (e.g., linkedin.com/in/john-doe)`,
             `3. Individual profiles will have fsd_profile IDs that work with the API`,
-            ``
+            ``,
           );
         } else {
           suggestions.push(
             `The Unipile API requires an fsd_profile ID format (e.g., "ACoAACcLjr0B...") for this profile.`,
             `Both member_urn and numeric ID formats were rejected, which means we need the fsd_profile ID.`,
             ``,
-            `Formats tried: ${formatsToTry.map(f => `${f.format}="${f.value}"`).join(', ')}`,
+            `Formats tried: ${formatsToTry.map((f) => `${f.format}="${f.value}"`).join(', ')}`,
             ``,
             `✅ SOLUTION - You MUST search for this profile first:`,
             `1. Run a LinkedIn search: POST /api/v1/unipile/linkedin/search`,
@@ -1491,14 +1884,14 @@ class LinkedInService {
             ``,
             `Alternative: Check if you've sent an invitation to this profile before`,
             `- The sent invitations endpoint may have the correct format that worked previously`,
-            ``
+            ``,
           );
         }
       }
-      
+
       throw new Error(suggestions.join('\n'));
     }
-    
+
     // Re-throw with original error message for other errors
     if (error.response?.data?.detail) {
       throw new Error(error.response.data.detail);
@@ -1512,8 +1905,8 @@ class LinkedInService {
     // Fallback if error has no message
     throw new Error(
       `Failed to send invitation to "${originalId}". ` +
-      `Unipile API returned status ${error.response?.status || 'unknown'}. ` +
-      `Please search for this profile first using POST /api/v1/unipile/linkedin/search to get the fsd_profile ID.`
+        `Unipile API returned status ${error.response?.status || 'unknown'}. ` +
+        `Please search for this profile first using POST /api/v1/unipile/linkedin/search to get the fsd_profile ID.`,
     );
   }
 
@@ -1560,7 +1953,9 @@ class LinkedInService {
     const fullUrl = `${apiUrl}/api/v1/users/invite/sent?${params.toString()}`;
 
     try {
-      console.log(`[getSentInvitations] Fetching sent invitations for account: ${account.unipileId}`);
+      console.log(
+        `[getSentInvitations] Fetching sent invitations for account: ${account.unipileId}`,
+      );
       const response = await axios.get(fullUrl, {
         headers: {
           'X-API-KEY': unipileConfig.accessToken,
@@ -1570,7 +1965,9 @@ class LinkedInService {
         timeout: 30000,
       });
 
-      console.log(`[getSentInvitations] Successfully fetched invitations, count: ${response.data?.items?.length || 0}`);
+      console.log(
+        `[getSentInvitations] Successfully fetched invitations, count: ${response.data?.items?.length || 0}`,
+      );
       return response.data;
     } catch (error: any) {
       const errorDetails = {
@@ -1580,7 +1977,7 @@ class LinkedInService {
         message: error.message,
       };
       console.error('[getSentInvitations] API Error:', errorDetails);
-      
+
       // Provide more specific error messages
       if (error.response?.status === 401) {
         throw new Error('Authentication failed. Please reconnect your LinkedIn account.');
@@ -1589,12 +1986,14 @@ class LinkedInService {
         throw new Error('Access denied. This feature may require Sales Navigator subscription.');
       }
       if (error.response?.status === 404) {
-        throw new Error('Sent invitations endpoint not found. This feature may not be available in your Unipile plan.');
+        throw new Error(
+          'Sent invitations endpoint not found. This feature may not be available in your Unipile plan.',
+        );
       }
       if (error.response?.status === 500) {
         throw new Error('Unipile API server error. Please try again later.');
       }
-      
+
       if (error.response?.data?.detail) {
         throw new Error(error.response.data.detail);
       }

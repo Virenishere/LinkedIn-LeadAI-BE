@@ -215,6 +215,107 @@ class LinkedInController {
   }
 
   /**
+   * 📜 Get Comprehensive Invitation History
+   * GET /api/v1/unipile/linkedin/invitations/history
+   */
+  async getInvitationHistory(req: Request, res: Response) {
+    try {
+      const user = (req as AuthRequest).user;
+      if (!user || !user.tenantId) {
+        return res.status(401).json({ success: false, message: 'Unauthorized' });
+      }
+
+      const { accountId, limit, includeAccepted } = req.query;
+
+      console.log('[getInvitationHistory] Fetching invitation history:', {
+        userId: user.id,
+        tenantId: user.tenantId,
+        accountId,
+        limit,
+        includeAccepted,
+      });
+
+      const result = await linkedinService.getInvitationHistory({
+        tenantId: user.tenantId,
+        accountId: accountId as string | undefined,
+        limit: limit ? parseInt(limit as string, 10) : 50,
+        includeAccepted: includeAccepted !== 'false',
+      });
+
+      return res.json({ success: true, data: result });
+    } catch (error: any) {
+      console.error('❌ getInvitationHistory error:', error);
+      return res.status(500).json({
+        success: false,
+        message: error.message || 'Failed to get invitation history',
+      });
+    }
+  }
+
+  /**
+   * 👤 Get LinkedIn Followers
+   * GET /api/v1/unipile/linkedin/followers
+   */
+  async getFollowers(req: Request, res: Response) {
+    try {
+      const user = (req as AuthRequest).user;
+
+      if (!user || !user.tenantId) {
+        return res.status(401).json({
+          success: false,
+          message: 'Unauthorized',
+        });
+      }
+
+      const { accountId, cursor, limit } = req.query;
+
+      console.log('[getFollowers] Fetching followers:', {
+        userId: user.id,
+        tenantId: user.tenantId,
+        accountId,
+        cursor,
+        limit,
+      });
+
+      const result = await linkedinService.getFollowers({
+        tenantId: user.tenantId,
+        accountId: accountId as string | undefined,
+        cursor: cursor as string | undefined,
+        limit: limit ? parseInt(limit as string, 10) : 20,
+      });
+
+      // Endpoint not available → graceful success
+      if (result.available === false) {
+        return res.status(200).json({
+          success: true,
+          data: {
+            total: 0,
+            followers: [],
+          },
+          available: false,
+          message: result.message,
+        });
+      }
+
+      return res.status(200).json({
+        success: true,
+        data: result,
+      });
+    } catch (error: any) {
+      console.error('❌ getFollowers error:', {
+        message: error.message,
+        status: error.response?.status,
+        data: error.response?.data,
+      });
+
+      return res.status(500).json({
+        success: false,
+        message: error.message || 'Failed to fetch followers',
+      });
+    }
+  }
+
+  /**
    * 🔍 Search LinkedIn / Sales Navigator Leads
    * POST /api/v1/unipile/linkedin/search
    */
@@ -394,7 +495,7 @@ class LinkedInController {
     } catch (error: any) {
       console.error('❌ sendInvitation error:', error);
       console.error('❌ sendInvitation error stack:', error.stack);
-      
+
       // Extract error message
       let errorMessage = 'Invitation failed';
       if (error.message) {
@@ -406,15 +507,18 @@ class LinkedInController {
       } else if (typeof error === 'string') {
         errorMessage = error;
       }
-      
+
       return res.status(500).json({
         success: false,
         message: errorMessage,
-        error: process.env.NODE_ENV === 'development' ? {
-          stack: error.stack,
-          name: error.name,
-          response: error.response?.data,
-        } : undefined,
+        error:
+          process.env.NODE_ENV === 'development'
+            ? {
+                stack: error.stack,
+                name: error.name,
+                response: error.response?.data,
+              }
+            : undefined,
       });
     }
   }

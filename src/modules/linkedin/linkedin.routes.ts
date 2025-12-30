@@ -34,8 +34,6 @@ router.post('/auth/reconnect', authMiddleware(true), (req, res) =>
   linkedinController.reconnectAccount(req, res),
 );
 
-
-
 // ============================================================================
 // LinkedIn Lead Search & Outreach
 // ============================================================================
@@ -44,21 +42,13 @@ router.post('/auth/reconnect', authMiddleware(true), (req, res) =>
  * 🔍 Search LinkedIn / Sales Navigator Leads
  * POST /api/v1/unipile/linkedin/search
  */
-router.post(
-  "/linkedin/search",
-  authMiddleware(true),
-  linkedinController.searchLeads
-);
+router.post('/linkedin/search', authMiddleware(true), linkedinController.searchLeads);
 
 /**
  * 🤝 Send LinkedIn Connection Invitation
  * POST /api/v1/unipile/linkedin/invite
  */
-router.post(
-  "/linkedin/invite",
-  authMiddleware(true),
-  linkedinController.sendInvitation
-);
+router.post('/linkedin/invite', authMiddleware(true), linkedinController.sendInvitation);
 
 /**
  * 📋 Get All Sent Invitations
@@ -69,49 +59,53 @@ router.post(
  *   - limit (optional): Number of items (1-100, default: 10)
  */
 router.get(
-  "/linkedin/invitations/sent",
+  '/linkedin/invitations/sent',
   authMiddleware(true),
-  linkedinController.getSentInvitations
+  linkedinController.getSentInvitations,
 );
 
+
+/**
+ * 📜 Get Comprehensive Invitation History
+ * GET /api/v1/unipile/linkedin/invitations/history
+ * Query params:
+ *   - accountId (optional): Specific account ID
+ *   - limit (optional): Number of items (1-100, default: 50)
+ *   - includeAccepted (optional): Check acceptance status (default: true)
+ * 
+ * Returns:
+ *   - sent: All sent invitations
+ *   - received: All received invitation requests
+ *   - accepted: Invitations that were accepted (user is now a follower)
+ *   - pending: Invitations still waiting for response
+ *   - total counts for each category
+ */
+router.get(
+  '/linkedin/invitations/history',
+  authMiddleware(true),
+  linkedinController.getInvitationHistory,
+);
 /**
  * 💬 Send LinkedIn Message
  * POST /api/v1/unipile/linkedin/message
  */
-router.post(
-  "/linkedin/message",
-  authMiddleware(true),
-  linkedinController.sendMessage
-);
-
-
-
-
-
-
+router.post('/linkedin/message', authMiddleware(true), linkedinController.sendMessage);
 
 /**
  * 🔔 Unipile → LinkedIn Account Events (Webhook)
  * POST /api/v1/unipile/linkedin/account-events
  */
-router.post(
-  "/linkedin/account-events",
-  linkedinController.accountEvents
-);
+router.post('/linkedin/account-events', linkedinController.accountEvents);
 
 /**
  * 📥 Get LinkedIn Connection Requests
  * GET /api/v1/unipile/linkedin/connection-requests
  */
 router.get(
-  "/linkedin/connection-requests",
+  '/linkedin/connection-requests',
   authMiddleware(true),
-  linkedinController.getConnectionRequests
+  linkedinController.getConnectionRequests,
 );
-
-
-
-
 
 /**
  * POST /api/v1/unipile/auth/callback
@@ -136,6 +130,24 @@ router.post('/linkedin/connect', linkedinController.connect);
  * Webhook endpoint for Unipile events (general webhooks)
  */
 router.post('/linkedin/webhook', linkedinController.webhook);
+
+
+
+
+/**
+ * 👤 Get LinkedIn Followers
+ * GET /api/v1/unipile/linkedin/followers
+ * Query params:
+ *  - accountId (optional)
+ *  - cursor (optional)
+ *  - limit (optional, default 20)
+ */
+router.get(
+  '/linkedin/followers',
+  authMiddleware(true),
+  linkedinController.getFollowers,
+);
+
 
 /**
  * GET /api/v1/unipile/linkedin/accounts
@@ -164,27 +176,15 @@ router.get('/linkedin/salesnav/status', authMiddleware(true), (req, res) =>
  * GET /api/v1/unipile/linkedin/connections
  * Note: This endpoint requires LinkedIn Premium or Sales Navigator
  */
-router.get(
-  "/linkedin/connections",
-  authMiddleware(true),
-  linkedinController.getMutualConnections
-);
+router.get('/linkedin/connections', authMiddleware(true), linkedinController.getMutualConnections);
 
 // Alternative route name for backwards compatibility
-router.get(
-  "/linkedin/friends",
-  authMiddleware(true),
-  linkedinController.getMutualConnections
-);
-
-
+router.get('/linkedin/friends', authMiddleware(true), linkedinController.getMutualConnections);
 
 // // In routes
-// router.get('/linkedin/connections/test', authMiddleware(true), 
+// router.get('/linkedin/connections/test', authMiddleware(true),
 //   (req, res) => linkedinController.testConnectionsEndpoint(req, res)
 // );
-
-
 
 /**
  * POST /api/v1/unipile/linkedin/accounts/sync
