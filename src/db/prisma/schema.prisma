@@ -37,9 +37,11 @@ model Tenant {
 
   users            User[]
   prospects        Prospect[]
-  campaigns        Campaign[]
-  linkedInAccounts LinkedInAccount[]
-  usageLogs        UsageLog[]
+  campaigns          Campaign[]
+  linkedInAccounts  LinkedInAccount[]
+  usageLogs         UsageLog[]
+  searchAutomations SearchAutomation[]
+  connectionAutomations ConnectionAutomation[]
 
   @@index([slug])
   @@index([ownerId])
@@ -141,6 +143,7 @@ model LinkedInAccount {
   prospects  Prospect[]
   messages   Message[]
   dailyUsage DailyAccountUsage[]
+  connectionAutomations ConnectionAutomation[]
 
   @@index([tenantId])
   @@index([unipileId])
@@ -234,11 +237,104 @@ model Campaign {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  prospects        Prospect[]
+  prospects         Prospect[]
   messageTemplates MessageTemplate[]
+  searchAutomations SearchAutomation[]
 
   @@index([tenantId])
   @@index([status])
+}
+
+// ============================================================================
+// Search Automation
+// ============================================================================
+
+model SearchAutomation {
+  id        String  @id @default(uuid())
+  name      String
+  description String? @db.Text
+
+  tenantId String
+  tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  // Search Criteria
+  keywords     String?
+  location     String?
+  industry     String?
+  company_size String?
+  limit        Int @default(25)
+
+  // Automation Settings
+  enabled              Boolean @default(false)
+  scheduleInterval    String   @default("DAILY") // HOURLY, DAILY, WEEKLY
+  autoSendInvitations Boolean  @default(false)
+  invitationMessage   String?  @db.Text
+
+  // Campaign Association
+  campaignId String?
+  campaign   Campaign? @relation(fields: [campaignId], references: [id])
+
+  // Stats
+  lastRunAt          DateTime?
+  nextRunAt          DateTime?
+  totalRuns          Int @default(0)
+  totalProspectsFound Int @default(0)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([tenantId])
+  @@index([enabled])
+  @@index([campaignId])
+}
+
+// ============================================================================
+// Connection Automation (Connection Request Automation)
+// ============================================================================
+
+model ConnectionAutomation {
+  id String @id @default(uuid())
+
+  tenantId String
+  tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  linkedInAccountId String
+  linkedInAccount   LinkedInAccount @relation(fields: [linkedInAccountId], references: [id], onDelete: Cascade)
+
+  // Automation Settings
+  status         AutomationStatus @default(RUNNING)
+  startDate      DateTime
+  endDate        DateTime
+  requestsPerDay Int @default(15)
+
+  // Search Filters
+  locations String?
+  industries String?
+  keywords   String?
+  jobTitles  String?
+
+  // Statistics
+  totalRequests    Int @default(0)
+  sentRequests     Int @default(0)
+  acceptedRequests Int @default(0)
+  pendingRequests  Int @default(0)
+
+  // Timestamps
+  stoppedAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([tenantId])
+  @@index([linkedInAccountId])
+  @@index([status])
+  @@index([createdAt])
+}
+
+enum AutomationStatus {
+  RUNNING
+  PAUSED
+  COMPLETED
+  STOPPED
 }
 
 // ============================================================================

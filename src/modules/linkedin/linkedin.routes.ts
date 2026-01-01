@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { linkedinController } from './linkedin.controller.js';
+import { searchAutomationController } from './search-automation.controller.js';
 import { authMiddleware } from '../../middlewares/auth.middleware.js';
 
 const router = Router();
@@ -43,6 +44,80 @@ router.post('/auth/reconnect', authMiddleware(true), (req, res) =>
  * POST /api/v1/unipile/linkedin/search
  */
 router.post('/linkedin/search', authMiddleware(true), linkedinController.searchLeads);
+
+/**
+ * 🤖 Search Automation Endpoints
+ */
+
+/**
+ * Activate Search Automation
+ * POST /api/v1/unipile/linkedin/search/automation/activate
+ */
+router.post(
+  '/linkedin/search/automation/activate',
+  authMiddleware(true),
+  searchAutomationController.activateAutomation
+);
+
+/**
+ * Deactivate Search Automation
+ * POST /api/v1/unipile/linkedin/search/automation/:automationId/deactivate
+ */
+router.post(
+  '/linkedin/search/automation/:automationId/deactivate',
+  authMiddleware(true),
+  searchAutomationController.deactivateAutomation
+);
+
+/**
+ * Get All Search Automations with Monitoring Stats
+ * GET /api/v1/unipile/linkedin/search/automation
+ */
+router.get(
+  '/linkedin/search/automation',
+  authMiddleware(true),
+  searchAutomationController.getAutomations
+);
+
+/**
+ * Get Detailed Monitoring for a Specific Automation
+ * GET /api/v1/unipile/linkedin/search/automation/:automationId/monitoring
+ */
+router.get(
+  '/linkedin/search/automation/:automationId/monitoring',
+  authMiddleware(true),
+  searchAutomationController.getAutomationMonitoring
+);
+
+/**
+ * Pause Search Automation
+ * POST /api/v1/unipile/linkedin/search/automation/:automationId/pause
+ */
+router.post(
+  '/linkedin/search/automation/:automationId/pause',
+  authMiddleware(true),
+  searchAutomationController.pauseAutomation
+);
+
+/**
+ * Resume Search Automation
+ * POST /api/v1/unipile/linkedin/search/automation/:automationId/resume
+ */
+router.post(
+  '/linkedin/search/automation/:automationId/resume',
+  authMiddleware(true),
+  searchAutomationController.resumeAutomation
+);
+
+/**
+ * Delete Search Automation
+ * DELETE /api/v1/unipile/linkedin/search/automation/:automationId
+ */
+router.delete(
+  '/linkedin/search/automation/:automationId',
+  authMiddleware(true),
+  searchAutomationController.deleteAutomation
+);
 
 /**
  * 🤝 Send LinkedIn Connection Invitation

@@ -6,6 +6,7 @@
 import { Worker } from 'bullmq';
 import { redisConnection } from '../config/redis.js';
 import { salesNavScraperWorker } from '../modules/scrapper/scrapper.worker.js';
+import { searchAutomationWorker } from './search-automation.worker.js';
 
 console.log('🚀 Starting BullMQ workers...');
 
@@ -43,13 +44,17 @@ scraperWorker.on('error', (err) => {
 
 console.log('✅ Scraper Worker started');
 
+// Start search automation worker (already initialized in its own file)
+console.log('✅ Search Automation Worker started');
+
 // Export workers
-export { scraperWorker };
+export { scraperWorker, searchAutomationWorker };
 
 // Handle graceful shutdown
 process.on('SIGTERM', async () => {
   console.log('SIGTERM received, closing workers...');
   await scraperWorker.close();
+  await searchAutomationWorker.close();
   console.log('All workers closed');
   process.exit(0);
 });
@@ -57,6 +62,7 @@ process.on('SIGTERM', async () => {
 process.on('SIGINT', async () => {
   console.log('SIGINT received, closing workers...');
   await scraperWorker.close();
+  await searchAutomationWorker.close();
   console.log('All workers closed');
   process.exit(0);
 });

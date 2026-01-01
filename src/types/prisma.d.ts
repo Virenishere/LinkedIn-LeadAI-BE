@@ -10,6 +10,7 @@ import type {
   SubscriptionStatus,
   UserRole,
   CampaignStatus,
+  AutomationStatus,
 } from '../../generated/prisma/index.js';
 
 export type {
@@ -19,4 +20,5 @@ export type {
   SubscriptionStatus,
   UserRole,
   CampaignStatus,
+  AutomationStatus,
 };

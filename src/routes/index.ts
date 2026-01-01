@@ -19,6 +19,7 @@ import adminPanelRoutes from '../modules/admin/admin-panel.routes.js';
 import sseRoutes from '../modules/SSE/sse.routes.js';
 import messagesRoutes from '../modules/messages/message.routes.js';
 import scrapperRoutes from '../modules/scrapper/scrapper.routes.js';
+import automationRoutes from '../modules/automation/automation.routes.js';
 const router = Router();
 
 // ============================================================================
@@ -44,6 +45,7 @@ router.use('/ai', aiRoutes);
 // router.use('/analytics', analyticsRoutes);
 router.use('/billing', billingRoutes);
 router.use('/messages', messagesRoutes);
+router.use('/automations', automationRoutes);
 // Webhooks (no auth required)
 router.use('/webhooks', webhookRoutes);
 router.use('/scrapper', scrapperRoutes);
