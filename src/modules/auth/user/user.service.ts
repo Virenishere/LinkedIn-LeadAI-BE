@@ -40,6 +40,25 @@ export class UserService {
     return users;
   }
 
+  async getPlan(tenantId: string) {
+    const tenant = await prisma.tenant.findUnique({
+      where: { id: tenantId },
+      include: { subscription: true },
+    });
+
+    if (!tenant) throw new Error('Tenant not found');
+
+    return {
+      plan: tenant.subscriptionTier,
+      status: tenant.subscriptionStatus,
+      limits: {
+        connections: tenant.monthlyConnectionLimit,
+        messages: tenant.monthlyMessageLimit,
+      },
+      expiresAt: tenant.subscription?.expiresAt ?? null,
+    };
+  }
+
   async sendSignupLink(email: string) {
     const signupToken = crypto.randomBytes(32).toString('hex');
     const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);

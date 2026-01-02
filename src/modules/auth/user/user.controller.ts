@@ -26,6 +26,40 @@ export class UserController {
       });
     }
   }
+  async getPlan(req: Request, res: Response) {
+    try {
+      console.log('--- PLAN DEBUG START ---');
+      console.log('req.user:', req.user);
+
+      const tenantId = req.user?.tenantId;
+      console.log('tenantId:', tenantId);
+
+      if (!tenantId) {
+        return res.status(400).json({
+          success: false,
+          message: 'TenantId missing in token',
+        });
+      }
+
+      const plan = await userService.getPlan(tenantId);
+      console.log('plan data:', plan);
+
+      console.log('--- PLAN DEBUG END ---');
+
+      return res.json({
+        success: true,
+        data: plan,
+      });
+    } catch (err: any) {
+      console.error('🔥 PLAN ERROR FULL:', err);
+
+      return res.status(500).json({
+        success: false,
+        message: err.message || 'Failed to fetch plan details',
+      });
+    }
+  }
+
   async sendSignupLink(req: Request, res: Response) {
     try {
       const email = (req.query.email as string) || req.body.email;

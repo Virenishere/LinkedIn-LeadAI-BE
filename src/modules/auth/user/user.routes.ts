@@ -21,6 +21,8 @@ router.post(
   (req, res) => userController.logout(req, res),
 );
 
+router.get('/plan', authMiddleware(true), (req, res) => userController.getPlan(req, res));
+
 // Example protected endpoint: user profile
 router.get('/profile', authMiddleware(true), allowRoles('USER', 'ADMIN'), (req, res) =>
   res.json({ user: req.user }),
