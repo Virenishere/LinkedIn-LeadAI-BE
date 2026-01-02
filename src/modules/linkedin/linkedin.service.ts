@@ -16,7 +16,7 @@ class LinkedInService {
    *
    * If invalid formats are provided, they will be skipped with a warning.
    *
-   * We try multiple URL formats to find one that works with Unipile's API.
+   * We try multiple URL formats to find one that works with Unipile's API to test
    */
   private buildSalesNavSearchUrl(filters: {
     keywords?: string;
