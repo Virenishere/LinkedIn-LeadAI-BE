@@ -1,6 +1,7 @@
 import { prisma } from '../../db/prisma/client.js';
 import { connectionQueue } from '../../queues/connection.queue.js';
 import type { AutomationStatus } from '../../types/prisma.js';
+import { linkedinService } from '../linkedin/linkedin.service.js';
 
 interface CreateAutomationData {
   tenantId: string;
@@ -80,6 +81,12 @@ class AutomationService {
       throw new Error('Requests per day must be between 1 and 20');
     }
 
+    // Calculate total requests based on date range and requests per day
+    const daysDiff = Math.ceil(
+      (data.endDate.getTime() - data.startDate.getTime()) / (1000 * 60 * 60 * 24)
+    );
+    const totalRequests = daysDiff * data.requestsPerDay;
+
     console.log('Attempting to create automation in database...');
     const automation = await prisma.connectionAutomation.create({
       data: {
@@ -88,6 +95,7 @@ class AutomationService {
         startDate: data.startDate,
         endDate: data.endDate,
         requestsPerDay: data.requestsPerDay,
+        totalRequests: totalRequests,
         locations: data.locations,
         industries: data.industries,
         keywords: data.keywords,
@@ -106,7 +114,217 @@ class AutomationService {
     });
 
     console.log('Automation created successfully with ID:', automation.id);
+
+    // Immediately process automation to send at least one invitation
+    // This runs in background so it doesn't block the response
+    this.processAutomationImmediately(automation.id).catch((error) => {
+      console.error('[createAutomation] Error processing automation immediately:', error);
+    });
+
     return automation;
+  }
+
+  /**
+   * Process automation immediately to send at least one invitation
+   * This is called right after automation creation
+   */
+  private async processAutomationImmediately(automationId: string) {
+    console.log(`[processAutomationImmediately] Processing automation ${automationId} immediately...`);
+
+    try {
+      const automation = await prisma.connectionAutomation.findUnique({
+        where: { id: automationId },
+        include: {
+          linkedInAccount: true,
+          tenant: true,
+        },
+      });
+
+      if (!automation || automation.status !== 'RUNNING') {
+        console.log(`[processAutomationImmediately] Automation ${automationId} not found or not running`);
+        return;
+      }
+
+      // Check if automation is within date range
+      const now = new Date();
+      if (now < automation.startDate || now > automation.endDate) {
+        console.log(`[processAutomationImmediately] Automation ${automationId} is outside date range`);
+        return;
+      }
+
+      // Check daily limit - get today's sent count
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+      const tomorrow = new Date(today);
+      tomorrow.setDate(tomorrow.getDate() + 1);
+
+      const dailyUsage = await prisma.dailyAccountUsage.findFirst({
+        where: {
+          linkedInAccountId: automation.linkedInAccountId,
+          date: {
+            gte: today,
+            lt: tomorrow,
+          },
+        },
+      });
+
+      const sentToday = dailyUsage?.connectionsSent || 0;
+      const remainingToday = Math.max(0, automation.requestsPerDay - sentToday);
+
+      if (remainingToday <= 0) {
+        console.log(
+          `[processAutomationImmediately] Automation ${automationId} has reached daily limit (${sentToday}/${automation.requestsPerDay})`
+        );
+        return;
+      }
+
+      // Send at least one invitation immediately
+      const invitationsToSend = Math.min(1, remainingToday); // Send at least 1, but respect daily limit
+      console.log(`[processAutomationImmediately] Sending ${invitationsToSend} invitation(s) immediately...`);
+
+      // Search for prospects
+      const searchResult = await linkedinService.searchLeads({
+        tenantId: automation.tenantId,
+        keywords: automation.keywords || undefined,
+        location: automation.locations || undefined,
+        industry: automation.industries || undefined,
+        limit: invitationsToSend * 3, // Get more prospects to account for already sent
+        offset: 0,
+      });
+
+      if (!searchResult || !searchResult.results || searchResult.results.length === 0) {
+        console.log(`[processAutomationImmediately] No prospects found for automation ${automationId}`);
+        return;
+      }
+
+      console.log(`[processAutomationImmediately] Found ${searchResult.results.length} prospects`);
+
+      let sentCount = 0;
+
+      for (const prospect of searchResult.results) {
+        if (sentCount >= invitationsToSend) {
+          break;
+        }
+
+        // Check if prospect exists and if connection already sent
+        const existingProspect = await prisma.prospect.findFirst({
+          where: {
+            tenantId: automation.tenantId,
+            OR: [
+              { linkedInId: prospect.linkedInId || prospect.member_urn || prospect.fsd_profile_id },
+              { linkedInUrl: prospect.public_profile_url || prospect.profile_url },
+            ],
+          },
+        });
+
+        // Skip if connection already sent
+        if (
+          existingProspect &&
+          (existingProspect.status === 'CONNECTION_PENDING' ||
+            existingProspect.status === 'CONNECTED' ||
+            existingProspect.connectionSentAt)
+        ) {
+          console.log(`[processAutomationImmediately] Skipping ${existingProspect.fullName} - already sent`);
+          continue;
+        }
+
+        // Store prospect if not exists
+        let prospectRecord = existingProspect;
+        if (!prospectRecord) {
+          const prospectUrl = prospect.public_profile_url || prospect.profile_url;
+          const prospectId = prospect.linkedInId || prospect.member_urn || prospect.fsd_profile_id;
+
+          prospectRecord = await prisma.prospect.create({
+            data: {
+              tenantId: automation.tenantId,
+              linkedInAccountId: automation.linkedInAccountId,
+              linkedInUrl: prospectUrl,
+              linkedInId: prospectId,
+              firstName: prospect.first_name || prospect.firstName || '',
+              lastName: prospect.last_name || prospect.lastName || '',
+              fullName:
+                prospect.full_name ||
+                prospect.fullName ||
+                `${prospect.first_name || ''} ${prospect.last_name || ''}`.trim(),
+              headline: prospect.headline || prospect.title,
+              location: prospect.location || prospect.geo_location,
+              company: prospect.company || prospect.company_name,
+              position: prospect.position || prospect.title,
+              avatarUrl: prospect.profile_picture_url || prospect.avatar_url,
+              status: 'SCRAPED',
+              source: 'AUTOMATION',
+            },
+          });
+        }
+
+        // Send invitation via Unipile API
+        try {
+          console.log(
+            `[processAutomationImmediately] Sending invitation to ${prospectRecord.fullName || prospectRecord.linkedInUrl}...`
+          );
+
+          await linkedinService.sendInvitation({
+            tenantId: automation.tenantId,
+            linkedinProfileId: prospectRecord.linkedInId || prospectRecord.linkedInUrl,
+          });
+
+          // Update prospect status
+          await prisma.prospect.update({
+            where: { id: prospectRecord.id },
+            data: {
+              status: 'CONNECTION_PENDING',
+              connectionSentAt: new Date(),
+            },
+          });
+
+          // Update daily usage
+          await prisma.dailyAccountUsage.upsert({
+            where: {
+              linkedInAccountId_date: {
+                linkedInAccountId: automation.linkedInAccountId,
+                date: today,
+              },
+            },
+            update: {
+              connectionsSent: { increment: 1 },
+            },
+            create: {
+              linkedInAccountId: automation.linkedInAccountId,
+              date: today,
+              connectionsSent: 1,
+            },
+          });
+
+          // Update automation stats
+          await this.updateAutomationStats(automation.id, {
+            sentRequests: 1,
+            pendingRequests: 1,
+          });
+
+          sentCount++;
+          console.log(
+            `[processAutomationImmediately] ✅ Successfully sent invitation to ${prospectRecord.fullName || prospectRecord.linkedInUrl}`
+          );
+
+          // Small delay before next invitation
+          if (sentCount < invitationsToSend) {
+            await new Promise((resolve) => setTimeout(resolve, 3000));
+          }
+        } catch (inviteError: any) {
+          console.error(
+            `[processAutomationImmediately] ❌ Failed to send invitation to ${prospectRecord.linkedInUrl}:`,
+            inviteError.message
+          );
+          // Continue with next prospect
+        }
+      }
+
+      console.log(
+        `[processAutomationImmediately] ✅ Completed: Sent ${sentCount} invitation(s) for automation ${automationId}`
+      );
+    } catch (error: any) {
+      console.error(`[processAutomationImmediately] ❌ Error processing automation ${automationId}:`, error);
+    }
   }
 
   /**
@@ -303,6 +521,37 @@ class AutomationService {
       where: { id: automationId },
       data: updateData,
     });
+  }
+
+  /**
+   * Manually trigger automation processing
+   * This can be called via API to test or manually trigger sending
+   */
+  async triggerAutomation(automationId: string, tenantId: string) {
+    const automation = await prisma.connectionAutomation.findFirst({
+      where: {
+        id: automationId,
+        tenantId,
+      },
+      include: {
+        linkedInAccount: true,
+        tenant: true,
+      },
+    });
+
+    if (!automation) {
+      throw new Error('Automation not found');
+    }
+
+    if (automation.status !== 'RUNNING') {
+      throw new Error('Automation is not running');
+    }
+
+    // Process immediately
+    await this.processAutomationImmediately(automationId);
+
+    // Return updated automation
+    return this.getAutomationById(automationId, tenantId);
   }
 }
 

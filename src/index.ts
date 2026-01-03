@@ -10,6 +10,10 @@ import cookieParser from 'cookie-parser';
 // ✅ START BULLMQ WORKERS
 import './workers/index.js';
 
+// ✅ START CRON JOBS
+import { startConnectionAutomationCron } from './crons/process-connection-automations.js';
+startConnectionAutomationCron();
+
 const app = express();
 const PORT = process.env.PORT || 8000;
 

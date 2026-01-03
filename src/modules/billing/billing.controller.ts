@@ -15,9 +15,32 @@ export class BillingController {
         return res.status(400).json({ message: 'planKey is required' });
       }
 
-      const url = await billingService.createCheckoutSession(planKey);
+      // Check if Prisma Plan model is available
+      if (!prisma.plan) {
+        return res.status(500).json({
+          message: 'Database error',
+          error: 'Prisma Plan model is not available. Please run "npx prisma generate" to regenerate the Prisma client.',
+        });
+      }
+
+      // Look up the plan by key to get the price
+      const plan = await prisma.plan.findUnique({
+        where: { key: planKey },
+      });
+
+      if (!plan) {
+        return res.status(404).json({ message: `Plan with key "${planKey}" not found` });
+      }
+
+      if (!plan.isActive) {
+        return res.status(400).json({ message: `Plan "${planKey}" is not active` });
+      }
+
+      // Pass the price (in cents) to the billing service
+      const url = await billingService.createCheckoutSession(plan.price);
       return res.json({ url });
     } catch (err: any) {
+      console.error('Checkout session creation error:', err);
       return res.status(500).json({
         message: 'Checkout failed',
         error: err.message,
@@ -61,9 +84,6 @@ export class BillingController {
     const payment = await billingService.getPaymentById(req.params.id);
     res.json({ payment });
   }
-}
-
-export const billingController = new BillingController();
 
   async createInvoice(req: Request, res: Response) {
     try {

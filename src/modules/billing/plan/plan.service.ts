@@ -6,6 +6,14 @@ export class PlanService {
      PUBLIC – ACTIVE PLANS
   =============================== */
   async getActivePlans() {
+    if (!prisma) {
+      throw new Error('Prisma client is not initialized');
+    }
+    if (!prisma.plan) {
+      throw new Error(
+        'Prisma Plan model is not available. Please run "npx prisma generate" to regenerate the Prisma client.',
+      );
+    }
     return prisma.plan.findMany({
       where: { isActive: true },
       orderBy: { price: 'asc' },

@@ -318,3 +318,37 @@ export async function getAutomationStats(req: Request, res: Response) {
     });
   }
 }
+
+/**
+ * POST /api/v1/automations/:id/trigger
+ * Manually trigger automation processing
+ */
+export async function triggerAutomation(req: Request, res: Response) {
+  try {
+    const user = (req as AuthRequest).user;
+    if (!user || !user.tenantId) {
+      return res.status(401).json({
+        success: false,
+        message: 'Unauthorized',
+      });
+    }
+
+    const { id } = req.params;
+
+    console.log(`[triggerAutomation] Manually triggering automation ${id} for tenant ${user.tenantId}`);
+
+    const automation = await automationService.triggerAutomation(id, user.tenantId);
+
+    res.status(200).json({
+      success: true,
+      data: automation,
+      message: 'Automation processing triggered successfully',
+    });
+  } catch (error: any) {
+    console.error('[triggerAutomation] Error:', error);
+    res.status(400).json({
+      success: false,
+      message: error.message || 'Failed to trigger automation',
+    });
+  }
+}

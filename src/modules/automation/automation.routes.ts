@@ -44,6 +44,12 @@ router.patch('/:id', automationController.updateAutomation);
 router.post('/:id/stop', automationController.stopAutomation);
 
 /**
+ * POST /api/v1/automations/:id/trigger
+ * Manually trigger automation processing (send invitations now)
+ */
+router.post('/:id/trigger', automationController.triggerAutomation);
+
+/**
  * DELETE /api/v1/automations/:id
  * Delete an automation
  */

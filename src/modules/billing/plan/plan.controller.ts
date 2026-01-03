@@ -7,8 +7,17 @@ export class PlanController {
      PUBLIC
   =============================== */
   async getActivePlans(req: Request, res: Response) {
-    const plans = await planService.getActivePlans();
-    res.json({ success: true, data: plans });
+    try {
+      const plans = await planService.getActivePlans();
+      res.json({ success: true, data: plans });
+    } catch (error: any) {
+      console.error('Error in getActivePlans:', error);
+      res.status(500).json({
+        success: false,
+        message: error.message || 'Failed to fetch plans',
+        error: error.message,
+      });
+    }
   }
 
   /* ===============================
