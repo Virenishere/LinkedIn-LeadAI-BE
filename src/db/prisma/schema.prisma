@@ -333,6 +333,9 @@ model ConnectionAutomation {
   keywords   String?
   jobTitles  String?
 
+  // Invitation Message
+  invitationMessage String? @db.Text
+
   // Statistics
   totalRequests    Int @default(0)
   sentRequests     Int @default(0)

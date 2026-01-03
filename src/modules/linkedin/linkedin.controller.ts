@@ -258,12 +258,26 @@ class LinkedInController {
    */
   async getFollowers(req: Request, res: Response) {
     try {
+      // Log incoming request for debugging
+      console.log('[getFollowers] Incoming request:', {
+        method: req.method,
+        url: req.url,
+        query: req.query,
+        hasAuthHeader: !!req.headers.authorization,
+        origin: req.headers.origin,
+        userAgent: req.headers['user-agent'],
+      });
+
       const user = (req as AuthRequest).user;
 
       if (!user || !user.tenantId) {
+        console.error('[getFollowers] Unauthorized:', {
+          hasUser: !!user,
+          hasTenantId: !!user?.tenantId,
+        });
         return res.status(401).json({
           success: false,
-          message: 'Unauthorized',
+          message: 'Unauthorized - Missing user or tenantId',
         });
       }
 
@@ -714,13 +728,23 @@ class LinkedInController {
 
   async getAccounts(req: Request, res: Response) {
     try {
+      // Log incoming request for debugging
+      console.log('[getAccounts] Incoming request:', {
+        method: req.method,
+        url: req.url,
+        query: req.query,
+        hasAuthHeader: !!req.headers.authorization,
+        origin: req.headers.origin,
+        userAgent: req.headers['user-agent'],
+      });
+
       const user = (req as AuthRequest).user;
 
       if (!user) {
         console.error('[getAccounts] Unauthorized: No user in request');
         return res.status(401).json({
           success: false,
-          message: 'Unauthorized',
+          message: 'Unauthorized - No authentication token provided',
         });
       }
 

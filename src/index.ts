@@ -58,6 +58,16 @@ app.get('/health', async (req, res) => {
   }
 });
 
+// Test endpoint to verify CORS and connectivity
+app.get('/api/v1/test', (req, res) => {
+  res.status(200).json({
+    success: true,
+    message: 'Backend is reachable',
+    timestamp: new Date().toISOString(),
+    origin: req.headers.origin,
+  });
+});
+
 app.use('/api/v1', routes);
 
 app.use(errorHandler);
