@@ -1,0 +1,58 @@
+// src/modules/billing/plan/plan.service.ts
+import { prisma } from '../../../db/prisma/client.js';
+
+export class PlanService {
+  /* ===============================
+     PUBLIC – ACTIVE PLANS
+  =============================== */
+  async getActivePlans() {
+    return prisma.plan.findMany({
+      where: { isActive: true },
+      orderBy: { price: 'asc' },
+    });
+  }
+
+  /* ===============================
+     ADMIN – ALL PLANS
+  =============================== */
+  async getAllPlans() {
+    return prisma.plan.findMany({
+      orderBy: { createdAt: 'desc' },
+    });
+  }
+
+  async createPlan(data: {
+    key: string;
+    name: string;
+    price: number;
+    currency?: string;
+    connections: number;
+    messages: number;
+    isPopular?: boolean;
+    isActive?: boolean;
+  }) {
+    return prisma.plan.create({
+      data: {
+        ...data,
+        currency: data.currency ?? 'USD',
+        isPopular: data.isPopular ?? false,
+        isActive: data.isActive ?? true,
+      },
+    });
+  }
+
+  async updatePlan(id: string, data: any) {
+    return prisma.plan.update({
+      where: { id },
+      data,
+    });
+  }
+
+  async deletePlan(id: string) {
+    return prisma.plan.delete({
+      where: { id },
+    });
+  }
+}
+
+export const planService = new PlanService();

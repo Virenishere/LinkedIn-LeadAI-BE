@@ -26,6 +26,8 @@ export class UserController {
       });
     }
   }
+
+  
   async getPlan(req: Request, res: Response) {
     try {
       console.log('--- PLAN DEBUG START ---');

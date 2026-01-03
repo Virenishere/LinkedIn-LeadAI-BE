@@ -164,9 +164,7 @@ class BillingService {
             isAdmin: true as const,
           };
 
-          const params = customerEmail
-            ? { ...baseParams, customerEmail }
-            : baseParams;
+          const params = customerEmail ? { ...baseParams, customerEmail } : baseParams;
 
           await sendInvoiceEmail(params as any);
         }
@@ -200,7 +198,10 @@ class BillingService {
             });
             console.log('✅ Tenant subscription marked as ACTIVE/PRO for email:', email);
           } else {
-            console.warn('⚠️ No tenant found for user email when marking subscription active:', email);
+            console.warn(
+              '⚠️ No tenant found for user email when marking subscription active:',
+              email,
+            );
           }
         } else {
           console.warn('⚠️ No customer email found on session, cannot send signup link');
@@ -286,4 +287,3 @@ class BillingService {
 }
 
 export const billingService = new BillingService();
-
