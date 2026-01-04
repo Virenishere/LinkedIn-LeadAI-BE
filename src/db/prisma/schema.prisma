@@ -361,7 +361,7 @@ enum AutomationStatus {
 }
 
 // ============================================================================
-// WEEK 3: Message Templates (AI-generated)
+// WEEK 3: Message Templates (AI-generated) working
 // ============================================================================
 
 model MessageTemplate {
