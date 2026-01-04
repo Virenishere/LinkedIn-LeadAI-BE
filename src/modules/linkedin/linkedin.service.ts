@@ -1612,10 +1612,16 @@ class LinkedInService {
 
     // Add optional message (max 300 chars)
     if (data.message && data.message.trim()) {
-      if (data.message.length > 300) {
+      const trimmedMessage = data.message.trim();
+      if (trimmedMessage.length > 300) {
         throw new Error('Invitation message cannot exceed 300 characters');
       }
-      requestBody.message = data.message.trim();
+      requestBody.message = trimmedMessage;
+      console.log(
+        `[sendInvitation] ✅ Including invitation message (${trimmedMessage.length} chars): "${trimmedMessage.substring(0, 100)}${trimmedMessage.length > 100 ? '...' : ''}"`,
+      );
+    } else {
+      console.log(`[sendInvitation] No invitation message provided, sending invitation without message`);
     }
 
     // Try each format until one works
@@ -1626,6 +1632,9 @@ class LinkedInService {
         `[sendInvitation] Trying format "${format.format}" with provider_id: ${format.value}`,
       );
       console.log(`[sendInvitation] Full request body:`, JSON.stringify(requestBody, null, 2));
+      console.log(
+        `[sendInvitation] Request includes message: ${!!requestBody.message}, message length: ${requestBody.message?.length || 0}`,
+      );
       console.log(`[sendInvitation] Request URL: ${fullUrl}`);
 
       try {
