@@ -21,6 +21,7 @@ import messagesRoutes from '../modules/messages/message.routes.js';
 import scrapperRoutes from '../modules/scrapper/scrapper.routes.js';
 import automationRoutes from '../modules/automation/automation.routes.js';
 import planRoutes from '../modules/billing/plan/plan.routes.js';
+import adminTenantRoutes from '../modules/auth/admin/tenents/admin.tenant.routes.js';
 const router = Router();
 
 // ============================================================================
@@ -45,8 +46,9 @@ router.use('/enrichment', enrichmentRoutes);
 router.use('/ai', aiRoutes);
 // router.use('/analytics', analyticsRoutes);
 router.use('/billing', billingRoutes);
-router.use('/billing', planRoutes); // ✅ REQUIRED
-
+// router.use('/plan', planRoutes); // ✅ REQUIRED
+router.use('/tenants', adminTenantRoutes);
+    
 router.use('/messages', messagesRoutes);
 router.use('/automations', automationRoutes);
 // Webhooks (no auth required)
