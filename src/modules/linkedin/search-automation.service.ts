@@ -618,16 +618,47 @@ class SearchAutomationService {
       return { skipped: true, reason: 'Automation is disabled' };
     }
 
-    // Execute the search
-    const searchResult = await linkedinService.searchLeads({
+    // Validate that at least one valid filter is provided
+    const hasKeywords = automation.keywords && automation.keywords.trim().length > 0;
+    const hasValidLocation = automation.location && (
+      automation.location.startsWith('urn:li:geo:') || 
+      automation.location.startsWith('urn:li:fsd_geo:')
+    );
+    const hasValidIndustry = automation.industry && (
+      automation.industry.startsWith('urn:li:fsd_industry:') || 
+      automation.industry.startsWith('urn:li:industry:')
+    );
+
+    if (!hasKeywords && !hasValidLocation && !hasValidIndustry) {
+      console.error(
+        `[executeAutomation] Automation ${automation.id} has no valid filters. ` +
+        `Requires at least one of: keywords (non-empty), location (URN format), or industry (URN format). ` +
+        `Skipping automation.`
+      );
+      return { skipped: true, reason: 'No valid filters provided' };
+    }
+
+    // Execute the search - only pass valid filters
+    const searchFilters: any = {
       tenantId: automation.tenantId,
-      keywords: automation.keywords || undefined,
-      location: automation.location || undefined,
-      industry: automation.industry || undefined,
-      company_size: automation.company_size || undefined,
       limit: automation.limit || 25,
       offset: 0,
-    });
+    };
+    
+    if (hasKeywords) {
+      searchFilters.keywords = automation.keywords.trim();
+    }
+    if (hasValidLocation) {
+      searchFilters.location = automation.location;
+    }
+    if (hasValidIndustry) {
+      searchFilters.industry = automation.industry;
+    }
+    if (automation.company_size) {
+      searchFilters.company_size = automation.company_size;
+    }
+
+    const searchResult = await linkedinService.searchLeads(searchFilters);
 
     const prospectsFound = searchResult.results?.length || 0;
 

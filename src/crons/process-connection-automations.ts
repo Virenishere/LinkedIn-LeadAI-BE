@@ -5,12 +5,16 @@ import { linkedinService } from '../modules/linkedin/linkedin.service.js';
 
 /**
  * Cron Job: Process Connection Automations
- * Runs every hour to process running automations and send connection requests
+ * Runs every 5 minutes to process running automations and send connection requests
+ * 
+ * NOTE: Currently set to 5 minutes for testing.
+ * Change the cron schedule in the function below for production.
  */
 
 export function startConnectionAutomationCron() {
-  // Run every 15 minutes for faster processing
-  cron.schedule('*/15 * * * *', async () => {
+  // Run every 5 minutes for faster processing (testing mode)
+  // TODO: Change to every 15 minutes for production or hourly for production
+  cron.schedule('*/5 * * * *', async () => {
     console.log('[Cron] Starting connection automation processing...');
 
     try {
@@ -91,7 +95,7 @@ export function startConnectionAutomationCron() {
     }
   });
 
-  console.log('✅ Connection automation cron job started (runs every 15 minutes)');
+  console.log('✅ Connection automation cron job started (runs every 5 minutes)');
 }
 
 async function processAutomation(automation: any, remainingToday: number) {
@@ -129,6 +133,7 @@ async function processAutomation(automation: any, remainingToday: number) {
     }
 
     // Get all already-processed prospects for this tenant to exclude them
+    // This includes all prospects with pending connections, connected, or any sent requests
     const processedProspects = await prisma.prospect.findMany({
       where: {
         tenantId: automation.tenantId,
@@ -145,33 +150,117 @@ async function processAutomation(automation: any, remainingToday: number) {
       },
     });
 
-    const processedUrls = new Set(
-      processedProspects
-        .map((p) => p.linkedInUrl)
-        .filter((url): url is string => !!url)
-        .map((url) => url.toLowerCase().trim()),
-    );
-    const processedIds = new Set(
-      processedProspects
-        .map((p) => p.linkedInId)
-        .filter((id): id is string => !!id),
-    );
+    // Build comprehensive set of processed URLs and IDs
+    const processedUrls = new Set<string>();
+    const processedIds = new Set<string>();
+    
+    processedProspects.forEach((p) => {
+      // Add all possible URL variations
+      if (p.linkedInUrl) {
+        const url = p.linkedInUrl.toLowerCase().trim();
+        processedUrls.add(url);
+        // Also add without protocol and www
+        processedUrls.add(url.replace(/^https?:\/\//, '').replace(/^www\./, ''));
+        // Extract profile ID from URL if present (e.g., linkedin.com/in/john-doe -> john-doe)
+        const profileMatch = url.match(/linkedin\.com\/in\/([^\/\?]+)/);
+        if (profileMatch) {
+          processedIds.add(profileMatch[1]);
+        }
+      }
+      if (p.linkedInId) {
+        processedIds.add(p.linkedInId);
+      }
+    });
 
     console.log(
       `[Cron] Found ${processedProspects.length} already-processed prospects to exclude for automation ${automation.id}`,
     );
 
+    // Validate that at least one valid filter is provided
+    // Sales Navigator requires at least one valid filter (keywords, location URN, or industry URN)
+    const hasKeywords = automation.keywords && automation.keywords.trim().length > 0;
+    const hasValidLocation = automation.locations && (
+      automation.locations.startsWith('urn:li:geo:') || 
+      automation.locations.startsWith('urn:li:fsd_geo:')
+    );
+    const hasValidIndustry = automation.industries && (
+      automation.industries.startsWith('urn:li:fsd_industry:') || 
+      automation.industries.startsWith('urn:li:industry:')
+    );
+
+    if (!hasKeywords && !hasValidLocation && !hasValidIndustry) {
+      console.error(
+        `[Cron] Automation ${automation.id} has no valid filters. ` +
+        `Requires at least one of: keywords (non-empty), location (URN format), or industry (URN format). ` +
+        `Skipping automation.`
+      );
+      // Optionally, you could pause/disable the automation here
+      // await automationService.updateAutomation(automation.id, automation.tenantId, { status: 'PAUSED' });
+      return;
+    }
+
     // Search for prospects using Unipile API
-    // Increase limit to get more results since we'll filter out processed ones
-    const searchLimit = Math.min(remainingToday * 5, 100); // Get 5x more to account for filtering
-    const searchResult = await linkedinService.searchLeads({
-      tenantId: automation.tenantId,
-      keywords: automation.keywords || undefined,
-      location: automation.locations || undefined,
-      industry: automation.industries || undefined,
-      limit: searchLimit,
-      offset: 0,
-    });
+    // Increase limit significantly to get more results since we'll filter out processed ones
+    // Use a larger multiplier to ensure we get enough new prospects
+    const searchLimit = Math.min(remainingToday * 10, 200); // Get 10x more to account for filtering
+    
+    // Try multiple searches with different offsets to get more diverse results
+    // This helps when many results are already processed
+    let allSearchResults: any[] = [];
+    const maxSearchAttempts = 3; // Try up to 3 different offset positions
+    const resultsPerPage = Math.min(searchLimit, 100); // Unipile typically limits to 100 per page
+    
+    for (let attempt = 0; attempt < maxSearchAttempts && allSearchResults.length < searchLimit; attempt++) {
+      // Only pass valid filters to searchLeads
+      const searchFilters: any = {
+        tenantId: automation.tenantId,
+        limit: resultsPerPage,
+        offset: attempt * resultsPerPage, // Use offset to get different pages
+      };
+      
+      if (hasKeywords) {
+        searchFilters.keywords = automation.keywords.trim();
+      }
+      if (hasValidLocation) {
+        searchFilters.location = automation.locations;
+      }
+      if (hasValidIndustry) {
+        searchFilters.industry = automation.industries;
+      }
+
+      try {
+        const searchResult = await linkedinService.searchLeads(searchFilters);
+        
+        if (searchResult && searchResult.results && searchResult.results.length > 0) {
+          allSearchResults.push(...searchResult.results);
+          console.log(
+            `[Cron] Search attempt ${attempt + 1}: Found ${searchResult.results.length} results (total so far: ${allSearchResults.length})`
+          );
+          
+          // If we got fewer results than requested, we've reached the end
+          if (searchResult.results.length < resultsPerPage) {
+            break;
+          }
+        } else {
+          // No more results available
+          break;
+        }
+      } catch (error: any) {
+        console.error(`[Cron] Search attempt ${attempt + 1} failed:`, error.message);
+        // Continue to next attempt
+        break;
+      }
+    }
+    
+    // Shuffle results to get random users each time
+    const shuffledResults = shuffleArray([...allSearchResults]);
+    
+    // Create a searchResult-like object for compatibility
+    const searchResult = {
+      success: true,
+      results: shuffledResults,
+      total: shuffledResults.length,
+    };
 
     if (!searchResult || !searchResult.results || searchResult.results.length === 0) {
       console.log(`[Cron] No prospects found for automation ${automation.id}`);
@@ -181,25 +270,33 @@ async function processAutomation(automation: any, remainingToday: number) {
     console.log(`[Cron] Found ${searchResult.results.length} prospects from search for automation ${automation.id}`);
 
     // Filter out already-processed prospects BEFORE processing
+    // This ensures we only get NEW users who haven't received connection requests yet
     const newProspects = searchResult.results.filter((prospect: any) => {
       const prospectUrl = prospect.public_profile_url || prospect.profile_url || prospect.linkedInUrl;
-      const prospectId = prospect.linkedInId || prospect.member_urn || prospect.fsd_profile_id;
+      const prospectId = prospect.linkedInId || prospect.member_urn || prospect.fsd_profile_id || prospect.profile_id;
+      const publicId = prospect.public_id || prospect.invited_user_public_id;
 
       if (!prospectUrl) {
         return false; // Skip if no URL
       }
 
       const normalizedUrl = prospectUrl.toLowerCase().trim();
+      const urlWithoutProtocol = normalizedUrl.replace(/^https?:\/\//, '').replace(/^www\./, '');
+      
+      // Extract profile ID from URL (e.g., linkedin.com/in/john-doe -> john-doe)
+      const urlProfileId = normalizedUrl.match(/linkedin\.com\/in\/([^\/\?]+)/)?.[1];
 
-      // Check if this prospect has already been processed
+      // Check if this prospect has already been processed using multiple matching strategies
       const isProcessed =
         processedUrls.has(normalizedUrl) ||
+        processedUrls.has(urlWithoutProtocol) ||
         (prospectId && processedIds.has(prospectId)) ||
-        processedUrls.has(normalizedUrl.replace(/^https?:\/\//, '').replace(/^www\./, ''));
+        (publicId && processedIds.has(publicId)) ||
+        (urlProfileId && processedIds.has(urlProfileId));
 
       if (isProcessed) {
         console.log(
-          `[Cron] Filtering out already-processed prospect: ${prospect.first_name || ''} ${prospect.last_name || ''} (${prospectUrl})`,
+          `[Cron] 🚫 Filtering out already-processed prospect: ${prospect.first_name || ''} ${prospect.last_name || ''} (${prospectUrl})`,
         );
         return false;
       }
@@ -209,12 +306,15 @@ async function processAutomation(automation: any, remainingToday: number) {
 
     const filteredCount = searchResult.results.length - newProspects.length;
     console.log(
-      `[Cron] Filtering summary for automation ${automation.id}:`,
+      `[Cron] 📊 Filtering summary for automation ${automation.id}:`,
       {
         totalFromSearch: searchResult.results.length,
         alreadyProcessed: filteredCount,
         newProspects: newProspects.length,
         willProcess: Math.min(newProspects.length, remainingToday),
+        remainingToday: remainingToday,
+        processedUrlsCount: processedUrls.size,
+        processedIdsCount: processedIds.size,
       },
     );
 
@@ -470,4 +570,17 @@ async function processAutomation(automation: any, remainingToday: number) {
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Shuffle array to randomize order (Fisher-Yates algorithm)
+ * This ensures we get different users each time we search
+ */
+function shuffleArray<T>(array: T[]): T[] {
+  const shuffled = [...array];
+  for (let i = shuffled.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+  }
+  return shuffled;
 }

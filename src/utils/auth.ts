@@ -4,6 +4,7 @@ import jwt from 'jsonwebtoken';
 
 const ACCESS_SECRET = process.env.ACCESS_TOKEN_SECRET || 'access-secret';
 const REFRESH_SECRET = process.env.REFRESH_TOKEN_SECRET || 'refresh-secret';
+const ACCESS_TOKEN_EXPIRES_IN = process.env.ACCESS_TOKEN_EXPIRES_IN || '7d';
 
 export async function hashPassword(password: string) {
   const salt = await bcrypt.genSalt(10);
@@ -15,7 +16,8 @@ export async function comparePassword(plain: string, hashed: string) {
 }
 
 export function signAccessToken(payload: object, opts?: jwt.SignOptions) {
-  return jwt.sign(payload, ACCESS_SECRET, { expiresIn: '55m', ...(opts || {}) });
+  // Access token expires in 7 days (1 week) by default, configurable via ACCESS_TOKEN_EXPIRES_IN env var
+  return jwt.sign(payload, ACCESS_SECRET, { expiresIn: ACCESS_TOKEN_EXPIRES_IN, ...(opts || {}) });
 }
 
 export function signRefreshToken(payload: object, opts?: jwt.SignOptions) {

@@ -22,7 +22,7 @@ import scrapperRoutes from '../modules/scrapper/scrapper.routes.js';
 import automationRoutes from '../modules/automation/automation.routes.js';
 import planRoutes from '../modules/billing/plan/plan.routes.js';
 import adminTenantRoutes from '../modules/auth/admin/tenents/admin.tenant.routes.js';
-import autoMessageRoutes from '../modules/auto-messages/auto-message.routes.js';
+import aiChatRoutes from '../modules/ai-chat/ai-chat.routes.js';
 const router = Router();
 
 // ============================================================================
@@ -52,11 +52,11 @@ router.use('/tenants', adminTenantRoutes);
     
 router.use('/messages', messagesRoutes);
 router.use('/automations', automationRoutes);
+router.use('/ai-chat', aiChatRoutes);
 // Webhooks (no auth required)
 router.use('/webhooks', webhookRoutes);
 router.use('/scrapper', scrapperRoutes);
 // Admin Panel (admin only)
 router.use('/admin', adminPanelRoutes);
-router.use('/auto-messages', autoMessageRoutes);
 
 export default router;

@@ -6,6 +6,7 @@ import { prisma } from '../../db/prisma/client.js';
 const router = Router();
 
 // PLAN-BASED CHECKOUTS
+router.get('/plans', (req, res) => billingController.getActivePlans(req, res));
 router.post('/checkout', (req, res) => billingController.createCheckoutSession(req, res));
 
 // STRIPE WEBHOOK (RAW BODY REQUIRED)

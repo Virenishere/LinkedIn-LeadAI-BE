@@ -45,6 +45,7 @@ model Tenant {
   usageLogs             UsageLog[]
   searchAutomations     SearchAutomation[]
   connectionAutomations ConnectionAutomation[]
+  aiChats               AIChat[]
 
   @@index([slug])
   @@index([ownerId])
@@ -164,6 +165,7 @@ model LinkedInAccount {
   messages              Message[]
   dailyUsage            DailyAccountUsage[]
   connectionAutomations ConnectionAutomation[]
+  aiChats               AIChat[]
 
   @@index([tenantId])
   @@index([unipileId])
@@ -222,6 +224,7 @@ model Prospect {
 
   messages      Message[]
   conversations Conversation[]
+  aiChats       AIChat[]
 
   @@index([tenantId])
   @@index([campaignId])
@@ -361,7 +364,7 @@ enum AutomationStatus {
 }
 
 // ============================================================================
-// WEEK 3: Message Templates (AI-generated)
+// WEEK 3: Message Templates (AI-generated) working
 // ============================================================================
 
 model MessageTemplate {
@@ -475,8 +478,59 @@ model Conversation {
 }
 
 // ============================================================================
-// WEEK 3: Webhook Events
+// AI Chat System (for automated follow-ups)
 // ============================================================================
+
+enum AIChatStatus {
+  ACTIVE      // Chat is active, waiting for replies
+  CLOSED      // Chat closed (meeting link sent)
+  PAUSED      // Chat paused by user
+}
+
+model AIChat {
+  id String @id @default(uuid())
+
+  prospectId String
+  prospect   Prospect @relation(fields: [prospectId], references: [id], onDelete: Cascade)
+
+  tenantId String
+  tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  linkedInAccountId String
+  linkedInAccount   LinkedInAccount @relation(fields: [linkedInAccountId], references: [id])
+
+  // Chat Configuration
+  initialPrompt String @default("Hi, how are you doing?") @db.Text
+  followUpDays  Json   @default("[3, 5, 7]") // Array of days for follow-ups: [3, 5, 7]
+
+  // Status
+  status            AIChatStatus @default(ACTIVE)
+  initialMessageSentAt DateTime?
+  lastFollowUpSentAt   DateTime?
+  nextFollowUpDate     DateTime?
+  prospectRepliedAt    DateTime?
+  closedAt             DateTime? // When meeting link was sent
+
+  // Meeting Link (closes chat)
+  meetingLinkSentAt DateTime?
+  meetingLink       String? @db.Text
+
+  // Message tracking
+  totalMessagesSent    Int @default(0)
+  followUpSequence     Int @default(0) // Which follow-up we're on (0 = initial, 1 = first follow-up, etc.)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([prospectId])
+  @@index([tenantId])
+  @@index([status])
+  @@index([nextFollowUpDate])
+  @@index([linkedInAccountId])
+}
+
+// Add relation to Prospect model
+// (Need to add AIChat[] to Prospect model)
 
 model WebhookEvent {
   id           String    @id @default(uuid())

@@ -16,7 +16,7 @@ export const appConfig = {
   jwt: {
     accessTokenSecret: process.env.JWT_ACCESS_TOKEN_SECRET || 'dev_access_secret_change_in_production',
     refreshTokenSecret: process.env.JWT_REFRESH_TOKEN_SECRET || 'dev_refresh_secret_change_in_production',
-    accessTokenExpiresIn: process.env.ACCESS_TOKEN_EXPIRES_IN || '15m',
+    accessTokenExpiresIn: process.env.ACCESS_TOKEN_EXPIRES_IN || '7d',
     refreshTokenExpiresIn: process.env.REFRESH_TOKEN_EXPIRES_IN || '7d',
   },
   
