@@ -1,5 +1,6 @@
 import { prisma } from '../../db/prisma/client.js';
 import { unipile, unipileConfig } from '../../config/unipile.js';
+import { aiChatService } from '../ai-chat/ai-chat.service.js';
 import type { ConnectLinkedInInput } from './linkedin.validation.js';
 import axios from 'axios';
 import { detectAccountTypeFromFeatures, type AccountType } from '../../config/linkedin-limits.js';
@@ -30,22 +31,42 @@ class LinkedInService {
 
     const queryParts: string[] = [];
 
-    // Keywords
-    if (filters.keywords) {
-      queryParts.push(`keywords:${filters.keywords}`);
+    // Combine all filters into keywords for plain text searches
+    // LinkedIn Sales Navigator works best with keyword searches for plain text
+    const keywordParts: string[] = [];
+    
+    if (filters.keywords && filters.keywords.trim()) {
+      keywordParts.push(filters.keywords.trim());
+    }
+    
+    // Location - if plain text, add to keywords; if URN, use as filter
+    if (filters.location && filters.location.trim()) {
+      if (filters.location.startsWith('urn:li:geo:') || filters.location.startsWith('urn:li:fsd_geo:')) {
+        // URN format - use as proper location filter
+        queryParts.push(`geoUrn:${filters.location}`);
+      } else {
+        // Plain text - add to keywords
+        keywordParts.push(filters.location.trim());
+      }
     }
 
-    // Location (URN only) test
-    if (filters.location?.startsWith('urn:li:geo:')) {
-      queryParts.push(`geoUrn:${filters.location}`);
+    // Industry - if plain text, add to keywords; if URN, use as filter
+    if (filters.industry && filters.industry.trim()) {
+      if (
+        filters.industry.startsWith('urn:li:fsd_industry:') ||
+        filters.industry.startsWith('urn:li:industry:')
+      ) {
+        // URN format - use as proper industry filter
+        queryParts.push(`industry:${filters.industry}`);
+      } else {
+        // Plain text - add to keywords
+        keywordParts.push(filters.industry.trim());
+      }
     }
-
-    // Industry (URN only)
-    if (
-      filters.industry?.startsWith('urn:li:fsd_industry:') ||
-      filters.industry?.startsWith('urn:li:industry:')
-    ) {
-      queryParts.push(`industry:${filters.industry}`);
+    
+    // Add combined keywords if we have any
+    if (keywordParts.length > 0) {
+      queryParts.push(`keywords:${keywordParts.join(' ')}`);
     }
 
     // Company size
@@ -53,12 +74,22 @@ class LinkedInService {
       queryParts.push(`companySize:${filters.company_size}`);
     }
 
-    // ❗ REQUIRED
+    // ❗ REQUIRED - at least one filter must be provided
     if (queryParts.length === 0) {
-      throw new Error('At least one valid Sales Navigator filter is required');
+      const providedFilters = {
+        keywords: filters.keywords || '(not provided)',
+        location: filters.location || '(not provided)',
+        industry: filters.industry || '(not provided)',
+        company_size: filters.company_size || '(not provided)',
+      };
+      throw new Error(
+        `At least one search filter is required. ` +
+        `Provided filters: ${JSON.stringify(providedFilters)}. ` +
+        `Please provide at least one of: keywords, location, or industry.`
+      );
     }
 
-    // ✅ THIS WAS MISSING
+    // ✅ Build query string
     const queryString = queryParts.join(' AND ');
 
     const limit = filters.limit ?? 25;
@@ -337,249 +368,632 @@ class LinkedInService {
       profileName: account.profileName,
     });
 
+    // Verify Unipile configuration
+    if (!unipileConfig.dsn || !unipileConfig.accessToken) {
+      throw new Error(
+        'Unipile API configuration is missing. ' +
+        'Please set UNIPILE_DSN and UNIPILE_ACCESS_TOKEN environment variables.'
+      );
+    }
+
     // Build base URL
     let apiUrl = unipileConfig.dsn;
     if (!apiUrl.startsWith('http://') && !apiUrl.startsWith('https://')) {
       apiUrl = `https://${apiUrl}`;
     }
     apiUrl = apiUrl.replace(/\/$/, '');
+    
+    console.log('[searchLeads] Unipile API configuration:', {
+      apiUrl,
+      hasAccessToken: !!unipileConfig.accessToken,
+      accountUnipileId: account.unipileId,
+    });
 
     // Try multiple Unipile endpoints and request formats
     // Format 1: Try with Sales Navigator URL (original approach)
-    const limit = filters.limit ?? 25;
-    const offset = filters.offset ?? 0;
+    const requestedLimit = filters.limit ?? 25;
+    const initialOffset = filters.offset ?? 0;
+    
+    // We'll fetch multiple pages to get enough NEW users
+    // If all results from first page are filtered out, fetch more pages
+    const pageSize = 100; // Fetch 100 results per page
+    const maxPages = 10; // Try up to 10 pages (1000 total results)
+    const maxTotalResults = requestedLimit * 20; // Maximum total results to fetch across all pages
 
-    const salesNavUrl = this.buildSalesNavSearchUrl({
-      ...filters,
-      limit,
-      offset,
+    console.log('[searchLeads] Search parameters:', {
+      requestedLimit,
+      pageSize,
+      maxPages,
+      maxTotalResults,
     });
-    console.log('[searchLeads] Sales Nav URL:', salesNavUrl);
-    console.log('[searchLeads] Filters used:', filters);
 
     // Build search parameters as JSON (alternative approach)
+    // Accept both URN format and plain text
     const searchParams: any = {
       keywords: filters.keywords,
     };
-    if (filters.location && filters.location.startsWith('urn:li:geo:')) {
-      searchParams.location = filters.location;
+    
+    // Location - accept both URN and plain text
+    if (filters.location && filters.location.trim()) {
+      if (filters.location.startsWith('urn:li:geo:') || filters.location.startsWith('urn:li:fsd_geo:')) {
+        searchParams.location = filters.location;
+      } else {
+        // Plain text location - add to keywords
+        searchParams.keywords = [filters.keywords, filters.location].filter(Boolean).join(' ');
+      }
     }
-    if (
-      filters.industry &&
-      (filters.industry.startsWith('urn:li:fsd_industry:') ||
-        filters.industry.startsWith('urn:li:industry:'))
-    ) {
-      searchParams.industry = filters.industry;
+    
+    // Industry - accept both URN and plain text
+    if (filters.industry && filters.industry.trim()) {
+      if (
+        filters.industry.startsWith('urn:li:fsd_industry:') ||
+        filters.industry.startsWith('urn:li:industry:')
+      ) {
+        searchParams.industry = filters.industry;
+      } else {
+        // Plain text industry - add to keywords
+        searchParams.keywords = [searchParams.keywords, filters.industry].filter(Boolean).join(' ');
+      }
     }
+    
     if (filters.company_size) {
       searchParams.company_size = filters.company_size;
     }
-    searchParams.limit = limit;
-    searchParams.offset = offset;
+
+    // First, fetch invitation history to build exclusion list
+    console.log('[searchLeads] Fetching invitation history to build exclusion list...');
+    let contactedUserIds = new Set<string>();
+    let contactedUrls = new Set<string>();
+    
+    try {
+      const invitationHistory = await this.getInvitationHistory({
+        tenantId: filters.tenantId,
+        limit: 1000,
+        includeAccepted: true,
+      });
+
+      // Add all sent/accepted/pending invitations to exclusion sets
+      [...(invitationHistory.sent || []), ...(invitationHistory.accepted || []), ...(invitationHistory.pending || [])].forEach((inv: any) => {
+        const userId = inv.invited_user_id || inv.invited_user_public_id || inv.public_id || inv.id;
+        const url = inv.invited_user_profile_url || inv.profile_url || inv.public_profile_url;
+        
+        if (userId) {
+          contactedUserIds.add(String(userId).toLowerCase().trim());
+        }
+        if (url) {
+          const normalizedUrl = String(url).toLowerCase().trim();
+          contactedUrls.add(normalizedUrl);
+          contactedUrls.add(normalizedUrl.replace(/^https?:\/\//, '').replace(/^www\./, ''));
+          const profileMatch = normalizedUrl.match(/linkedin\.com\/in\/([^\/\?]+)/);
+          if (profileMatch) {
+            contactedUserIds.add(profileMatch[1]);
+          }
+        }
+      });
+
+      // Also check database for prospects
+      const dbProspects = await prisma.prospect.findMany({
+        where: {
+          tenantId: filters.tenantId,
+          OR: [
+            { status: 'CONNECTION_PENDING' },
+            { status: 'CONNECTED' },
+            { connectionSentAt: { not: null } },
+            { connectionAcceptedAt: { not: null } },
+          ],
+        },
+        select: {
+          linkedInUrl: true,
+          linkedInId: true,
+        },
+      });
+
+      dbProspects.forEach((p) => {
+        if (p.linkedInId) {
+          contactedUserIds.add(String(p.linkedInId).toLowerCase().trim());
+        }
+        if (p.linkedInUrl) {
+          const normalizedUrl = String(p.linkedInUrl).toLowerCase().trim();
+          contactedUrls.add(normalizedUrl);
+          contactedUrls.add(normalizedUrl.replace(/^https?:\/\//, '').replace(/^www\./, ''));
+          const profileMatch = normalizedUrl.match(/linkedin\.com\/in\/([^\/\?]+)/);
+          if (profileMatch) {
+            contactedUserIds.add(profileMatch[1]);
+          }
+        }
+      });
+
+      console.log('[searchLeads] Exclusion list built:', {
+        contactedUserIds: contactedUserIds.size,
+        contactedUrls: contactedUrls.size,
+      });
+    } catch (historyError: any) {
+      console.warn('[searchLeads] ⚠️ Failed to fetch invitation history (non-fatal):', historyError.message);
+    }
+
+    // Helper function to filter results
+    const filterContactedUsers = (results: any[]): any[] => {
+      return results.filter((prospect: any) => {
+        const prospectUrl = prospect.public_profile_url || prospect.profile_url || prospect.linkedInUrl;
+        const prospectId = String(
+          prospect.public_identifier || 
+          prospect.member_urn || 
+          prospect.id || 
+          prospect.linkedInId || 
+          ''
+        ).toLowerCase().trim();
+        
+        const normalizedUrl = prospectUrl ? String(prospectUrl).toLowerCase().trim() : '';
+        const urlWithoutProtocol = normalizedUrl.replace(/^https?:\/\//, '').replace(/^www\./, '');
+        const urlProfileId = normalizedUrl.match(/linkedin\.com\/in\/([^\/\?]+)/)?.[1];
+        
+        const isContacted = 
+          contactedUserIds.has(prospectId) ||
+          (urlProfileId && contactedUserIds.has(urlProfileId)) ||
+          contactedUrls.has(normalizedUrl) ||
+          contactedUrls.has(urlWithoutProtocol);
+
+        return !isContacted; // Keep only new users
+      });
+    };
+
+    // Build search parameters in the format that works (similar to scrapper service)
+    const buildSearchParams = (offset: number, limit: number) => {
+      const params: any = {
+        account_id: account.unipileId,
+        limit: Math.min(limit, 100),
+        offset,
+      };
+      
+      // Add keywords (combined from all plain text filters)
+      if (searchParams.keywords) {
+        params.keywords = searchParams.keywords;
+      }
+      
+      // Add URN filters if present
+      if (filters.location && (filters.location.startsWith('urn:li:geo:') || filters.location.startsWith('urn:li:fsd_geo:'))) {
+        params.location = filters.location;
+      }
+      if (filters.industry && (filters.industry.startsWith('urn:li:fsd_industry:') || filters.industry.startsWith('urn:li:industry:'))) {
+        params.industry = filters.industry;
+      }
+      if (filters.company_size) {
+        params.company_size = filters.company_size;
+      }
+      
+      return params;
+    };
 
     // Try multiple endpoints and request formats
-    // Prioritize the working format first
+    // URL-based format is the PRIMARY since it's the only one that exists (returns 400 not 404)
     const endpointsToTry = [
-      // Format 1: URL-based search with query format (THIS IS THE WORKING FORMAT)
+      // Format 1: URL-based search with query format (PRIMARY - this was working before)
       {
         url: `${apiUrl}/api/v1/linkedin/search?account_id=${account.unipileId}`,
-        body: { url: salesNavUrl },
+        getBody: (offset: number, limit: number) => {
+          const salesNavUrl = this.buildSalesNavSearchUrl({
+            ...filters,
+            limit,
+            offset,
+          });
+          // Include account_id in body as well (API might require it in both places)
+          return { 
+            url: salesNavUrl,
+            account_id: account.unipileId 
+          };
+        },
         description: 'URL-based search (query format) - PRIMARY',
       },
-      // Fallback formats (in case the primary fails)
-      {
-        url: `${apiUrl}/api/v1/linkedin/search`,
-        body: { account_id: account.unipileId, url: salesNavUrl },
-        description: 'URL-based search (body param)',
-      },
-      // Format 2: Direct search with JSON parameters
+      // Format 2: Account-specific search endpoint with direct params (fallback - may not exist)
       {
         url: `${apiUrl}/api/v1/accounts/${account.unipileId}/search/people`,
-        body: { account_id: account.unipileId, ...searchParams },
-        description: 'Direct search with JSON params',
+        getBody: buildSearchParams,
+        description: 'Account search/people endpoint (direct params)',
       },
+      // Format 3: v2 API version (try newer API)
       {
-        url: `${apiUrl}/api/v1/accounts/${account.unipileId}/sales-navigator/search`,
-        body: { account_id: account.unipileId, ...searchParams },
-        description: 'Sales Navigator search endpoint',
+        url: `${apiUrl}/api/v2/accounts/${account.unipileId}/search/people`,
+        getBody: buildSearchParams,
+        description: 'Account search/people endpoint (v2 API)',
       },
+      // Format 4: People search endpoint with direct params
       {
         url: `${apiUrl}/api/v1/accounts/${account.unipileId}/people/search`,
-        body: { account_id: account.unipileId, ...searchParams },
+        getBody: buildSearchParams,
         description: 'People search endpoint',
+      },
+      // Format 5: Sales Navigator specific endpoint with direct params
+      {
+        url: `${apiUrl}/api/v1/accounts/${account.unipileId}/sales-navigator/search`,
+        getBody: buildSearchParams,
+        description: 'Sales Navigator search endpoint',
+      },
+      // Format 6: Sales Navigator search/people endpoint
+      {
+        url: `${apiUrl}/api/v1/accounts/${account.unipileId}/sales-navigator/search/people`,
+        getBody: buildSearchParams,
+        description: 'Sales Navigator search/people endpoint',
+      },
+      // Format 7: LinkedIn search/people endpoint
+      {
+        url: `${apiUrl}/api/v1/linkedin/search/people`,
+        getBody: buildSearchParams,
+        description: 'LinkedIn search/people endpoint',
       },
     ];
 
     let lastError: any = null;
+    let workingEndpoint: any = null;
 
-    for (const endpoint of endpointsToTry) {
-      console.log(`[searchLeads] Trying endpoint: ${endpoint.description}`, {
-        url: endpoint.url,
-        body: endpoint.body,
-        bodyKeys: Object.keys(endpoint.body),
-      });
-
+    // Try using Unipile SDK client first if available (more reliable)
+    let useSDK = false;
+    if (unipile) {
       try {
-        const response = await axios.post(endpoint.url, endpoint.body, {
-          headers: {
-            'X-API-KEY': unipileConfig.accessToken,
-            'Content-Type': 'application/json',
-            Accept: 'application/json',
-          },
-          timeout: 60000, // 60 seconds - Sales Nav searches can be slow
-        });
-
-        console.log(`[searchLeads] ✅ SUCCESS with ${endpoint.description}!`, {
-          status: response.status,
-          dataKeys: Object.keys(response.data || {}),
-        });
-
-        // Parse response
-        let results = response.data;
-
-        if (response.data?.items) {
-          results = response.data.items;
-        } else if (response.data?.data) {
-          results = response.data.data;
-        } else if (response.data?.results) {
-          results = response.data.results;
-        } else if (response.data?.people) {
-          results = response.data.people;
+        const accountClient = (unipile as any).account?.client;
+        if (accountClient && typeof accountClient.post === 'function') {
+          console.log('[searchLeads] Unipile SDK client available, will try SDK methods first');
+          useSDK = true;
         }
-
-        if (!Array.isArray(results)) {
-          results = results ? [results] : [];
-        }
-
-        // Apply limit if specified
-        if (filters.limit && results.length > filters.limit) {
-          results = results.slice(0, filters.limit);
-        }
-
-        console.log('[searchLeads] ✅ Found', results.length, 'results');
-
-        // Automatically store results in database for easier lookup when sending invitations
-        // This ensures member_urn is stored and profiles can be found by public identifier
-        console.log('[searchLeads] Storing search results in database...');
-        try {
-          await this.storeSearchResults(filters.tenantId, account.id, results);
-          console.log('[searchLeads] ✅ Search results stored successfully');
-        } catch (storeError: any) {
-          console.warn(
-            '[searchLeads] ⚠️ Failed to store search results (non-fatal):',
-            storeError.message,
-          );
-          // Continue - storing is optional, search results are still returned
-        }
-
-        console.log('[searchLeads] ====== END ======');
-
-        return {
-          success: true,
-          results,
-          total: results.length,
-          limit,
-          offset,
-          nextOffset: offset + results.length,
-          hasMore: results.length === limit,
-          account: {
-            id: account.id,
-            profileName: account.profileName,
-          },
-        };
-      } catch (error: any) {
-        console.warn(`[searchLeads] ⚠️ ${endpoint.description} failed:`, {
-          status: error.response?.status,
-          statusText: error.response?.statusText,
-          message: error.message,
-        });
-
-        lastError = error;
-        // Continue to next endpoint
-        continue;
+      } catch (sdkError) {
+        console.log('[searchLeads] SDK client not available, using direct HTTP calls');
       }
     }
 
-    // If we get here, all endpoints failed
-    console.error('[searchLeads] ❌ All endpoints failed');
+    // Try endpoints - use first one that works, with fallback logic
+    // Start with primary endpoint, but have fallbacks ready
+    workingEndpoint = endpointsToTry[0]; // Use primary endpoint by default
+    
+    console.log(`[searchLeads] Will try primary endpoint first: ${workingEndpoint.description}`, {
+      url: workingEndpoint.url,
+      useSDK,
+      fallbacksAvailable: endpointsToTry.length - 1,
+    });
 
-    if (lastError) {
-      const error = lastError;
-      console.error('[searchLeads] ❌ Last error details:', {
-        status: error.response?.status,
-        statusText: error.response?.statusText,
-        data: error.response?.data,
-        message: error.message,
-      });
+    // Now fetch multiple pages to get enough NEW users
+    console.log('[searchLeads] Fetching multiple pages to accumulate new users...');
+    let allNewUsers: any[] = [];
+    let totalFetched = 0;
+    let totalFilteredOut = 0;
+    let currentOffset = initialOffset;
+    let endpointIndex = 0; // Track which endpoint we're using
 
-      if (error.response?.status === 400) {
-        const errorMsg =
-          error.response?.data?.detail || error.response?.data?.message || 'Invalid request';
+    for (let page = 0; page < maxPages && allNewUsers.length < requestedLimit; page++) {
+      let pageSuccess = false;
+      let attempts = 0;
+      let rateLimitRetries = 0; // Track consecutive 429 errors
+      const maxAttempts = endpointsToTry.length; // Try all endpoints if needed
+      const maxRateLimitRetries = 3; // Max retries for 429 before giving up
+      
+      while (!pageSuccess && attempts < maxAttempts) {
+        const currentEndpoint = endpointsToTry[endpointIndex % endpointsToTry.length];
+        
+        try {
+          const pageLimit = pageSize;
+          const pageBody = currentEndpoint.getBody(currentOffset, pageLimit);
+          
+          console.log(`[searchLeads] Fetching page ${page + 1}/${maxPages} using ${currentEndpoint.description} (offset: ${currentOffset}, limit: ${pageLimit})...`);
+          if (currentEndpoint.description.includes('URL-based')) {
+            console.log(`[searchLeads] Request body:`, JSON.stringify(pageBody, null, 2));
+          }
 
-        // Provide more helpful error message for malformed requests
-        if (errorMsg.includes('rejected by the provider') || errorMsg.includes('malformed')) {
-          throw new Error(
-            `Bad Request: ${errorMsg}\n\n` +
-              `LinkedIn Sales Navigator requires URNs (Uniform Resource Names) for location and industry filters.\n` +
-              `- Location must be in format: "urn:li:geo:103644278" (not location names like "New York")\n` +
-              `- Industry must be in format: "urn:li:fsd_industry:4" (not industry names like "Technology")\n` +
-              `To find URNs: Use LinkedIn Sales Navigator web interface and inspect the URL when applying filters.`,
-          );
+          let response: any;
+          
+          // Try SDK client first if available (Unipile SDK may handle rate limits better)
+          if (useSDK && page === 0 && attempts === 0) {
+            try {
+              // Try different SDK methods for search
+              const accountClient = (unipile as any).account?.client;
+              const httpClient = (unipile as any).request || (unipile as any).http || (unipile as any).client;
+              
+              // Method 1: Try account.client.post
+              if (accountClient && typeof accountClient.post === 'function') {
+                console.log('[searchLeads] Trying Unipile SDK account.client.post...');
+                const endpointPath = currentEndpoint.url.replace(apiUrl, '');
+                response = await accountClient.post(endpointPath, pageBody);
+                console.log('[searchLeads] ✅ SDK client request successful');
+              }
+              // Method 2: Try top-level HTTP client
+              else if (httpClient && typeof httpClient.post === 'function') {
+                console.log('[searchLeads] Trying Unipile SDK HTTP client...');
+                response = await httpClient.post(currentEndpoint.url, pageBody, {
+                  headers: {
+                    'X-API-KEY': unipileConfig.accessToken,
+                    'Content-Type': 'application/json',
+                  },
+                });
+                console.log('[searchLeads] ✅ SDK HTTP client request successful');
+              }
+            } catch (sdkError: any) {
+              console.log(`[searchLeads] SDK client failed: ${sdkError.message}, falling back to HTTP`);
+              useSDK = false; // Disable SDK for subsequent attempts
+            }
+          }
+          
+          // Fallback to direct HTTP if SDK not used or failed
+          if (!response) {
+            response = await axios.post(currentEndpoint.url, pageBody, {
+              headers: {
+                'X-API-KEY': unipileConfig.accessToken,
+                'Content-Type': 'application/json',
+                Accept: 'application/json',
+              },
+              timeout: 60000,
+            });
+          }
+
+          // Parse response
+          let pageResults = response.data;
+          if (response.data?.items) pageResults = response.data.items;
+          else if (response.data?.data) pageResults = response.data.data;
+          else if (response.data?.results) pageResults = response.data.results;
+          else if (response.data?.people) pageResults = response.data.people;
+
+          if (!Array.isArray(pageResults)) {
+            pageResults = pageResults ? [pageResults] : [];
+          }
+
+          if (pageResults.length === 0) {
+            console.log(`[searchLeads] No more results available at page ${page + 1}`);
+            pageSuccess = true; // Mark as success (no results is valid)
+            break; // No more results
+          }
+
+          totalFetched += pageResults.length;
+          console.log(`[searchLeads] Page ${page + 1}: Fetched ${pageResults.length} results (total fetched: ${totalFetched})`);
+
+          // Filter out already contacted users
+          const newUsersFromPage = filterContactedUsers(pageResults);
+          const filteredOutFromPage = pageResults.length - newUsersFromPage.length;
+          totalFilteredOut += filteredOutFromPage;
+
+          console.log(`[searchLeads] Page ${page + 1}: ${newUsersFromPage.length} new users, ${filteredOutFromPage} filtered out`);
+
+          // Add new users to accumulated list
+          allNewUsers.push(...newUsersFromPage);
+
+          // If we have enough new users, stop fetching
+          if (allNewUsers.length >= requestedLimit) {
+            console.log(`[searchLeads] ✅ Got enough new users (${allNewUsers.length} >= ${requestedLimit}), stopping pagination`);
+            pageSuccess = true;
+            break;
+          }
+
+          // If this page had no new users, continue to next page
+          if (newUsersFromPage.length === 0) {
+            console.log(`[searchLeads] Page ${page + 1} had no new users, fetching next page...`);
+            currentOffset += pageLimit;
+            pageSuccess = true; // Mark as success, continue to next page
+            continue;
+          }
+
+          // Update offset for next page
+          currentOffset += pageLimit;
+          pageSuccess = true; // Mark as successful
+          workingEndpoint = currentEndpoint; // Remember working endpoint
+
+          // If we've fetched too many total results, stop
+          if (totalFetched >= maxTotalResults) {
+            console.log(`[searchLeads] Reached max total results (${maxTotalResults}), stopping pagination`);
+            break;
+          }
+        } catch (pageError: any) {
+          console.warn(`[searchLeads] ⚠️ Endpoint ${currentEndpoint.description} failed:`, {
+            status: pageError.response?.status,
+            message: pageError.message,
+          });
+          
+          // If 429 (rate limit), wait and retry the same endpoint (with exponential backoff)
+          if (pageError.response?.status === 429) {
+            rateLimitRetries++;
+            
+            // If we've hit rate limit too many times, give up on this page
+            if (rateLimitRetries > maxRateLimitRetries) {
+              console.error(`[searchLeads] ❌ Rate limited (429) ${rateLimitRetries} times, giving up on this page`);
+              // Return empty results with rate limit warning - but mark as success so frontend can show a helpful message
+              return {
+                success: true,
+                results: [],
+                total: 0,
+                originalTotal: 0,
+                filteredOut: 0,
+                limit: requestedLimit,
+                offset: initialOffset,
+                nextOffset: initialOffset,
+                hasMore: false,
+                pagesFetched: page,
+                warning: `The Unipile API is currently rate-limiting requests. Please wait a few minutes and try again. This is a temporary limitation and your search will work once the rate limit clears.`,
+                account: {
+                  id: account.id,
+                  profileName: account.profileName,
+                },
+              };
+            }
+            
+            // Exponential backoff: 10s, 20s, 40s, etc. (longer waits to respect rate limits)
+            const baseWaitTime = 10;
+            const waitTime = Math.min(baseWaitTime * Math.pow(2, rateLimitRetries - 1), 120); // Cap at 120s (2 minutes)
+            const retryAfter = parseInt(pageError.response?.headers?.['retry-after'] || String(waitTime), 10);
+            const actualWaitTime = Math.max(retryAfter, waitTime);
+            
+            console.log(`[searchLeads] ⚠️ Rate limited (429) on ${currentEndpoint.description} (retry ${rateLimitRetries}/${maxRateLimitRetries}), waiting ${actualWaitTime}s before retry...`);
+            await new Promise(resolve => setTimeout(resolve, actualWaitTime * 1000));
+            // Don't increment attempts for rate limits - retry same endpoint
+            continue;
+          }
+          
+          // Reset rate limit retry counter for non-429 errors
+          rateLimitRetries = 0;
+          
+          // Increment attempts for all other errors
+          attempts++;
+          
+          // If 404, try next endpoint
+          if (pageError.response?.status === 404) {
+            console.log(`[searchLeads] Endpoint ${currentEndpoint.description} returned 404, trying next endpoint...`);
+            endpointIndex++; // Try next endpoint
+            if (attempts >= maxAttempts) {
+              // All endpoints failed with 404 - return empty results with warning
+              console.error(`[searchLeads] ❌ All ${maxAttempts} endpoints returned 404`);
+              console.error(`[searchLeads] Tried endpoints:`, endpointsToTry.map(e => `${e.description}: ${e.url}`));
+              console.error(`[searchLeads] API configuration:`, {
+                apiUrl,
+                accountUnipileId: account.unipileId,
+                hasAccessToken: !!unipileConfig.accessToken,
+              });
+              
+              // Return empty results instead of throwing - allows frontend to show helpful message
+              return {
+                success: true,
+                results: [],
+                total: 0,
+                originalTotal: 0,
+                filteredOut: 0,
+                limit: requestedLimit,
+                offset: initialOffset,
+                nextOffset: initialOffset,
+                hasMore: false,
+                pagesFetched: 0,
+                warning: 'All Unipile search endpoints returned 404. The API endpoints may have changed or Sales Navigator search is not available in your plan. Please verify your Unipile API configuration.',
+                account: {
+                  id: account.id,
+                  profileName: account.profileName,
+                },
+              };
+            }
+            continue; // Try next endpoint
+          }
+          
+          // If 400/422, log detailed error and try next endpoint
+          if (pageError.response?.status === 400 || pageError.response?.status === 422) {
+            const errorData = pageError.response?.data;
+            const errorMsg = errorData?.message || errorData?.detail || pageError.message;
+            console.log(`[searchLeads] Endpoint ${currentEndpoint.description} returned ${pageError.response.status}:`, {
+              message: errorMsg,
+              errorData: errorData ? JSON.stringify(errorData).substring(0, 500) : 'No error data',
+              requestUrl: currentEndpoint.url,
+            });
+            endpointIndex++;
+            attempts++;
+            if (attempts >= maxAttempts) {
+              console.error(`[searchLeads] ❌ All endpoints returned ${pageError.response?.status || 'error'}`);
+              
+              // Return empty results with error details
+              return {
+                success: false,
+                results: [],
+                total: 0,
+                originalTotal: 0,
+                filteredOut: 0,
+                limit: requestedLimit,
+                offset: initialOffset,
+                nextOffset: initialOffset,
+                hasMore: false,
+                pagesFetched: 0,
+                error: `All endpoints returned errors. Last error: ${errorMsg}. Please check your search filters (keywords, location, industry) and try again.`,
+                account: {
+                  id: account.id,
+                  profileName: account.profileName,
+                },
+              };
+            }
+            continue; // Try next endpoint
+          }
+          
+          // For other errors (network, timeout, etc.), try next endpoint
+          const errorStatus = pageError.response?.status;
+          const errorMsg = pageError.message || 'Unknown error';
+          console.log(`[searchLeads] Error with ${currentEndpoint.description} (status: ${errorStatus || 'N/A'}): ${errorMsg}, trying next endpoint...`);
+          endpointIndex++;
+          if (attempts >= maxAttempts) {
+            console.error(`[searchLeads] ❌ All endpoints failed`);
+            
+            // Return empty results with error
+            return {
+              success: false,
+              results: [],
+              total: 0,
+              originalTotal: 0,
+              filteredOut: 0,
+              limit: requestedLimit,
+              offset: initialOffset,
+              nextOffset: initialOffset,
+              hasMore: false,
+              pagesFetched: 0,
+              error: `All endpoints failed. Last error: ${errorMsg} (status: ${errorStatus || 'N/A'}). Please check your network connection and Unipile API configuration.`,
+              account: {
+                id: account.id,
+                profileName: account.profileName,
+              },
+            };
+          }
+          continue; // Try next endpoint
         }
-
-        throw new Error(`Bad Request: ${errorMsg}`);
       }
-
-      if (error.response?.status === 401) {
-        throw new Error('Authentication failed. Please reconnect your LinkedIn account.');
+      
+      // If we couldn't get results from any endpoint, break
+      if (!pageSuccess) {
+        break;
       }
+    }
 
-      if (error.response?.status === 403) {
-        throw new Error(
-          'Access denied. Please verify your Sales Navigator subscription is active.',
-        );
-      }
+    // Limit to requested amount
+    const finalResults = allNewUsers.slice(0, requestedLimit);
 
-      if (error.response?.status === 404) {
-        throw new Error(
-          'Search endpoint not found. Tried multiple endpoints but none are available.\n\n' +
-            'Possible reasons:\n' +
-            '1. Profile search may not be available in your Unipile plan\n' +
-            '2. The endpoint structure may have changed\n' +
-            '3. Sales Navigator search may require a different endpoint\n\n' +
-            'Please check Unipile API documentation or contact Unipile support for the correct endpoint.',
-        );
-      }
+    // If we got no results after trying multiple pages, provide helpful error
+    if (finalResults.length === 0 && totalFetched === 0) {
+      // Check if it's an endpoint issue or a search issue
+      const errorMessage = 
+        `No results found. ` +
+        `Possible reasons:\n` +
+        `1. Search criteria too specific - try broader keywords\n` +
+        `2. All results filtered out (already contacted)\n` +
+        `3. Unipile API endpoints may have changed\n\n` +
+        `Try:\n` +
+        `- Using only Keywords (most reliable)\n` +
+        `- Broader search terms\n` +
+        `- Checking Unipile API documentation`;
+      
+      throw new Error(errorMessage);
+    }
 
-      if (
-        error.response?.status === 400 &&
-        error.response?.data?.detail?.includes('rejected by the provider')
-      ) {
-        throw new Error(
-          'LinkedIn rejected the search request.\n\n' +
-            'The `/api/v1/linkedin/search` endpoint exists but LinkedIn is rejecting the request format.\n' +
-            'This could mean:\n' +
-            '1. The Sales Navigator URL format is incorrect\n' +
-            '2. The endpoint expects a different request structure\n' +
-            '3. Your account may not have proper Sales Navigator permissions\n\n' +
-            'Tried multiple URL formats but all were rejected. ' +
-            'Please check Unipile API documentation for the correct request format for Sales Navigator searches.',
-        );
-      }
+    console.log('[searchLeads] ✅ Pagination complete:', {
+      pagesFetched: Math.min(maxPages, Math.ceil(totalFetched / pageSize) || 0),
+      totalFetched,
+      totalFilteredOut,
+      newUsersFound: allNewUsers.length,
+      returning: finalResults.length,
+    });
 
-      throw new Error(
-        error.response?.data?.message ||
-          error.response?.data?.detail ||
-          error.message ||
-          'LinkedIn search failed. All endpoints were tried but none succeeded.',
+    // Automatically store results in database for easier lookup when sending invitations
+    console.log('[searchLeads] Storing search results in database...');
+    try {
+      await this.storeSearchResults(filters.tenantId, account.id, finalResults);
+      console.log('[searchLeads] ✅ Search results stored successfully');
+    } catch (storeError: any) {
+      console.warn(
+        '[searchLeads] ⚠️ Failed to store search results (non-fatal):',
+        storeError.message,
       );
     }
 
-    // Fallback error if no lastError
-    throw new Error(
-      'LinkedIn search failed. Tried multiple endpoints but all failed. ' +
-        'Please verify your Sales Navigator account is active and has proper permissions.',
-    );
+    console.log('[searchLeads] ====== END ======');
+
+    return {
+      success: true,
+      results: finalResults, // Return only new users
+      total: finalResults.length,
+      originalTotal: totalFetched, // Total fetched across all pages
+      filteredOut: totalFilteredOut, // Total filtered out across all pages
+      limit: requestedLimit,
+      offset: initialOffset,
+      nextOffset: initialOffset + finalResults.length,
+      hasMore: allNewUsers.length > requestedLimit, // More new users available
+      pagesFetched: Math.min(maxPages, Math.ceil(totalFetched / pageSize)),
+      account: {
+        id: account.id,
+        profileName: account.profileName,
+      },
+    };
   }
 
   /**
@@ -2047,6 +2461,167 @@ class LinkedInService {
     );
 
     return response.data;
+  }
+
+  /**
+   * Send a message to a connected user (for AI chat)
+   * Uses the Unipile API to send messages to already connected users
+   */
+  async sendMessageToConnectedUser(data: {
+    tenantId: string;
+    linkedinProfileId: string;
+    message: string;
+  }) {
+    console.log(`[sendMessageToConnectedUser] Attempting to send message:`, {
+      tenantId: data.tenantId,
+      linkedinProfileId: data.linkedinProfileId,
+      messageLength: data.message?.length || 0,
+    });
+
+    const account = await prisma.linkedInAccount.findFirst({
+      where: { tenantId: data.tenantId, isActive: true },
+    });
+
+    if (!account?.unipileId) {
+      console.error(`[sendMessageToConnectedUser] ❌ No active LinkedIn account found for tenant ${data.tenantId}`);
+      throw new Error('No active LinkedIn account found');
+    }
+
+    console.log(`[sendMessageToConnectedUser] Found LinkedIn account:`, {
+      accountId: account.id,
+      unipileId: account.unipileId,
+      profileName: account.profileName,
+    });
+
+    // Find the prospect to get the proper LinkedIn ID
+    // Try multiple matching strategies - first with CONNECTED status
+    let prospect = await prisma.prospect.findFirst({
+      where: {
+        tenantId: data.tenantId,
+        OR: [
+          { linkedInId: data.linkedinProfileId },
+          { linkedInUrl: data.linkedinProfileId },
+          { linkedInUrl: { contains: data.linkedinProfileId } },
+        ],
+        status: 'CONNECTED', // Only send to connected users
+      },
+    });
+
+    // If not found with CONNECTED status, try without status filter to see if prospect exists
+    if (!prospect) {
+      prospect = await prisma.prospect.findFirst({
+        where: {
+          tenantId: data.tenantId,
+          OR: [
+            { linkedInId: data.linkedinProfileId },
+            { linkedInUrl: data.linkedinProfileId },
+            { linkedInUrl: { contains: data.linkedinProfileId } },
+          ],
+        },
+      });
+    }
+
+    if (!prospect) {
+      // Try to find prospect without status filter to see if it exists but not connected
+      const prospectAnyStatus = await prisma.prospect.findFirst({
+        where: {
+          tenantId: data.tenantId,
+          OR: [
+            { linkedInId: data.linkedinProfileId },
+            { linkedInUrl: { contains: data.linkedinProfileId } },
+          ],
+        },
+      });
+
+      if (prospectAnyStatus) {
+        console.error(`[sendMessageToConnectedUser] ❌ Prospect found but status is ${prospectAnyStatus.status}, not CONNECTED:`, {
+          prospectId: prospectAnyStatus.id,
+          fullName: prospectAnyStatus.fullName,
+          status: prospectAnyStatus.status,
+          linkedInId: prospectAnyStatus.linkedInId,
+          linkedInUrl: prospectAnyStatus.linkedInUrl,
+        });
+        throw new Error(`Prospect found but status is ${prospectAnyStatus.status}, not CONNECTED`);
+      } else {
+        console.error(`[sendMessageToConnectedUser] ❌ Prospect not found:`, {
+          tenantId: data.tenantId,
+          linkedinProfileId: data.linkedinProfileId,
+        });
+        throw new Error(`Prospect not found or not connected: ${data.linkedinProfileId}`);
+      }
+    }
+
+    console.log(`[sendMessageToConnectedUser] Found prospect:`, {
+      prospectId: prospect.id,
+      fullName: prospect.fullName,
+      status: prospect.status,
+      linkedInId: prospect.linkedInId,
+      linkedInUrl: prospect.linkedInUrl,
+    });
+
+    // Get the proper LinkedIn ID (fsd_profile format preferred)
+    const linkedInId = prospect.linkedInId || data.linkedinProfileId;
+
+    let apiUrl = unipileConfig.dsn;
+    if (!apiUrl.startsWith('http://') && !apiUrl.startsWith('https://')) {
+      apiUrl = `https://${apiUrl}`;
+    }
+    apiUrl = apiUrl.replace(/\/$/, '');
+
+    // Try to find or create a conversation first
+    let conversation = await prisma.conversation.findFirst({
+      where: {
+        prospectId: prospect.id,
+      },
+    });
+
+    // If no conversation exists, we'll need to send via the message API
+    // Unipile API endpoint for sending messages: /api/v1/users/message
+    const fullUrl = `${apiUrl}/api/v1/users/message`;
+
+    console.log(`[sendMessageToConnectedUser] Sending message via Unipile:`, {
+      url: fullUrl,
+      account_id: account.unipileId,
+      provider_id: linkedInId,
+      messageLength: data.message?.length || 0,
+    });
+
+    try {
+      const response = await axios.post(
+        fullUrl,
+        {
+          account_id: account.unipileId,
+          provider_id: linkedInId,
+          text: data.message,
+        },
+        {
+          headers: {
+            'X-API-KEY': unipileConfig.accessToken,
+            'Content-Type': 'application/json',
+          },
+        },
+      );
+
+      console.log(`[sendMessageToConnectedUser] ✅ Message sent to ${prospect.fullName}`, {
+        responseStatus: response.status,
+        responseData: response.data,
+      });
+      return response.data;
+    } catch (error: any) {
+      console.error(`[sendMessageToConnectedUser] ❌ Failed to send message:`, {
+        error: error.message,
+        responseStatus: error.response?.status,
+        responseData: error.response?.data,
+        requestData: {
+          account_id: account.unipileId,
+          provider_id: linkedInId,
+          messageLength: data.message?.length || 0,
+        },
+        prospectId: prospect.id,
+        prospectStatus: prospect.status,
+      });
+      throw new Error(`Failed to send message: ${error.response?.data?.message || error.response?.data?.detail || error.message}`);
+    }
   }
 
   /**

@@ -182,15 +182,44 @@ class AutomationService {
       const invitationsToSend = Math.min(1, remainingToday); // Send at least 1, but respect daily limit
       console.log(`[processAutomationImmediately] Sending ${invitationsToSend} invitation(s) immediately...`);
 
-      // Search for prospects
-      const searchResult = await linkedinService.searchLeads({
+      // Validate that at least one valid filter is provided
+      const hasKeywords = automation.keywords && automation.keywords.trim().length > 0;
+      const hasValidLocation = automation.locations && (
+        automation.locations.startsWith('urn:li:geo:') || 
+        automation.locations.startsWith('urn:li:fsd_geo:')
+      );
+      const hasValidIndustry = automation.industries && (
+        automation.industries.startsWith('urn:li:fsd_industry:') || 
+        automation.industries.startsWith('urn:li:industry:')
+      );
+
+      if (!hasKeywords && !hasValidLocation && !hasValidIndustry) {
+        console.error(
+          `[processAutomationImmediately] Automation ${automationId} has no valid filters. ` +
+          `Requires at least one of: keywords (non-empty), location (URN format), or industry (URN format). ` +
+          `Skipping automation.`
+        );
+        return;
+      }
+
+      // Search for prospects - only pass valid filters
+      const searchFilters: any = {
         tenantId: automation.tenantId,
-        keywords: automation.keywords || undefined,
-        location: automation.locations || undefined,
-        industry: automation.industries || undefined,
         limit: invitationsToSend * 3, // Get more prospects to account for already sent
         offset: 0,
-      });
+      };
+      
+      if (hasKeywords) {
+        searchFilters.keywords = automation.keywords.trim();
+      }
+      if (hasValidLocation) {
+        searchFilters.location = automation.locations;
+      }
+      if (hasValidIndustry) {
+        searchFilters.industry = automation.industries;
+      }
+
+      const searchResult = await linkedinService.searchLeads(searchFilters);
 
       if (!searchResult || !searchResult.results || searchResult.results.length === 0) {
         console.log(`[processAutomationImmediately] No prospects found for automation ${automationId}`);

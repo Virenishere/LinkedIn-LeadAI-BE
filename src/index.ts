@@ -12,6 +12,7 @@ import './workers/index.js';
 
 // ✅ START CRON JOBS
 import { startConnectionAutomationCron } from './crons/process-connection-automations.js';
+import './crons/process-ai-chat-followups.js';
 startConnectionAutomationCron();
 
 const app = express();

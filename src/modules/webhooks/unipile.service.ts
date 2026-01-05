@@ -1,5 +1,6 @@
 import { prisma } from '../../db/prisma/client.js';
 import type { ProspectStatus, ConversationStatus, MessageStatus } from '../../types/prisma.js';
+import { aiChatService } from '../ai-chat/ai-chat.service.js';
 
 /**
  * Unipile Webhook Service
@@ -120,6 +121,10 @@ class UnipileWebhookService {
       return;
     }
 
+    // Check if message contains Google Meet link (counts as confirmed)
+    const messageText = message.text || message.body || message.content || '';
+    const hasGoogleMeet = /meet\.google\.com|zoom\.us|calendly\.com|cal\.com/i.test(messageText);
+
     // Update prospect status to REPLIED
     await prisma.prospect.update({
       where: { id: prospect.id },
@@ -129,6 +134,42 @@ class UnipileWebhookService {
         lastMessageAt: new Date(),
       },
     });
+
+    // Mark AI chat as replied (stops follow-ups)
+    try {
+      await aiChatService.markProspectReplied(prospect.id, linkedInAccount.tenantId);
+      
+      // If message contains meeting link, close the chat (counts as confirmed)
+      if (hasGoogleMeet) {
+        const meetingLinkMatch = messageText.match(/(https?:\/\/[^\s]*(?:meet\.google\.com|zoom\.us|calendly\.com|cal\.com)[^\s]*)/i);
+        const meetingLink = meetingLinkMatch ? meetingLinkMatch[1] : messageText;
+        
+        const chat = await prisma.aIChat.findFirst({
+          where: {
+            prospectId: prospect.id,
+            tenantId: linkedInAccount.tenantId,
+            status: 'ACTIVE',
+          },
+        });
+        
+        if (chat) {
+          await prisma.aIChat.update({
+            where: { id: chat.id },
+            data: {
+              status: 'CLOSED',
+              meetingLink,
+              meetingLinkSentAt: new Date(),
+              closedAt: new Date(),
+              prospectRepliedAt: new Date(), // Mark as confirmed
+            },
+          });
+          console.log(`✅ AI chat closed and confirmed due to meeting link in message`);
+        }
+      }
+    } catch (chatError: any) {
+      // Don't fail if AI chat update fails
+      console.error(`⚠️ Failed to mark AI chat as replied:`, chatError.message);
+    }
 
     // Find or create conversation
     const threadId = message.thread_id || message.conversation_id;
@@ -181,29 +222,112 @@ class UnipileWebhookService {
     const profileUrl = connection.profile_url || connection.public_identifier;
     const linkedInId = connection.linkedin_id || connection.urn_id;
 
-    const prospect = await prisma.prospect.findFirst({
+    // Find prospect - check all statuses first (might be SCRAPED, ENRICHED, etc.)
+    let prospect = await prisma.prospect.findFirst({
       where: {
         linkedInAccountId: linkedInAccount.id,
-        status: 'CONNECTION_PENDING',
-        OR: [{ linkedInUrl: profileUrl }, ...(linkedInId ? [{ linkedInId }] : [])],
+        OR: [
+          ...(profileUrl ? [{ linkedInUrl: profileUrl }] : []),
+          ...(linkedInId ? [{ linkedInId }] : []),
+        ],
       },
     });
 
+    // If prospect doesn't exist, create it (for manually connected users)
     if (!prospect) {
-      console.log('Prospect not found for connection acceptance');
-      return;
+      console.log(`[Webhook] Prospect not found, creating new prospect for connection acceptance:`, {
+        profileUrl,
+        linkedInId,
+        accountId: linkedInAccount.id,
+        tenantId: linkedInAccount.tenantId,
+      });
+
+      try {
+        // Extract name from connection data if available
+        const firstName = connection.first_name || connection.firstName || '';
+        const lastName = connection.last_name || connection.lastName || '';
+        const fullName = connection.full_name || connection.fullName || 
+          (firstName && lastName ? `${firstName} ${lastName}` : '') ||
+          connection.name || 
+          'Unknown';
+
+        prospect = await prisma.prospect.create({
+          data: {
+            tenantId: linkedInAccount.tenantId,
+            linkedInAccountId: linkedInAccount.id,
+            linkedInUrl: profileUrl || undefined,
+            linkedInId: linkedInId || undefined,
+            firstName: firstName || undefined,
+            lastName: lastName || undefined,
+            fullName: fullName,
+            headline: connection.headline || connection.title || undefined,
+            location: connection.location || connection.geo_location || undefined,
+            company: connection.company || connection.company_name || undefined,
+            position: connection.position || connection.title || undefined,
+            avatarUrl: connection.profile_picture_url || connection.avatar_url || undefined,
+            status: 'CONNECTED' as ProspectStatus,
+            connectionAcceptedAt: new Date(),
+            source: 'MANUAL_CONNECTION', // Mark as manually connected
+          },
+        });
+
+        console.log(`[Webhook] ✅ Created new prospect for manually connected user: ${prospect.fullName} (ID: ${prospect.id})`);
+      } catch (createError: any) {
+        console.error(`[Webhook] ❌ Failed to create prospect for connection acceptance:`, {
+          error: createError.message,
+          profileUrl,
+          linkedInId,
+        });
+        // If creation fails due to unique constraint, try to find again
+        if (createError.code === 'P2002') {
+          prospect = await prisma.prospect.findFirst({
+            where: {
+              linkedInAccountId: linkedInAccount.id,
+              OR: [
+                ...(profileUrl ? [{ linkedInUrl: profileUrl }] : []),
+                ...(linkedInId ? [{ linkedInId }] : []),
+              ],
+            },
+          });
+        }
+        if (!prospect) {
+          console.error(`[Webhook] Could not create or find prospect, skipping AI chat creation`);
+          return;
+        }
+      }
+    } else {
+      // Prospect exists, update status to CONNECTED
+      await prisma.prospect.update({
+        where: { id: prospect.id },
+        data: {
+          status: 'CONNECTED' as ProspectStatus,
+          connectionAcceptedAt: new Date(),
+        },
+      });
+
+      console.log(`✅ Connection accepted by ${prospect.fullName} (Prospect ID: ${prospect.id})`);
     }
 
-    // Update prospect status
-    await prisma.prospect.update({
-      where: { id: prospect.id },
-      data: {
-        status: 'CONNECTED' as ProspectStatus,
-        connectionAcceptedAt: new Date(),
-      },
-    });
-
-    console.log(`✅ Connection accepted by ${prospect.fullName}`);
+    // Create AI chat for this connection and send initial message
+    try {
+      console.log(`[Webhook] Creating AI chat for prospect ${prospect.fullName}...`);
+      const chat = await aiChatService.createAIChat({
+        prospectId: prospect.id,
+        tenantId: prospect.tenantId,
+        linkedInAccountId: linkedInAccount.id,
+        initialPrompt: 'Hi, how are you doing?', // Default prompt, can be customized
+        followUpDays: [3, 5, 7], // Default follow-up schedule
+      });
+      console.log(`✅ AI chat created and initial message sent for prospect ${prospect.fullName} (Chat ID: ${chat.id})`);
+    } catch (chatError: any) {
+      // Don't fail the webhook if AI chat creation fails, but log the error
+      console.error(`⚠️ Failed to create AI chat for prospect ${prospect.fullName}:`, {
+        error: chatError.message,
+        stack: chatError.stack,
+        prospectId: prospect.id,
+        tenantId: prospect.tenantId,
+      });
+    }
   }
 
   /**
@@ -248,6 +372,9 @@ class UnipileWebhookService {
     // Find message in database
     const dbMessage = await prisma.message.findUnique({
       where: { unipileMessageId },
+      include: {
+        prospect: true,
+      },
     });
 
     if (!dbMessage) {
@@ -270,6 +397,42 @@ class UnipileWebhookService {
         lastMessageAt: new Date(),
       },
     });
+
+    // Check if message contains meeting link (Google Meet, Zoom, Calendly, Cal.com)
+    const messageText = dbMessage.body || message.text || message.body || message.content || '';
+    const hasMeetingLink = /meet\.google\.com|zoom\.us|calendly\.com|cal\.com/i.test(messageText);
+
+    if (hasMeetingLink) {
+      // Close AI chat if meeting link is sent
+      try {
+        const meetingLinkMatch = messageText.match(/(https?:\/\/[^\s]*(?:meet\.google\.com|zoom\.us|calendly\.com|cal\.com)[^\s]*)/i);
+        const meetingLink = meetingLinkMatch ? meetingLinkMatch[1] : messageText;
+
+        const chat = await prisma.aIChat.findFirst({
+          where: {
+            prospectId: dbMessage.prospectId,
+            tenantId: dbMessage.prospect.tenantId,
+            status: 'ACTIVE',
+          },
+        });
+
+        if (chat) {
+          await prisma.aIChat.update({
+            where: { id: chat.id },
+            data: {
+              status: 'CLOSED',
+              meetingLink,
+              meetingLinkSentAt: new Date(),
+              closedAt: new Date(),
+              prospectRepliedAt: new Date(), // Mark as confirmed
+            },
+          });
+          console.log(`✅ AI chat closed and confirmed due to meeting link in sent message`);
+        }
+      } catch (chatError: any) {
+        console.error(`⚠️ Failed to close AI chat for meeting link:`, chatError.message);
+      }
+    }
 
     console.log(`✅ Message sent confirmation received`);
   }
