@@ -1,12 +1,12 @@
-import { Request, Response } from "express";
-import { prisma } from "../../db/prisma/client.js";
+import { Request, Response } from 'express';
+import { prisma } from '../../db/prisma/client.js';
 
 export async function getProspects(req: Request, res: Response) {
   const tenantId = (req as any).user.tenantId;
 
   const prospects = await prisma.prospect.findMany({
     where: { tenantId },
-    orderBy: { createdAt: "desc" },
+    orderBy: { createdAt: 'desc' },
   });
 
   res.json({
@@ -15,9 +15,120 @@ export async function getProspects(req: Request, res: Response) {
   });
 }
 
+// ============================================
+// Add this to your prospects.controller.ts
+// ============================================
 
+/**
+ * GET /api/v1/prospects/with-messages
+ * Get all prospects who have received messages
+ */
+export async function getProspectsWithMessages(req: Request, res: Response) {
+  try {
+    const authReq = req as AuthRequest;
+    const { prisma } = await import('../../db/prisma/client.js');
 
+    // Try to get tenantId from multiple sources
+    let tenantId = authReq.user?.tenantId;
 
+    // Fallback: Get from user table
+    if (!tenantId && authReq.user?.id) {
+      const user = await prisma.user.findUnique({
+        where: { id: authReq.user.id },
+        select: { tenantId: true },
+      });
+      tenantId = user?.tenantId;
+    }
+
+    // Last resort: Get first active LinkedIn account's tenant
+    if (!tenantId) {
+      // Retry once on transient Prisma P2010 (SocketTimeout) errors
+      let linkedInAccount: any = null;
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        try {
+          linkedInAccount = await prisma.linkedInAccount.findFirst({
+            where: { isActive: true },
+            select: { tenantId: true },
+          });
+          break;
+        } catch (err: any) {
+          console.warn(
+            `[prospect.controller] linkedInAccount.findFirst attempt ${attempt} failed:`,
+            err?.code || err?.message,
+          );
+          if (attempt === 2) throw err;
+          // small backoff
+          await new Promise((r) => setTimeout(r, 400));
+        }
+      }
+      tenantId = linkedInAccount?.tenantId;
+    }
+
+    // Return empty array instead of error (graceful handling)
+    if (!tenantId) {
+      return res.json({
+        success: true,
+        data: [],
+        message: 'No tenant found',
+      });
+    }
+
+    // Get LinkedIn account
+    // Defensive: retry findFirst to handle transient DB timeouts (P2010)
+    let linkedInAccount: any = null;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        linkedInAccount = await prisma.linkedInAccount.findFirst({
+          where: { tenantId, isActive: true },
+        });
+        break;
+      } catch (err: any) {
+        console.warn(
+          `[prospect.controller] linkedInAccount.findFirst attempt ${attempt} failed:`,
+          err?.code || err?.message,
+        );
+        if (attempt === 2) throw err;
+        await new Promise((r) => setTimeout(r, 400));
+      }
+    }
+
+    if (!linkedInAccount) {
+      return res.json({
+        success: true,
+        data: [],
+      });
+    }
+
+    // Get messages
+    const messages = await prisma.message.findMany({
+      where: {
+        linkedInAccountId: linkedInAccount.id,
+        status: 'SENT',
+      },
+      include: {
+        prospect: {
+          select: {
+            id: true,
+            linkedInId: true,
+            fullName: true,
+          },
+        },
+      },
+      orderBy: { sentAt: 'desc' },
+    });
+
+    return res.json({
+      success: true,
+      data: messages,
+    });
+  } catch (error: any) {
+    console.error('Error:', error);
+    return res.status(500).json({
+      success: false,
+      error: error.message,
+    });
+  }
+}
 
 // import { Request, Response } from 'express';
 // import { prospectService } from './prospect.service.js';
@@ -52,7 +163,7 @@ export async function getProspects(req: Request, res: Response) {
 //     if (search) filters.search = search as string;
 //     if (page) filters.page = parseInt(page as string) || 1;
 //     if (limit) filters.limit = parseInt(limit as string) || 20;
-    
+
 //     // Get prospects for the tenant
 //     const result = await prospectService.listProspects(user.tenantId, filters);
 
@@ -91,11 +202,11 @@ export async function getProspects(req: Request, res: Response) {
 //     }
 
 //     const { id } = req.params;
-    
+
 //     if (!id) {
-//       return res.status(400).json({ 
+//       return res.status(400).json({
 //         success: false,
-//         message: 'Prospect ID is required' 
+//         message: 'Prospect ID is required'
 //       });
 //     }
 
@@ -167,11 +278,11 @@ export async function getProspects(req: Request, res: Response) {
 //     }
 
 //     const { id } = req.params;
-    
+
 //     if (!id) {
-//       return res.status(400).json({ 
+//       return res.status(400).json({
 //         success: false,
-//         message: 'Prospect ID is required' 
+//         message: 'Prospect ID is required'
 //       });
 //     }
 
@@ -205,11 +316,11 @@ export async function getProspects(req: Request, res: Response) {
 //     }
 
 //     const { id } = req.params;
-    
+
 //     if (!id) {
-//       return res.status(400).json({ 
+//       return res.status(400).json({
 //         success: false,
-//         message: 'Prospect ID is required' 
+//         message: 'Prospect ID is required'
 //       });
 //     }
 
@@ -243,11 +354,11 @@ export async function getProspects(req: Request, res: Response) {
 //     }
 
 //     const { id } = req.params;
-    
+
 //     if (!id) {
-//       return res.status(400).json({ 
+//       return res.status(400).json({
 //         success: false,
-//         message: 'Prospect ID is required' 
+//         message: 'Prospect ID is required'
 //       });
 //     }
 

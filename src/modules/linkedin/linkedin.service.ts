@@ -77,14 +77,28 @@ class LinkedInService {
     limit?: number;
     includeAccepted?: boolean;
   }) {
-    const account = await prisma.linkedInAccount.findFirst({
-      where: {
-        tenantId: data.tenantId,
-        isActive: true,
-        ...(data.accountId && { id: data.accountId }),
-      },
-      orderBy: { lastSyncAt: 'desc' },
-    });
+    // Defensive: retry on transient Prisma P2010 (SocketTimeout) errors
+    let account: any = null;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        account = await prisma.linkedInAccount.findFirst({
+          where: {
+            tenantId: data.tenantId,
+            isActive: true,
+            ...(data.accountId && { id: data.accountId }),
+          },
+          orderBy: { lastSyncAt: 'desc' },
+        });
+        break;
+      } catch (err: any) {
+        console.warn(
+          `[linkedin.service] linkedInAccount.findFirst attempt ${attempt} failed:`,
+          err?.code || err?.message,
+        );
+        if (attempt === 2) throw err;
+        await new Promise((r) => setTimeout(r, 400));
+      }
+    }
 
     if (!account?.unipileId) {
       throw new Error('No active LinkedIn account found');
@@ -315,21 +329,30 @@ class LinkedInService {
     limit?: number;
     offset?: number;
   }) {
-    console.log('[searchLeads] ====== START ======');
-
-    const account = await prisma.linkedInAccount.findFirst({
-      where: {
-        tenantId: filters.tenantId,
-        isActive: true,
-        accountType: 'SALES_NAVIGATOR',
-        status: 'OK',
-      },
-      orderBy: { lastSyncAt: 'desc' },
-    });
-
-    if (!account?.unipileId) {
-      throw new Error('No active Sales Navigator account found.');
+    // Resolve LinkedIn account for this tenant (first active)
+    let account: any = null;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        account = await prisma.linkedInAccount.findFirst({
+          where: {
+            tenantId: filters.tenantId,
+            isActive: true,
+            accountType: 'SALES_NAVIGATOR',
+            status: 'OK',
+          },
+          orderBy: { lastSyncAt: 'desc' },
+        });
+        break;
+      } catch (err: any) {
+        console.warn(
+          `[searchLeads] linkedInAccount.findFirst attempt ${attempt} failed:`,
+          err?.code || err?.message,
+        );
+        if (attempt === 2) throw err;
+        await new Promise((r) => setTimeout(r, 400));
+      }
     }
+    if (!account) throw new Error('No active Sales Navigator LinkedIn account found');
 
     console.log('[searchLeads] Using account:', {
       id: account.id,
@@ -586,15 +609,36 @@ class LinkedInService {
    * 👤 Get LinkedIn Followers
    * Uses Unipile endpoint: GET /api/v1/users/followers
    */
-  async getFollowers(data: { tenantId: string; cursor?: string; limit?: number }) {
-    const account = await prisma.linkedInAccount.findFirst({
-      where: {
-        tenantId: data.tenantId,
-        isActive: true,
-        status: 'OK',
-      },
-      orderBy: { lastSyncAt: 'desc' },
-    });
+  async getFollowers(data: {
+    tenantId: string;
+    accountId?: string;
+    cursor?: string;
+    limit?: number;
+  }) {
+    // Resolve account: if accountId provided, match by DB id or unipileId; otherwise pick first active account
+    let account: any = null;
+    if (data.accountId) {
+      const looksLikeUuid = /^[0-9a-fA-F-]{36}$/.test(data.accountId);
+      account = await prisma.linkedInAccount.findFirst({
+        where: {
+          tenantId: data.tenantId,
+          isActive: true,
+          ...(looksLikeUuid ? { id: data.accountId } : { unipileId: data.accountId }),
+        },
+        orderBy: { lastSyncAt: 'desc' },
+      });
+    }
+
+    if (!account) {
+      account = await prisma.linkedInAccount.findFirst({
+        where: {
+          tenantId: data.tenantId,
+          isActive: true,
+          status: 'OK',
+        },
+        orderBy: { lastSyncAt: 'desc' },
+      });
+    }
 
     if (!account?.unipileId) {
       throw new Error('No active LinkedIn account found');
@@ -1621,7 +1665,9 @@ class LinkedInService {
         `[sendInvitation] ✅ Including invitation message (${trimmedMessage.length} chars): "${trimmedMessage.substring(0, 100)}${trimmedMessage.length > 100 ? '...' : ''}"`,
       );
     } else {
-      console.log(`[sendInvitation] No invitation message provided, sending invitation without message`);
+      console.log(
+        `[sendInvitation] No invitation message provided, sending invitation without message`,
+      );
     }
 
     // Try each format until one works

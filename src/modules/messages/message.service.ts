@@ -10,7 +10,7 @@ class MessagesService {
   /**
    * Send a message via Unipile API
    */
-  
+
   async sendMessage(options: SendMessageOptions): Promise<any> {
     const { chatId, message, tenantId } = options;
 
@@ -69,7 +69,10 @@ class MessagesService {
 
       const responseText = await response.text();
 
+      let result: any = null;
+
       if (!response.ok) {
+        // Try fallback: send via generic messages endpoint using recipient profile id
         let errorData;
         try {
           errorData = JSON.parse(responseText);
@@ -77,19 +80,77 @@ class MessagesService {
           errorData = { message: responseText };
         }
 
-        console.error('❌ Unipile API error:', {
+        console.warn('⚠️ Primary Unipile chats API failed, attempting fallback /api/v1/messages', {
           endpoint,
           status: response.status,
           statusText: response.statusText,
           error: errorData,
         });
 
-        throw new Error(
-          `Failed to send message: ${response.status} - ${errorData.message || errorData.error || errorData.title || response.statusText}`,
-        );
+        try {
+          const altEndpoint = `${baseUrl}/api/v1/messages`;
+          const altResp = await fetch(altEndpoint, {
+            method: 'POST',
+            headers: {
+              'X-API-KEY': unipileAccessToken,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              account_id: accountId,
+              // try various recipient keys Unipile might accept
+              recipient_profile_id: chatId,
+              recipient_linkedin_id: chatId,
+              text: message,
+            }),
+          });
+
+          const altText = await altResp.text();
+          if (!altResp.ok) {
+            let altErr;
+            try {
+              altErr = JSON.parse(altText);
+            } catch {
+              altErr = { message: altText };
+            }
+            console.error('❌ Unipile fallback API error:', {
+              altEndpoint,
+              status: altResp.status,
+              error: altErr,
+            });
+            throw new Error(
+              `Fallback send failed: ${altResp.status} - ${altErr.message || altResp.statusText}`,
+            );
+          }
+
+          const altResult = JSON.parse(altText);
+          console.log('✅ Fallback message sent via /api/v1/messages', {
+            chatId,
+            messageId: altResult.id || altResult.message_id,
+          });
+          // assign to outer result
+          result = altResult;
+
+          // continue with DB recording below using `result`
+
+          // Optionally continue to DB creation flow below; we'll let execution fall through
+
+          // assign result variable in outer scope by reusing the name
+          // (we already declared `result` later in original code path)
+
+          // NOTE: fallthrough; result variable will be used below
+
+          // parse result already assigned
+        } catch (fallbackError) {
+          throw new Error(
+            `Failed primary and fallback send: ${fallbackError?.message || String(fallbackError)}`,
+          );
+        }
       }
 
-      const result = JSON.parse(responseText);
+      if (!result) {
+        // primary succeeded
+        result = JSON.parse(responseText);
+      }
 
       console.log('✅ Message sent successfully:', {
         chatId,

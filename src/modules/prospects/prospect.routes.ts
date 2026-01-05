@@ -1,10 +1,21 @@
 import { Router } from 'express';
 import { authenticateToken } from '../../middlewares/auth.middleware.js';
 import { getProspects } from './prospect.controller.js';
-
+import {getProspectsWithMessages} from './prospect.controller.js';
 const router = Router();
 
 router.get('/', authenticateToken, getProspects);
+
+
+// ============================================
+// Add this to your prospects.routes.ts
+// ============================================
+
+/**
+ * GET /api/v1/prospects/with-messages
+ * Get all prospects who have received messages
+ */
+router.get('/with-messages', getProspectsWithMessages);
 
 export default router;
 
