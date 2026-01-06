@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { linkedinController } from './linkedin.controller.js';
 import { searchAutomationController } from './search-automation.controller.js';
 import { authMiddleware } from '../../middlewares/auth.middleware.js';
+import { linkedInScrapingController } from './linkedin-scraping.controller.js';
 
 const router = Router();
 
@@ -18,6 +19,36 @@ router.post('/auth/linkedin', authMiddleware(true), (req, res) =>
   linkedinController.generateAuthLink(req, res),
 );
 
+
+/**
+ * 🔐 One-time setup
+ * Opens browser → manual login → saves cookies
+ */
+router.post(
+  '/linkedin/sales/setup',
+  authMiddleware(true),
+  linkedInScrapingController.setupSession
+);
+
+/**
+ * 🔍 Scrape prospects from Sales Navigator
+ * Uses XHR interception (stable)
+ */
+router.post(
+  '/linkedin/sales/scrape',
+  authMiddleware(true),
+  linkedInScrapingController.scrapeSalesNav
+);
+
+/**
+ * 📊 Check scraper status
+ * Verifies cookie availability
+ */
+router.get(
+  '/linkedin/sales/status',
+  authMiddleware(true),
+  linkedInScrapingController.getStatus
+);
 /**
  * GET /api/v1/unipile/auth/linkedin
  * Generate Hosted Auth Wizard link for LinkedIn connection (GET version)

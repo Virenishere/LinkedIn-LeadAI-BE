@@ -400,16 +400,16 @@ class LinkedInController {
 
       // Provide more helpful error messages
       let errorMessage = error.message || 'LinkedIn lead search failed';
-      
+
       if (error.message?.includes('404')) {
-        errorMessage = 
+        errorMessage =
           'Search endpoint not found (404). ' +
           'The Unipile API endpoints may have changed or Sales Navigator search is not available. ' +
           'Please check your Unipile API configuration or contact Unipile support.';
       } else if (error.message?.includes('All search endpoints')) {
         errorMessage = error.message;
       }
-      
+
       return res.status(500).json({
         success: false,
         message: errorMessage,

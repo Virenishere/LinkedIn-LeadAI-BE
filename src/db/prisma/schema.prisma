@@ -68,6 +68,17 @@ model Plan {
   updatedAt DateTime @updatedAt
 }
 
+model LinkedInCookies {
+  id        String   @id @default(uuid())
+  cookies   Json
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([isActive])
+  @@map("LinkedInCookies")
+}
+
 model User {
   id        String   @id @default(uuid())
   email     String   @unique
@@ -179,8 +190,8 @@ model Prospect {
   id String @id @default(uuid())
 
   // LinkedIn Profile Data
-  linkedInUrl String  @unique
-  linkedInId  String? @unique
+  linkedInUrl String
+  linkedInId  String?
   firstName   String
   lastName    String
   fullName    String
@@ -192,9 +203,9 @@ model Prospect {
 
   // Enrichment Data (AI-generated)
   profileSummary String? @db.Text
-  painPoints     Json?
-  interests      Json?
-  tags           Json?
+  painPoints     Json? // Changed from String[] to Json
+  interests      Json? // Changed from String[] to Json
+  tags           Json? // Changed from String[] to Json
 
   enrichedAt DateTime?
 
@@ -212,11 +223,11 @@ model Prospect {
   campaignId String?
   campaign   Campaign? @relation(fields: [campaignId], references: [id])
 
-  linkedInAccountId String
-  linkedInAccount   LinkedInAccount @relation(fields: [linkedInAccountId], references: [id])
+  linkedInAccountId String? // Made optional since scraper might not have account initially
+  linkedInAccount   LinkedInAccount? @relation(fields: [linkedInAccountId], references: [id])
 
   // Metadata
-  source String? // "SALES_NAVIGATOR" | "MANUAL" | "CSV_IMPORT"
+  source String? // "SALES_NAVIGATOR" | "MANUAL" | "CSV_IMPORT" | "PLAYWRIGHT_SCRAPING"
   notes  String? @db.Text
 
   createdAt DateTime @default(now())
@@ -226,6 +237,7 @@ model Prospect {
   conversations Conversation[]
   aiChats       AIChat[]
 
+  @@unique([tenantId, linkedInUrl]) // Add this to prevent duplicates
   @@index([tenantId])
   @@index([campaignId])
   @@index([status])
@@ -482,9 +494,9 @@ model Conversation {
 // ============================================================================
 
 enum AIChatStatus {
-  ACTIVE      // Chat is active, waiting for replies
-  CLOSED      // Chat closed (meeting link sent)
-  PAUSED      // Chat paused by user
+  ACTIVE // Chat is active, waiting for replies
+  CLOSED // Chat closed (meeting link sent)
+  PAUSED // Chat paused by user
 }
 
 model AIChat {
@@ -504,7 +516,7 @@ model AIChat {
   followUpDays  Json   @default("[3, 5, 7]") // Array of days for follow-ups: [3, 5, 7]
 
   // Status
-  status            AIChatStatus @default(ACTIVE)
+  status               AIChatStatus @default(ACTIVE)
   initialMessageSentAt DateTime?
   lastFollowUpSentAt   DateTime?
   nextFollowUpDate     DateTime?
@@ -513,11 +525,11 @@ model AIChat {
 
   // Meeting Link (closes chat)
   meetingLinkSentAt DateTime?
-  meetingLink       String? @db.Text
+  meetingLink       String?   @db.Text
 
   // Message tracking
-  totalMessagesSent    Int @default(0)
-  followUpSequence     Int @default(0) // Which follow-up we're on (0 = initial, 1 = first follow-up, etc.)
+  totalMessagesSent Int @default(0)
+  followUpSequence  Int @default(0) // Which follow-up we're on (0 = initial, 1 = first follow-up, etc.)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt

@@ -27,7 +27,6 @@ export class UserController {
     }
   }
 
-  
   async getPlan(req: Request, res: Response) {
     try {
       console.log('--- PLAN DEBUG START ---');
@@ -96,7 +95,7 @@ export class UserController {
         httpOnly: true,
         secure: process.env.NODE_ENV === 'production',
         sameSite: 'lax',
-        maxAge: 7 * 24 * 60 * 60 * 1000,
+        maxAge: 7 * 24 * 60 * 1000,
       });
 
       return res.json({
