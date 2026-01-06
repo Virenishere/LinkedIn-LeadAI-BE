@@ -17,6 +17,8 @@ class LinkedInSalesNavigatorScraper {
   private async init(accountId: string, headed = false) {
     if (this.browser) return;
 
+    console.log('🚀 Initializing browser for accountId:', accountId);
+
     this.browser = await chromium.launch({
       headless: !headed,
       slowMo: headed ? 80 : 0,
@@ -35,9 +37,11 @@ class LinkedInSalesNavigatorScraper {
     });
 
     if (!cookieRow?.cookies) {
-      throw new Error('No active LinkedIn cookies found. Run setup first.');
+      console.error('❌ No cookies found for accountId:', accountId);
+      throw new Error('No active LinkedIn cookies found. Run setup first at POST /api/v1/unipile/linkedin/sales/setup');
     }
 
+    console.log('✅ Found cookies, adding to browser context');
     await this.context.addCookies(cookieRow.cookies as any[]);
   }
 
@@ -82,6 +86,8 @@ class LinkedInSalesNavigatorScraper {
 
   /* ================= SCRAPE ================= */
   async scrape(filters: SalesNavFilters) {
+    console.log('🔍 Starting scrape with filters:', filters);
+    
     await this.init(filters.accountId, false);
     const page = await this.context!.newPage();
 
@@ -92,19 +98,23 @@ class LinkedInSalesNavigatorScraper {
       const url = response.url();
 
       if (url.includes('/voyager/api/graphql') || url.includes('/salesApi/salesSearch')) {
+        console.log('📡 Intercepted API call:', url);
         try {
           const json = await response.json();
+          console.log('📦 Response data structure:', Object.keys(json));
 
           const elements =
             json?.data?.searchDashClustersByAll?.elements ||
             json?.data?.searchDashResultsByAll?.elements ||
             [];
 
+          console.log(`✅ Found ${elements.length} elements in response`);
+
           for (const el of elements) {
             const item = el?.items?.[0]?.entityResult;
             if (!item?.publicIdentifier) continue;
 
-            collected.push({
+            const prospect = {
               linkedInId: item.publicIdentifier,
               linkedInUrl: `https://www.linkedin.com/in/${item.publicIdentifier}`,
               fullName: item.title?.text,
@@ -112,9 +122,14 @@ class LinkedInSalesNavigatorScraper {
               lastName: item.lastName,
               headline: item.primarySubtitle?.text,
               location: item.secondarySubtitle?.text,
-            });
+            };
+            
+            collected.push(prospect);
+            console.log('👤 Collected prospect:', prospect.fullName || prospect.linkedInId);
           }
-        } catch {}
+        } catch (err) {
+          console.error('❌ Error parsing response:', err);
+        }
       }
     });
 
@@ -122,13 +137,20 @@ class LinkedInSalesNavigatorScraper {
       filters.keywords,
     )}`;
 
+    console.log('🌐 Navigating to:', searchUrl);
     await page.goto(searchUrl, { waitUntil: 'networkidle' });
+    
+    console.log('⏳ Waiting for XHR responses...');
     await page.waitForTimeout(20000);
 
+    console.log(`📊 Total collected before dedup: ${collected.length}`);
+    
     const unique = Array.from(new Map(collected.map((p) => [p.linkedInId, p])).values()).slice(
       0,
       filters.limit || 25,
     );
+
+    console.log(`🎯 Unique prospects to store: ${unique.length}`);
 
     await this.store(filters, unique);
 

@@ -69,13 +69,15 @@ model Plan {
 }
 
 model LinkedInCookies {
-  id        String   @id @default(uuid())
-  cookies   Json
-  isActive  Boolean  @default(true)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id                 String   @id @default(uuid())
+  linkedInAccountId  String
+  cookies            Json
+  isActive           Boolean  @default(true)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
 
   @@index([isActive])
+  @@index([linkedInAccountId])
   @@map("LinkedInCookies")
 }
 
