@@ -9,15 +9,31 @@ interface SalesNavFilters {
   accountId: string;
 }
 
-class LinkedInSalesNavigatorScraper {
+export class LinkedInSalesNavigatorScraper {
   private browser: Browser | null = null;
   private context: BrowserContext | null = null;
 
   /* ================= INIT ================= */
   private async init(accountId: string, headed = false) {
-    if (this.browser) return;
+    // If browser exists but is closed, reset it
+    if (this.browser) {
+      try {
+        // Check if browser is still connected
+        if (this.browser.isConnected()) {
+          return; // Browser is still active, reuse it
+        } else {
+          // Browser was closed, reset references
+          this.browser = null;
+          this.context = null;
+        }
+      } catch (error) {
+        // Browser is in invalid state, reset it
+        this.browser = null;
+        this.context = null;
+      }
+    }
 
-    console.log('🚀 Initializing browser for accountId:', accountId);
+    console.log('🚀 Initializing browser...');
 
     this.browser = await chromium.launch({
       headless: !headed,
@@ -31,158 +47,630 @@ class LinkedInSalesNavigatorScraper {
         'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36',
     });
 
+    console.log(`🔍 Looking for cookies with accountId: ${accountId}`);
     const cookieRow = await prisma.linkedInCookies.findFirst({
       where: { linkedInAccountId: accountId, isActive: true },
       orderBy: { createdAt: 'desc' },
     });
 
-    if (!cookieRow?.cookies) {
-      console.error('❌ No cookies found for accountId:', accountId);
-      throw new Error('No active LinkedIn cookies found. Run setup first at POST /api/v1/unipile/linkedin/sales/setup');
+    if (cookieRow?.cookies) {
+      console.log(
+        `🍪 Loading ${Array.isArray(cookieRow.cookies) ? cookieRow.cookies.length : 'unknown'} existing cookies`,
+      );
+      await this.context.addCookies(cookieRow.cookies as any[]);
+      console.log('✅ Cookies loaded into browser context');
+    } else {
+      console.log(`⚠️ No existing cookies found for accountId: ${accountId}`);
     }
-
-    console.log('✅ Found cookies, adding to browser context');
-    await this.context.addCookies(cookieRow.cookies as any[]);
   }
 
-  /* ================= ONE-TIME SETUP ================= */
+  /* ================= SETUP SESSION ================= */
   async setupSession(linkedInAccountId: string): Promise<boolean> {
-    await this.init(linkedInAccountId, true);
+    try {
+      await this.init(linkedInAccountId, true);
 
-    const page = await this.context!.newPage();
-    await page.goto('https://www.linkedin.com/login', {
-      waitUntil: 'domcontentloaded',
-    });
+      const page = await this.context!.newPage();
 
-    console.log('\n➡ LOGIN MANUALLY → OPEN SALES NAV → WAIT\n');
+      console.log('📂 Opening LinkedIn login page...');
+      await page.goto('https://www.linkedin.com/login', {
+        waitUntil: 'domcontentloaded',
+        timeout: 30000,
+      });
 
-    await page.waitForURL('**/feed/**', { timeout: 5 * 60 * 1000 });
+      console.log('⏳ Waiting for manual login... (You have 5 minutes)');
+      console.log('👉 Please login to LinkedIn in the browser window');
 
-    await page.goto('https://www.linkedin.com/sales/search/people', {
-      waitUntil: 'networkidle',
-    });
+      // Wait for li_at cookie (indicates successful login)
+      // Check both URL changes and cookie presence
+      const loginTimeout = 5 * 60 * 1000; // 5 minutes
+      const checkInterval = 2000; // Check every 2 seconds
+      const startTime = Date.now();
+      let loginDetected = false;
 
-    await page.waitForTimeout(15000);
+      try {
+        while (Date.now() - startTime < loginTimeout) {
+          // Check if URL changed (indicates successful login redirect)
+          const currentUrl = page.url();
+          if (
+            currentUrl.includes('linkedin.com/feed') ||
+            currentUrl.includes('linkedin.com/in/') ||
+            currentUrl.includes('linkedin.com/sales')
+          ) {
+            console.log('✅ Login detected (URL redirect)');
+            loginDetected = true;
+            break;
+          }
 
-    const cookies = await this.context!.cookies();
+          // Check context cookies directly (more reliable than document.cookie)
+          const cookies = await this.context!.cookies();
+          const hasLiAt = cookies.some((cookie) => cookie.name === 'li_at');
 
-    await prisma.linkedInCookies.updateMany({
-      where: { linkedInAccountId },
-      data: { isActive: false },
-    });
+          if (hasLiAt) {
+            console.log('✅ Login detected (li_at cookie found)');
+            loginDetected = true;
+            break;
+          }
 
-    await prisma.linkedInCookies.create({
-      data: {
-        linkedInAccountId,
-        cookies,
-      },
-    });
+          await page.waitForTimeout(checkInterval);
+        }
 
-    await page.close();
-    await this.close();
+        if (!loginDetected) {
+          console.error('❌ Login timeout - li_at cookie not found');
+          throw new Error('Login timeout: Could not detect li_at cookie. Please try again.');
+        }
+      } catch (error: any) {
+        if (error.message.includes('Login timeout')) {
+          throw error;
+        }
+        // If it's a different error, check one more time
+        const cookies = await this.context!.cookies();
+        const hasLiAt = cookies.some((cookie) => cookie.name === 'li_at');
+        if (!hasLiAt) {
+          console.error('❌ Login timeout - li_at cookie not found');
+          throw new Error('Login timeout: Could not detect li_at cookie. Please try again.');
+        }
+        console.log('✅ Login detected (li_at cookie found after error)');
+      }
 
-    return true;
+      // Navigate to Sales Navigator
+      console.log('🔄 Navigating to Sales Navigator...');
+      try {
+        await page.goto('https://www.linkedin.com/sales/home', {
+          waitUntil: 'domcontentloaded',
+          timeout: 30000,
+        });
+      } catch (error) {
+        console.warn('⚠️ Sales Nav navigation issue, but continuing...');
+      }
+
+      // Wait for page to settle
+      await page.waitForTimeout(5000);
+
+      // Save cookies
+      const cookies = await this.context!.cookies();
+
+      if (cookies.length === 0) {
+        throw new Error('No cookies captured. Login may have failed.');
+      }
+
+      console.log(`🍪 Captured ${cookies.length} cookies`);
+
+      // Deactivate old cookies
+      console.log(`🔄 Deactivating old cookies for accountId: ${linkedInAccountId}`);
+      const deactivated = await prisma.linkedInCookies.updateMany({
+        where: { linkedInAccountId },
+        data: { isActive: false },
+      });
+      console.log(`✅ Deactivated ${deactivated.count} old cookie records`);
+
+      // Save new cookies
+      console.log(`💾 Saving cookies for accountId: ${linkedInAccountId}`);
+      const savedCookie = await prisma.linkedInCookies.create({
+        data: {
+          linkedInAccountId,
+          cookies: cookies as any,
+          isActive: true,
+        },
+      });
+
+      // Verify cookies were saved by querying with accountId
+      // Add a small delay to ensure DB transaction is committed
+      await new Promise((resolve) => setTimeout(resolve, 500));
+
+      const verifyCookie = await prisma.linkedInCookies.findFirst({
+        where: { linkedInAccountId, isActive: true },
+        orderBy: { createdAt: 'desc' },
+      });
+
+      if (verifyCookie) {
+        console.log(`✅ Cookies saved and verified for accountId: ${linkedInAccountId}`);
+        console.log(`📝 Cookie record ID: ${verifyCookie.id}, Created: ${verifyCookie.createdAt}`);
+      } else {
+        console.error(
+          `❌ Cookies saved but verification failed for accountId: ${linkedInAccountId}`,
+        );
+        // Try to find any cookies with this accountId (even inactive)
+        const anyCookie = await prisma.linkedInCookies.findFirst({
+          where: { linkedInAccountId },
+          orderBy: { createdAt: 'desc' },
+        });
+        if (anyCookie) {
+          console.error(`⚠️ Found cookie record but isActive=${anyCookie.isActive}`);
+        }
+      }
+
+      await page.close();
+      await this.close();
+
+      return true;
+    } catch (error) {
+      console.error('❌ Setup session error:', error);
+      await this.close();
+      throw error;
+    }
   }
 
   /* ================= SCRAPE ================= */
   async scrape(filters: SalesNavFilters) {
-    console.log('🔍 Starting scrape with filters:', filters);
-    
-    await this.init(filters.accountId, false);
-    const page = await this.context!.newPage();
+    try {
+      // Check for cookies
+      console.log(`🔍 Checking for cookies with accountId: ${filters.accountId}`);
+      console.log(
+        `🔍 AccountId type: ${typeof filters.accountId}, length: ${filters.accountId?.length}`,
+      );
 
-    const collected: any[] = [];
+      const cookieExists = await prisma.linkedInCookies.findFirst({
+        where: { linkedInAccountId: filters.accountId, isActive: true },
+        orderBy: { createdAt: 'desc' },
+      });
 
-    /* 🔥 INTERCEPT GRAPHQL / XHR */
-    page.on('response', async (response) => {
-      const url = response.url();
+      if (!cookieExists) {
+        // Debug: Check what cookies exist in the database
+        const allCookies = await prisma.linkedInCookies.findMany({
+          where: { isActive: true },
+          select: { linkedInAccountId: true, createdAt: true },
+          orderBy: { createdAt: 'desc' },
+        });
 
-      if (url.includes('/voyager/api/graphql') || url.includes('/salesApi/salesSearch')) {
-        console.log('📡 Intercepted API call:', url);
+        // Also check for any cookies with this accountId (even inactive)
+        const anyCookieWithAccountId = await prisma.linkedInCookies.findFirst({
+          where: { linkedInAccountId: filters.accountId },
+          orderBy: { createdAt: 'desc' },
+        });
+
+        console.log(`⚠️ No active cookies found for accountId: ${filters.accountId}`);
+        console.log(
+          `📋 Active cookies in DB: ${JSON.stringify(allCookies.map((c) => ({ id: c.linkedInAccountId, created: c.createdAt })))}`,
+        );
+
+        if (anyCookieWithAccountId) {
+          console.log(
+            `⚠️ Found cookie record but isActive=${anyCookieWithAccountId.isActive}, created: ${anyCookieWithAccountId.createdAt}`,
+          );
+        } else {
+          console.log(`⚠️ No cookie records found at all for accountId: ${filters.accountId}`);
+        }
+
+        throw new Error('No active LinkedIn cookies found. Please run setup first.');
+      }
+
+      console.log(`✅ Found active cookies for accountId: ${filters.accountId}`);
+
+      console.log('🔍 Starting scrape...');
+      await this.init(filters.accountId, false);
+      const page = await this.context!.newPage();
+
+      const collected = new Map<string, any>();
+      let responseCount = 0;
+
+      // Intercept Sales Nav API responses
+      page.on('response', async (res) => {
+        const url = res.url();
+
+        // Check for various LinkedIn API endpoints
+        if (
+          !url.includes('/sales-api/') &&
+          !url.includes('/voyager/api/') &&
+          !url.includes('/graphql')
+        ) {
+          return;
+        }
+
         try {
-          const json = await response.json();
-          console.log('📦 Response data structure:', Object.keys(json));
+          const json = await res.json();
 
-          const elements =
-            json?.data?.searchDashClustersByAll?.elements ||
-            json?.data?.searchDashResultsByAll?.elements ||
-            [];
+          // Try different response structures
+          let elements = json?.elements ?? [];
 
-          console.log(`✅ Found ${elements.length} elements in response`);
+          // Some APIs return data in different structures
+          if (elements.length === 0) {
+            elements = json?.data?.elements ?? json?.results ?? [];
+          }
+
+          // GraphQL responses often have profile data in the 'included' array
+          // We'll process this separately to enrich our data
+          const included = json?.included ?? json?.data?.included ?? [];
+          const profileMap = new Map();
+
+          // Build a map of profiles from included array for quick lookup
+          for (const item of included) {
+            if (
+              item.$type === 'com.linkedin.voyager.dash.search.EntityResultViewModel' ||
+              item.entityType === 'PROFILE' ||
+              item.publicIdentifier ||
+              item.memberUrn
+            ) {
+              const profileId = item.entityUrn || item.objectUrn || item.urn || item.id;
+              if (profileId) {
+                profileMap.set(profileId, item);
+              }
+              // Also index by Sales Nav ID if available
+              if (item.id) {
+                profileMap.set(item.id, item);
+              }
+            }
+          }
+
+          if (elements.length > 0) {
+            console.log(
+              `📥 API Response: ${elements.length} elements from ${url.substring(url.lastIndexOf('/') + 1)}`,
+            );
+            responseCount++;
+
+            // Log full first element structure for first few responses
+            if (responseCount <= 2 && elements.length > 0) {
+              console.log(
+                '🔍 Full first element structure:',
+                JSON.stringify(elements[0], null, 2).substring(0, 2000),
+              );
+            }
+          }
 
           for (const el of elements) {
-            const item = el?.items?.[0]?.entityResult;
-            if (!item?.publicIdentifier) continue;
+            // Try multiple possible paths for profile data
+            let p =
+              el?.profile ||
+              el?.miniProfile ||
+              el?.entityResult?.profile ||
+              el?.entityResult?.miniProfile ||
+              el?.targetEntity ||
+              el?.entity ||
+              el?.result?.profile ||
+              el?.result?.miniProfile;
 
-            const prospect = {
-              linkedInId: item.publicIdentifier,
-              linkedInUrl: `https://www.linkedin.com/in/${item.publicIdentifier}`,
-              fullName: item.title?.text,
-              firstName: item.firstName,
-              lastName: item.lastName,
-              headline: item.primarySubtitle?.text,
-              location: item.secondarySubtitle?.text,
-            };
-            
-            collected.push(prospect);
-            console.log('👤 Collected prospect:', prospect.fullName || prospect.linkedInId);
+            // If element itself might be a profile
+            if (!p && (el?.publicIdentifier || el?.firstName || el?.lastName)) {
+              p = el;
+            }
+
+            // Try to enrich with data from included array
+            const entityUrn =
+              p?.entityUrn || p?.objectUrn || p?.urn || el?.entityUrn || el?.objectUrn;
+            const tempSalesNavId = el?.id || p?.id;
+
+            if (entityUrn && profileMap.has(entityUrn)) {
+              const enrichedProfile = profileMap.get(entityUrn);
+              // Merge enriched data
+              p = { ...p, ...enrichedProfile };
+            } else if (tempSalesNavId && profileMap.has(tempSalesNavId)) {
+              const enrichedProfile = profileMap.get(tempSalesNavId);
+              p = { ...p, ...enrichedProfile };
+            }
+
+            if (!p) {
+              // Log what we have if no profile found (only for first few responses)
+              if (responseCount <= 3) {
+                console.log('⚠️ No profile found in element');
+                console.log('   Element keys:', Object.keys(el || {}));
+                console.log('   Element sample:', JSON.stringify(el, null, 2).substring(0, 300));
+              }
+              continue;
+            }
+
+            // Extract Sales Navigator ID (the ID used in Sales Nav URLs)
+            let salesNavId = el?.id || el?.entityResult?.id || el?.targetEntity?.id || p.id || null;
+
+            // Extract actual publicIdentifier (LinkedIn username) - this is what we want for the profile URL
+            let publicIdentifier =
+              p.publicIdentifier ||
+              p.publicProfileIdentifier ||
+              p.username ||
+              p?.miniProfile?.publicIdentifier ||
+              null;
+
+            // Extract member URN
+            let memberUrn = p.memberUrn || p.entityUrn || p.objectUrn || p.urn || null;
+
+            // Try to extract Sales Nav ID from member_urn if it's in format:
+            // urn:li:fs_salesProfile:(ACwAAB74QgoBssmJbfl2lyQscvwKMMtIGVPs3Jo,NAME_SEARCH,GkwE)
+            if (!salesNavId && memberUrn) {
+              const match = memberUrn.match(/\(([A-Za-z0-9_-]+),/);
+              if (match && match[1]) {
+                salesNavId = match[1];
+                console.log(`✅ Extracted Sales Nav ID from member_urn: ${salesNavId}`);
+              } else {
+                // Fallback: last segment of URN
+                const parts = memberUrn.split(':');
+                salesNavId = parts[parts.length - 1] || salesNavId;
+              }
+            }
+
+            // If still no publicIdentifier, try the profileMap for the entity or salesNavId
+            if (!publicIdentifier && salesNavId && profileMap.has(salesNavId)) {
+              const prof = profileMap.get(salesNavId);
+              publicIdentifier =
+                prof?.publicIdentifier || prof?.publicProfileIdentifier || publicIdentifier;
+              if (!memberUrn && prof?.memberUrn) {
+                memberUrn = prof.memberUrn;
+              }
+            }
+
+            // If we don't have publicIdentifier but have member URN, we can't extract username from it
+            // The publicIdentifier must come from the API response itself
+            // We'll continue without it if it's not available
+
+            // We need at least a Sales Nav ID or some identifier to continue
+            if (!publicIdentifier && !salesNavId && !memberUrn) {
+              if (responseCount <= 3) {
+                console.log(
+                  '⚠️ No identifier found (no publicIdentifier, salesNavId, or memberUrn)',
+                );
+                console.log('   Profile keys:', Object.keys(p || {}));
+                console.log('   Element keys:', Object.keys(el || {}));
+                console.log('   Profile sample:', JSON.stringify(p, null, 2).substring(0, 500));
+              }
+              continue;
+            }
+
+            // Build URLs
+            // Only create public profile URL if we have a valid publicIdentifier (not Sales Nav ID)
+            const publicProfileUrl =
+              publicIdentifier &&
+              typeof publicIdentifier === 'string' &&
+              !publicIdentifier.includes('(') &&
+              !publicIdentifier.includes(',') &&
+              !publicIdentifier.startsWith('ACw') // Sales Nav IDs typically start with ACw
+                ? `https://www.linkedin.com/in/${publicIdentifier}`
+                : null;
+
+            // Build Sales Navigator profile URL from Sales Nav ID (or fallback extracted from memberUrn)
+            // Format: https://www.linkedin.com/sales/lead/{salesNavId}
+            const profileUrl = salesNavId
+              ? `https://www.linkedin.com/sales/lead/${salesNavId}`
+              : null;
+
+            // Extract name - try multiple paths
+            const firstName =
+              p.firstName ||
+              p.firstname ||
+              p.givenName ||
+              p.localizedFirstName ||
+              p.name?.firstName ||
+              el?.firstName ||
+              'Unknown';
+            const lastName =
+              p.lastName ||
+              p.lastname ||
+              p.familyName ||
+              p.localizedLastName ||
+              p.name?.lastName ||
+              el?.lastName ||
+              'Unknown';
+
+            const fullName = `${firstName} ${lastName}`.trim();
+
+            // Extract headline - try multiple paths
+            const headline =
+              el?.headline ||
+              el?.entityResult?.headline ||
+              p.headline ||
+              p.localizedHeadline ||
+              p.title ||
+              p.occupation ||
+              null;
+
+            // Extract location - try multiple paths
+            const location =
+              p.geoLocationName ||
+              p.locationName ||
+              p.location?.name ||
+              p.localizedLocationName ||
+              el?.location ||
+              el?.entityResult?.location ||
+              null;
+
+            // Extract industry
+            const industry = p.industry || el?.industry || el?.entityResult?.industry || null;
+
+            // Use a unique key - prefer publicIdentifier, fallback to Sales Nav ID
+            const uniqueKey =
+              publicProfileUrl || profileUrl || salesNavId || memberUrn || publicIdentifier;
+
+            if (!uniqueKey) {
+              continue; // Skip if we can't create a unique key
+            }
+
+            // Determine if publicIdentifier is valid (not a Sales Nav ID)
+            const isValidPublicIdentifier =
+              publicIdentifier &&
+              typeof publicIdentifier === 'string' &&
+              !publicIdentifier.includes('(') &&
+              !publicIdentifier.includes(',') &&
+              !publicIdentifier.startsWith('ACw');
+
+            collected.set(uniqueKey, {
+              type: 'PEOPLE',
+              id: salesNavId || publicIdentifier || null,
+              account_id: filters.accountId, // Add accountId to each prospect
+              industry,
+              name: fullName,
+              first_name: firstName,
+              last_name: lastName,
+              member_urn: memberUrn,
+              public_identifier: isValidPublicIdentifier ? publicIdentifier : null,
+              public_profile_url: publicProfileUrl,
+              profile_url: profileUrl,
+              profile_picture_url:
+                p.profilePicture?.displayImage || p.profileImage || p.profilePictureUrl || null,
+              profile_picture_url_large:
+                p.profilePicture?.displayImage || p.profileImage || p.profilePictureUrl || null,
+              network_distance: el?.networkDistance || p.networkDistance || null,
+              location,
+              headline,
+              summary: p.summary || el?.summary || null,
+              pending_invitation: el?.pendingInvitation || false,
+              current_positions: p.positions || el?.positions || p.currentPositions || [],
+              open_profile: p.openProfile || false,
+              premium: p.premium || false,
+              // Keep legacy fields for backward compatibility
+              linkedInId: salesNavId || publicIdentifier,
+              linkedInUrl:
+                publicProfileUrl ||
+                profileUrl ||
+                (publicIdentifier ? `https://www.linkedin.com/in/${publicIdentifier}` : null),
+              fullName,
+              firstName,
+              lastName,
+            });
+
+            if (responseCount <= 3) {
+              console.log(`✅ Extracted profile: ${firstName} ${lastName} (${publicIdentifier})`);
+            }
           }
-        } catch (err) {
-          console.error('❌ Error parsing response:', err);
+        } catch (err: any) {
+          console.warn('⚠️ Failed to parse API response:', err.message);
+          // Don't log full error for every failed response
+        }
+      });
+
+      // Navigate to search
+      const searchUrl = `https://www.linkedin.com/sales/search/people?keywords=${encodeURIComponent(
+        filters.keywords,
+      )}`;
+
+      console.log('🔗 Opening search URL:', searchUrl);
+      try {
+        // Use 'load' instead of 'networkidle' - LinkedIn pages have many ongoing requests
+        await page.goto(searchUrl, {
+          waitUntil: 'load',
+          timeout: 90000, // 90 seconds
+        });
+        console.log('✅ Page loaded successfully');
+      } catch (error: any) {
+        if (error.message.includes('Timeout')) {
+          console.warn('⚠️ Page load timeout, but continuing...');
+          // Page might still be usable even if timeout occurred
+        } else {
+          throw error;
         }
       }
-    });
 
-    const searchUrl = `https://www.linkedin.com/sales/search/people?keywords=${encodeURIComponent(
-      filters.keywords,
-    )}`;
+      // Wait for page to settle and API calls to start
+      console.log('⏳ Waiting for API responses...');
+      await page.waitForTimeout(3000); // Initial wait for page to settle
 
-    console.log('🌐 Navigating to:', searchUrl);
-    await page.goto(searchUrl, { waitUntil: 'networkidle' });
-    
-    console.log('⏳ Waiting for XHR responses...');
-    await page.waitForTimeout(20000);
+      // Wait for at least one API response with elements, or timeout after 30 seconds
+      const startWait = Date.now();
+      const maxWaitTime = 30000; // 30 seconds
+      let hasResults = false;
 
-    console.log(`📊 Total collected before dedup: ${collected.length}`);
-    
-    const unique = Array.from(new Map(collected.map((p) => [p.linkedInId, p])).values()).slice(
-      0,
-      filters.limit || 25,
-    );
+      while (Date.now() - startWait < maxWaitTime && !hasResults) {
+        if (collected.size > 0 || responseCount > 5) {
+          hasResults = true;
+          break;
+        }
+        await page.waitForTimeout(2000); // Check every 2 seconds
+      }
 
-    console.log(`🎯 Unique prospects to store: ${unique.length}`);
+      // Additional wait to collect more results
+      console.log('⏳ Collecting additional results...');
+      await page.waitForTimeout(15000); // Wait 15 more seconds for more API responses
 
-    await this.store(filters, unique);
+      console.log(`\n📊 Scraping Summary:`);
+      console.log(`   - Total API responses received: ${responseCount}`);
+      console.log(`   - Unique prospects collected: ${collected.size}`);
 
-    await page.close();
-    await this.close();
+      if (collected.size === 0 && responseCount > 0) {
+        console.log(
+          `\n⚠️ WARNING: Received ${responseCount} API responses but extracted 0 prospects.`,
+        );
+        console.log(`   This suggests the API response structure may be different than expected.`);
+        console.log(
+          `   Check the logs above for "First element structure" to see the actual format.`,
+        );
+      }
 
-    return unique;
+      const results = Array.from(collected.values()).slice(0, filters.limit);
+
+      if (results.length > 0) {
+        console.log(`\n✅ Sample of collected prospects:`);
+        results.slice(0, 3).forEach((r, i) => {
+          console.log(`   ${i + 1}. ${r.fullName} - ${r.headline || 'No headline'}`);
+        });
+      }
+
+      await this.store(filters, results);
+
+      await page.close();
+      await this.close();
+
+      return results;
+    } catch (error) {
+      console.error('❌ Scrape error:', error);
+      await this.close();
+      throw error;
+    }
   }
 
   /* ================= STORE ================= */
   private async store(filters: SalesNavFilters, prospects: any[]) {
+    console.log(`💾 Storing ${prospects.length} prospects...`);
+    let created = 0;
+    let skipped = 0;
+
     for (const p of prospects) {
+      // Get LinkedIn URL from new structure or legacy structure
+      const linkedInUrl = p.public_profile_url || p.profile_url || p.linkedInUrl || null;
+
+      // Skip if no LinkedIn URL available
+      if (!linkedInUrl) {
+        console.warn(`⚠️ Skipping prospect ${p.name || p.fullName || 'Unknown'}: No LinkedIn URL`);
+        skipped++;
+        continue;
+      }
+
+      // Get LinkedIn ID from new structure or legacy structure
+      const linkedInId = p.public_identifier || p.linkedInId || p.id || null;
+
+      // Get name fields from new structure or legacy structure
+      const firstName = p.first_name || p.firstName || 'Unknown';
+      const lastName = p.last_name || p.lastName || 'Unknown';
+      const fullName = p.name || p.fullName || `${firstName} ${lastName}`.trim();
+
+      // Check if prospect already exists
       const exists = await prisma.prospect.findFirst({
         where: {
           tenantId: filters.tenantId,
-          linkedInUrl: p.linkedInUrl,
+          linkedInUrl: linkedInUrl,
         },
       });
 
-      if (exists) continue;
+      if (exists) {
+        skipped++;
+        continue;
+      }
 
       await prisma.prospect.create({
         data: {
           tenantId: filters.tenantId,
           linkedInAccountId: filters.accountId,
-          linkedInUrl: p.linkedInUrl,
-          linkedInId: p.linkedInId,
-          firstName: p.firstName,
-          lastName: p.lastName,
-          fullName: p.fullName,
-          headline: p.headline,
-          location: p.location,
+          linkedInUrl: linkedInUrl,
+          linkedInId: linkedInId,
+          firstName: firstName,
+          lastName: lastName,
+          fullName: fullName,
+          headline: p.headline || null,
+          location: p.location || null,
           status: 'SCRAPED' as ProspectStatus,
           source: 'SALES_NAV_PLAYWRIGHT',
           tags: [],
@@ -190,14 +678,28 @@ class LinkedInSalesNavigatorScraper {
           interests: [],
         },
       });
+      created++;
     }
+
+    console.log(`✅ Created: ${created}, Skipped: ${skipped}`);
   }
 
   /* ================= CLEANUP ================= */
   private async close() {
-    await this.browser?.close().catch(() => {});
-    this.browser = null;
-    this.context = null;
+    try {
+      if (this.context) {
+        await this.context.close().catch(() => {});
+        this.context = null;
+      }
+      if (this.browser) {
+        await this.browser.close().catch(() => {});
+        this.browser = null;
+      }
+    } catch (error) {
+      console.error('⚠️ Error closing browser:', error);
+      this.browser = null;
+      this.context = null;
+    }
   }
 }
 
