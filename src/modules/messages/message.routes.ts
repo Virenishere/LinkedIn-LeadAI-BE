@@ -1,11 +1,15 @@
 import { Router } from 'express';
 import { authMiddleware } from '../../middlewares/auth.middleware.js';
+import { messageLimiter } from '../../middlewares/rateLimit.middleware.js';
 import * as messagesController from './message.controller.js';
 
 const router = Router();
 
 // All routes require authentication
 router.use(authMiddleware());
+
+// Apply lenient rate limiter for message routes
+router.use(messageLimiter);
 
 
 /**
@@ -39,5 +43,13 @@ router.get('/history/:chatId', messagesController.getMessageHistory);
  * Returns: List of active chat conversations
  */
 router.get('/chats', messagesController.getActiveChats);
+
+/**
+ * GET /api/v1/messages/chat/:chatId/info
+ * Get conversation info for a chatId (helps debug conversation_id issues)
+ *
+ * Returns: Conversation details from webhooks
+ */
+router.get('/chat/:chatId/info', messagesController.getChatInfo);
 
 export default router;
