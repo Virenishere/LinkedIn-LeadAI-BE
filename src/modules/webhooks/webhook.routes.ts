@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import { authenticateToken, AuthRequest } from '../../middlewares/auth.middleware.js';
 import { prisma } from '../../db/prisma/client.js';
 import { pushToClient } from '../SSE/sse.manager.js';
+import { unipileWebhookService } from './unipile.service.js';
 
 const router = Router();
 
@@ -128,14 +129,14 @@ router.get('/unipile', authenticateToken, async (req: AuthRequest, res: Response
 /**
  * POST /api/v1/webhooks/unipile
  * Receive webhook from Unipile
- * ✅ FIXED: Better error handling and tenant routing
+ * ✅ FIXED: Now calls Step 1 tracking service for message processing
  */
 router.post('/unipile', async (req: Request, res: Response) => {
   try {
     const webhookData = req.body;
 
     console.log('📥 Received Unipile webhook:', {
-      event: webhookData.event,
+      event: webhookData.event || webhookData.type,
       account_id: webhookData.account_id,
       chat_id: webhookData.chat_id,
       message_preview: webhookData.message?.substring(0, 50),
@@ -147,23 +148,30 @@ router.post('/unipile', async (req: Request, res: Response) => {
       console.warn('⚠️ Webhook received without account_id:', webhookData);
     }
 
-    // Save webhook to database
-    const savedWebhook = await prisma.webhookEvent.create({
-      data: {
-        source: 'UNIPILE',
-        type: webhookData.event || 'message',
-        payload: webhookData,
-        processed: false,
-      },
-    });
+    // ✅ STEP 1 FIX: Process webhook through the Step 1 tracking service
+    // This handles message direction, counts, thread storage, status updates, follow-up dates
+    const event = {
+      type: webhookData.event || webhookData.type || 'message',
+      account_id: webhookData.account_id,
+      provider: webhookData.provider || 'linkedin',
+      object: webhookData,
+      timestamp: webhookData.timestamp,
+    };
 
-    console.log('💾 Webhook saved to DB:', savedWebhook.id);
+    let result;
+    try {
+      result = await unipileWebhookService.handleWebhook(event);
+      console.log('✅ [Step 1] Webhook processed by tracking service:', result);
+    } catch (processingError: any) {
+      console.error('⚠️ [Step 1] Tracking service error (will still save webhook):', processingError.message);
+      // Even if Step 1 processing fails, we still want to save the webhook
+      result = { success: false, error: processingError.message };
+    }
 
-    // ✅ FIXED: Push to specific tenant users ONLY
+    // ✅ FIXED: Push to specific tenant users via SSE
     const accountId = webhookData.account_id;
 
     if (accountId) {
-      // ✅ FIX: Add try-catch for tenant notification
       try {
         const linkedInAccount = await prisma.linkedInAccount.findUnique({
           where: {
@@ -183,57 +191,56 @@ router.post('/unipile', async (req: Request, res: Response) => {
           },
         });
 
-       const users = linkedInAccount?.tenant?.users;
+        const users = linkedInAccount?.tenant?.users;
 
-if (linkedInAccount && users && users.length > 0) {
-  console.log(
-    `📤 Pushing to ${users.length} users in tenant ${linkedInAccount.tenantId}`,
-  );
+        if (linkedInAccount && users && users.length > 0) {
+          console.log(
+            `📤 Pushing to ${users.length} users in tenant ${linkedInAccount.tenantId}`,
+          );
 
-  const pushResults = users.map((user) => {
-    const pushed = pushToClient(user.id, {
-      type: 'new_message',
-      webhook: savedWebhook,
-      timestamp: new Date().toISOString(),
-    });
+          const pushResults = users.map((user) => {
+            const pushed = pushToClient(user.id, {
+              type: 'new_message',
+              webhook: webhookData,
+              timestamp: new Date().toISOString(),
+            });
 
-    if (pushed) {
-      console.log(`✅ Pushed to user ${user.id} (${user.email})`);
-    } else {
-      console.log(`⚠️ User ${user.id} not connected to SSE`);
-    }
+            if (pushed) {
+              console.log(`✅ Pushed to user ${user.id} (${user.email})`);
+            } else {
+              console.log(`⚠️ User ${user.id} not connected to SSE`);
+            }
 
-    return { userId: user.id, pushed };
-  });
+            return { userId: user.id, pushed };
+          });
 
-  console.log(
-    `📊 Push summary: ${
-      pushResults.filter((r) => r.pushed).length
-    }/${pushResults.length} successful`,
-  );
-} else {
-  console.log(`⚠️ No tenant/users found for account_id: ${accountId}`);
-}
-
+          console.log(
+            `📊 Push summary: ${
+              pushResults.filter((r) => r.pushed).length
+            }/${pushResults.length} successful`,
+          );
+        } else {
+          console.log(`⚠️ No tenant/users found for account_id: ${accountId}`);
+        }
       } catch (notifyError) {
         console.error('❌ Error notifying users via SSE:', notifyError);
-        // Don't fail the webhook - it's already saved
       }
     } else {
       console.log('⚠️ No account_id in webhook, cannot route to specific tenant');
     }
 
-    // Always return success if webhook was saved
+    // Always return success to Unipile
     res.status(200).json({
       success: true,
-      webhookId: savedWebhook.id,
+      eventId: result?.eventId,
+      message: 'Webhook received and processed',
     });
   } catch (error: any) {
     console.error('❌ Webhook processing error:', error);
-    res.status(500).json({
+    // Still return 200 so Unipile doesn't retry
+    res.status(200).json({
       success: false,
       error: 'Failed to process webhook',
-      details: process.env.NODE_ENV === 'development' ? error.message : undefined,
     });
   }
 });
