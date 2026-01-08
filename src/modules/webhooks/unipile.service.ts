@@ -49,25 +49,30 @@ class UnipileWebhookService {
 
     try {
       // Process event based on type
+      // Note: Unipile sends different formats: message_received, message.received, MESSAGE_RECEIVED
       switch (event.type) {
         case 'MESSAGE_RECEIVED':
         case 'message.received':
+        case 'message_received':  // ✅ Added underscore variant
           await this.handleMessageReceived(event);
           break;
 
         case 'CONNECTION_ACCEPTED':
         case 'connection.accepted':
+        case 'connection_accepted':  // ✅ Added underscore variant
         case 'new_relation':
           await this.handleConnectionAccepted(event);
           break;
 
         case 'ACCOUNT_STATUS_CHANGED':
         case 'account.status':
+        case 'account_status':  // ✅ Added underscore variant
           await this.handleAccountStatusChanged(event);
           break;
 
         case 'MESSAGE_SENT':
         case 'message.sent':
+        case 'message_sent':  // ✅ Added underscore variant
           await this.handleMessageSent(event);
           break;
 

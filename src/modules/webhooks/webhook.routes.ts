@@ -381,6 +381,7 @@ router.delete('/unipile/cleanup', authenticateToken, async (req: AuthRequest, re
 router.get('/recent', async (req: Request, res: Response) => {
   try {
     const limit = Math.min(Number(req.query.limit) || 10, 50);
+    const full = req.query.full === 'true';
     
     const webhooks = await prisma.webhookEvent.findMany({
       where: { source: 'UNIPILE' },
@@ -400,17 +401,34 @@ router.get('/recent', async (req: Request, res: Response) => {
     res.json({
       success: true,
       count: webhooks.length,
-      webhooks: webhooks.map(w => ({
-        id: w.id,
-        type: w.type,
-        processed: w.processed,
-        errorMessage: w.errorMessage,
-        createdAt: w.createdAt,
-        account_id: (w.payload as any)?.account_id,
-        event: (w.payload as any)?.event,
-        chat_id: (w.payload as any)?.chat_id,
-        message_preview: (w.payload as any)?.message?.substring(0, 100),
-      })),
+      webhooks: webhooks.map(w => {
+        const payload = w.payload as any;
+        
+        // If full=true, return complete payload
+        if (full) {
+          return {
+            id: w.id,
+            type: w.type,
+            processed: w.processed,
+            errorMessage: w.errorMessage,
+            createdAt: w.createdAt,
+            payload: payload,
+          };
+        }
+        
+        return {
+          id: w.id,
+          type: w.type,
+          processed: w.processed,
+          errorMessage: w.errorMessage,
+          createdAt: w.createdAt,
+          account_id: payload?.account_id,
+          event: payload?.event || payload?.object?.event,
+          chat_id: payload?.chat_id || payload?.object?.chat_id,
+          message_preview: payload?.message?.substring(0, 100) || payload?.object?.message?.substring(0, 100),
+          sender: payload?.sender || payload?.object?.sender,
+        };
+      }),
     });
   } catch (error: any) {
     res.status(500).json({
