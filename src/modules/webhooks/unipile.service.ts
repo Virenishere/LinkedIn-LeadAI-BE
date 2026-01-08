@@ -141,6 +141,30 @@ class UnipileWebhookService {
       accountId,
     });
 
+    // ✅ Check if sender is one of the user's own LinkedIn accounts (skip if so)
+    const ownAccounts = await prisma.linkedInAccount.findMany({
+      where: { tenantId: linkedInAccount.tenantId },
+      select: { profileUrl: true, profileName: true, unipileId: true },
+    });
+    
+    const isOwnAccount = ownAccounts.some(acc => {
+      // Match by profile URL (compare the username part)
+      if (senderProfileUrl && acc.profileUrl) {
+        const senderUsername = senderProfileUrl.split('/in/')[1]?.split('/')[0]?.toLowerCase();
+        const accUsername = acc.profileUrl.split('/in/')[1]?.split('/')[0]?.toLowerCase();
+        if (senderUsername && accUsername && senderUsername === accUsername) return true;
+      }
+      // Match by name if URLs don't match
+      if (senderName && acc.profileName && 
+          senderName.toLowerCase() === acc.profileName.toLowerCase()) return true;
+      return false;
+    });
+    
+    if (isOwnAccount) {
+      console.log(`⏭️ [Step 1] Skipping - sender "${senderName}" is one of your own LinkedIn accounts`);
+      return;
+    }
+
     // Find prospect by LinkedIn profile, chat ID, or LinkedIn ID
     let prospect = await prisma.prospect.findFirst({
       where: {
