@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { authenticateToken } from '../../middlewares/auth.middleware.js';
 import * as automationController from './automation.controller.js';
+import * as welcomeMessageController from './welcome-message-automation.controller.js';
 
 const router = Router();
 
@@ -54,5 +55,33 @@ router.post('/:id/trigger', automationController.triggerAutomation);
  * Delete an automation
  */
 router.delete('/:id', automationController.deleteAutomation);
+
+// ============================================================================
+// Welcome Message Automation Routes
+// ============================================================================
+
+/**
+ * POST /api/v1/automations/welcome-messages/enable
+ * Enable automatic welcome messages for newly accepted connections
+ */
+router.post('/welcome-messages/enable', welcomeMessageController.enableWelcomeMessages);
+
+/**
+ * POST /api/v1/automations/welcome-messages/disable
+ * Disable automatic welcome messages
+ */
+router.post('/welcome-messages/disable', welcomeMessageController.disableWelcomeMessages);
+
+/**
+ * GET /api/v1/automations/welcome-messages/settings
+ * Get welcome message automation settings
+ */
+router.get('/welcome-messages/settings', welcomeMessageController.getWelcomeMessageSettings);
+
+/**
+ * PATCH /api/v1/automations/welcome-messages/settings
+ * Update welcome message automation settings
+ */
+router.patch('/welcome-messages/settings', welcomeMessageController.updateWelcomeMessageSettings);
 
 export default router;

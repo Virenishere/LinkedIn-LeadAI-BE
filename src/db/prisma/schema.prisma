@@ -353,11 +353,18 @@ model ConnectionAutomation {
   // Invitation Message
   invitationMessage String? @db.Text
 
+  // Welcome Message Settings (for newly accepted connections)
+  sendWelcomeMessage    Boolean @default(false) // Enable/disable welcome messages
+  welcomeMessagePrompt  String? @db.Text // Custom AI prompt for welcome messages
+  useBrowserForWelcome  Boolean @default(true) // Use browser automation for first message
+  welcomeMessageDelay   Int     @default(60) // Delay in seconds before sending welcome message
+
   // Statistics
   totalRequests    Int @default(0)
   sentRequests     Int @default(0)
   acceptedRequests Int @default(0)
   pendingRequests  Int @default(0)
+  welcomeMessagesSent Int @default(0) // Track welcome messages sent
 
   // Timestamps
   stoppedAt DateTime?

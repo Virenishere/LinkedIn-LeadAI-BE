@@ -308,14 +308,87 @@ class UnipileWebhookService {
       console.log(`✅ Connection accepted by ${prospect.fullName} (Prospect ID: ${prospect.id})`);
     }
 
+    // Check if welcome message automation is enabled
+    const automation = await prisma.connectionAutomation.findFirst({
+      where: {
+        tenantId: prospect.tenantId,
+        linkedInAccountId: linkedInAccount.id,
+        status: 'RUNNING',
+        sendWelcomeMessage: true,
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    if (automation && automation.sendWelcomeMessage) {
+      // Send welcome message via browser automation (for first-time messages)
+      try {
+        console.log(`[Webhook] Sending welcome message to ${prospect.fullName} (automation enabled)...`);
+        
+        // Import services
+        const { linkedInBrowserMessengerService } = await import('../linkedin/linkedin-browser-messenger.service.js');
+        const { welcomeMessageGeneratorService } = await import('../linkedin/welcome-message-generator.service.js');
+        
+        // Generate AI welcome message
+        const welcomeMessage = await welcomeMessageGeneratorService.generateWelcomeMessage({
+          prospectName: prospect.fullName,
+          prospectHeadline: prospect.headline || undefined,
+          prospectCompany: prospect.company || undefined,
+          prospectLocation: prospect.location || undefined,
+          profileSummary: prospect.profileSummary || undefined,
+          customPrompt: automation.welcomeMessagePrompt || undefined,
+        });
+
+        console.log(`✅ Generated welcome message for ${prospect.fullName}: ${welcomeMessage.substring(0, 50)}...`);
+
+        // Add delay if configured
+        if (automation.welcomeMessageDelay > 0) {
+          console.log(`⏳ Waiting ${automation.welcomeMessageDelay}s before sending welcome message...`);
+          await new Promise((resolve) => setTimeout(resolve, automation.welcomeMessageDelay * 1000));
+        }
+
+        // Send via browser automation
+        await linkedInBrowserMessengerService.sendMessage({
+          tenantId: prospect.tenantId,
+          linkedInAccountId: linkedInAccount.id,
+          profileUrl: prospect.linkedInUrl,
+          message: welcomeMessage,
+        });
+
+        console.log(`✅ Welcome message sent to ${prospect.fullName} via browser`);
+
+        // Update prospect
+        await prisma.prospect.update({
+          where: { id: prospect.id },
+          data: { lastMessageAt: new Date() },
+        });
+
+        // Update automation stats
+        await prisma.connectionAutomation.update({
+          where: { id: automation.id },
+          data: { welcomeMessagesSent: { increment: 1 } },
+        });
+
+        console.log(`✅ Welcome message automation completed for ${prospect.fullName}`);
+      } catch (welcomeError: any) {
+        console.error(`❌ Failed to send welcome message to ${prospect.fullName}:`, {
+          error: welcomeError.message,
+          stack: welcomeError.stack,
+        });
+        // Don't fail the webhook - just log the error
+      }
+    } else {
+      console.log(`[Webhook] Welcome message automation disabled or not found for tenant ${prospect.tenantId}`);
+    }
+
     // Create AI chat for this connection and send initial message
+    // This is the existing flow - keeping it for backward compatibility
     try {
       console.log(`[Webhook] Creating AI chat for prospect ${prospect.fullName}...`);
       const chat = await aiChatService.createAIChat({
         prospectId: prospect.id,
         tenantId: prospect.tenantId,
         linkedInAccountId: linkedInAccount.id,
-        initialPrompt: 'Hi, how are you doing?', // Default prompt, can be customized
+        initialPrompt: automation?.welcomeMessagePrompt || 'Hi, how are you doing?', // Use custom prompt if available
         followUpDays: [3, 5, 7], // Default follow-up schedule
       });
       console.log(`✅ AI chat created and initial message sent for prospect ${prospect.fullName} (Chat ID: ${chat.id})`);

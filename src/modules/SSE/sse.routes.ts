@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { addClient, removeClient, getConnectedClients } from './sse.manager.js';
+import { addClient, removeClient, getConnectedClients, getClientInfo } from './sse.manager.js';
 import { verifyAccessToken } from '../../utils/auth.js';
 import { authenticateToken, AuthRequest } from '../../middlewares/auth.middleware.js';
 
@@ -8,10 +8,23 @@ const router = Router();
 /**
  * GET /api/v1/sse/messages
  * Server-Sent Events endpoint for real-time messages
- * ✅ IMPROVED: Better error handling and connection management
+ * 
+ * Query Parameters:
+ *   - token: JWT access token (required)
+ *   - disableHeartbeat: Set to 'true' to disable heartbeat messages (optional)
+ * 
+ * ✅ IMPROVED: 
+ *   - Better error handling and connection management
+ *   - Reduced heartbeat frequency (60s instead of 30s)
+ *   - Prevents duplicate connections per user
+ *   - Optional heartbeat via query parameter
+ * 
+ * Note: This is a persistent connection. The frontend should maintain ONE connection,
+ * not reconnect repeatedly. If you see repeated connections, check your frontend code.
  */
 router.get('/messages', (req: Request, res: Response) => {
   const token = req.query.token as string;
+  const disableHeartbeat = req.query.disableHeartbeat === 'true';
 
   if (!token) {
     console.error('❌ SSE: No token provided');
@@ -58,32 +71,50 @@ router.get('/messages', (req: Request, res: Response) => {
 
     res.write(`data: ${initialMessage}\n\n`);
 
+    // Check if user already has an active connection
+    const existingClient = getClientInfo(userId);
+    
+    if (existingClient && existingClient.isConnected) {
+      console.log(`⚠️ SSE: User ${userId} already has an active connection. Closing old connection.`);
+      // Remove old connection first
+      removeClient(userId);
+    }
+
     // Add client to manager
     addClient(userId, res);
 
-    // ✅ Improved heartbeat with error handling
-    const heartbeatInterval = setInterval(() => {
-      try {
-        if (res.writableEnded || res.socket?.destroyed) {
-          console.log('⚠️ SSE: Socket already closed for user:', userId);
-          clearInterval(heartbeatInterval);
-          removeClient(userId);
-          return;
-        }
+    // ✅ Optional heartbeat - can be disabled via query parameter
+    // Reduced frequency to 60 seconds to minimize network traffic
+    let heartbeatInterval: NodeJS.Timeout | null = null;
+    
+    if (!disableHeartbeat) {
+      heartbeatInterval = setInterval(() => {
+        try {
+          if (res.writableEnded || res.socket?.destroyed) {
+            console.log('⚠️ SSE: Socket already closed for user:', userId);
+            if (heartbeatInterval) clearInterval(heartbeatInterval);
+            removeClient(userId);
+            return;
+          }
 
-        // Send heartbeat comment
-        res.write(`:heartbeat ${Date.now()}\n\n`);
-      } catch (err: any) {
-        console.error('❌ SSE: Heartbeat failed for user:', userId, err.message);
-        clearInterval(heartbeatInterval);
-        removeClient(userId);
-      }
-    }, 30000);
+          // Send heartbeat comment (silent heartbeat - doesn't trigger frontend events)
+          res.write(`:heartbeat ${Date.now()}\n\n`);
+        } catch (err: any) {
+          console.error('❌ SSE: Heartbeat failed for user:', userId, err.message);
+          if (heartbeatInterval) clearInterval(heartbeatInterval);
+          removeClient(userId);
+        }
+      }, 60000); // 60 seconds - reduced from 30s to minimize polling
+    } else {
+      console.log(`📴 SSE: Heartbeat disabled for user: ${userId}`);
+    }
 
     // ✅ Handle client disconnect
     const cleanup = () => {
       console.log('🔌 SSE connection closed for user:', userId);
-      clearInterval(heartbeatInterval);
+      if (heartbeatInterval) {
+        clearInterval(heartbeatInterval);
+      }
       removeClient(userId);
 
       // Ensure response is ended

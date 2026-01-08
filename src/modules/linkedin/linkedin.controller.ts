@@ -583,19 +583,19 @@ class LinkedInController {
         return res.status(401).json({ success: false, message: 'Unauthorized' });
       }
 
-      // Support both parameter formats for backward compatibility
-      // Format 1: { conversationId, text } (old format)
-      // Format 2: { chatId, message } (new format, same as /api/v1/messages/send)
-      const { conversationId, chatId, text, message } = req.body;
+      // Support multiple parameter formats for backward compatibility
+      // Format 1: { conversationId, text } (old format - backward compatibility)
+      // Format 2: { messageId, message } (primary format)
+      const { conversationId, messageId, text, message } = req.body;
 
-      // Determine which format is being used
-      const finalChatId = chatId || conversationId;
+      // Determine which format is being used - messageId is primary
+      const finalMessageId = messageId || conversationId;
       const finalMessage = message || text;
 
-      if (!finalChatId || !finalMessage) {
+      if (!finalMessageId || !finalMessage) {
         return res.status(400).json({
           success: false,
-          message: 'chatId (or conversationId) and message (or text) are required',
+          message: 'messageId (or conversationId for backward compatibility) and message (or text) are required',
         });
       }
 
@@ -605,7 +605,7 @@ class LinkedInController {
       
       const result = await messagesService.sendMessage({
         tenantId: user.tenantId,
-        chatId: finalChatId,
+        messageId: finalMessageId,
         message: finalMessage,
       });
 

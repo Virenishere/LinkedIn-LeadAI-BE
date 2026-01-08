@@ -12,10 +12,21 @@ const clients = new Map<string, SSEClient>();
  * Add a new SSE client
  */
 export function addClient(userId: string, res: Response) {
-  // Remove existing client if any
+  // Remove existing client if any (prevent duplicate connections)
   if (clients.has(userId)) {
+    const existingClient = clients.get(userId);
     console.log(`⚠️ Replacing existing SSE connection for user: ${userId}`);
-    removeClient(userId);
+    
+    // Clean up old connection properly
+    try {
+      if (existingClient && !existingClient.res.writableEnded) {
+        existingClient.res.end();
+      }
+    } catch (err) {
+      // Ignore errors when closing old connection
+    }
+    
+    clients.delete(userId);
   }
 
   clients.set(userId, {

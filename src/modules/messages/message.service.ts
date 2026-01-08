@@ -4,7 +4,7 @@ import axios from 'axios';
 import { linkedinService } from '../linkedin/linkedin.service.js';
 
 interface SendMessageOptions {
-  chatId: string;
+  messageId: string; // Can be a messageId or chatId - will be resolved to conversation_id
   message: string;
   tenantId: string;
 }
@@ -15,7 +15,9 @@ class MessagesService {
    */
 
   async sendMessage(options: SendMessageOptions): Promise<any> {
-    const { chatId, message, tenantId } = options;
+    const { messageId, message, tenantId } = options;
+    // messageId can actually be a messageId or chatId - we'll resolve it
+    const chatId = messageId;
 
     try {
       // Get the tenant's LinkedIn account
@@ -64,6 +66,8 @@ class MessagesService {
       let conversationId = chatId;
       let threadId = chatId;
       let foundConversationId = false;
+      let isMessageId = false;
+      let isLinkedInProfileId = false; // Declare at function scope
       
       // Try to find conversation_id from webhook events (check multiple webhook types)
       try {
@@ -85,9 +89,209 @@ class MessagesService {
           take: 500, // Check more webhooks
         });
 
-        // Try to find by chat_id, conversation_id, or thread_id
+        // FIRST: Check if chatId is actually a messageId
+        // Look for webhooks where the message_id or message.id matches the chatId
+        const messageWebhook = webhooks.find((w: any) => {
+          const payload = w.payload as any;
+          const object = payload?.object || payload?.data || payload;
+          const accountIdMatch = payload?.account_id === accountId || object?.account_id === accountId;
+          
+          // Check if this is a message webhook and the message_id matches
+          const messageIdMatches = (
+            object?.message_id === chatId ||
+            object?.id === chatId ||
+            payload?.message_id === chatId ||
+            payload?.id === chatId ||
+            object?.message?.id === chatId ||
+            object?.message?.message_id === chatId
+          );
+          
+          return messageIdMatches && (!accountId || accountIdMatch || !payload?.account_id);
+        });
+
+        // If we found a message webhook, extract conversation_id from it
+        if (messageWebhook) {
+          isMessageId = true;
+          const payload = messageWebhook.payload as any;
+          const object = payload?.object || payload?.data || payload;
+          
+          // Extract conversation_id from the message webhook
+          conversationId = 
+            object?.conversation_id || 
+            payload?.conversation_id ||
+            object?.chat_id ||
+            payload?.chat_id ||
+            object?.thread_id ||
+            payload?.thread_id ||
+            object?.message?.conversation_id ||
+            object?.message?.chat_id ||
+            chatId;
+            
+          threadId = 
+            object?.thread_id ||
+            payload?.thread_id ||
+            object?.conversation_id ||
+            payload?.conversation_id ||
+            object?.chat_id ||
+            payload?.chat_id ||
+            chatId;
+            
+          foundConversationId = conversationId !== chatId;
+          
+          console.log('📨 Found message webhook - chatId is actually a messageId:', {
+            messageId: chatId,
+            conversationId,
+            threadId,
+            webhookType: messageWebhook.type,
+            foundConversationId,
+          });
+        }
+
+        // SECOND: Check if chatId is a LinkedIn profile ID (starts with ACo/ACw)
+        // If so, try to find conversation by looking up webhooks where this profile is sender/receiver
+        isLinkedInProfileId = /^AC[ow][A-Z0-9_-]+$/i.test(chatId);
+        let profileWebhook = null;
+        
+        if (!isMessageId && isLinkedInProfileId) {
+          console.log('🔍 Detected LinkedIn profile ID, searching for conversation by profile ID:', chatId);
+          
+          profileWebhook = webhooks.find((w: any) => {
+            const payload = w.payload as any;
+            const object = payload?.object || payload?.data || payload;
+            const accountIdMatch = payload?.account_id === accountId || object?.account_id === accountId;
+            
+            // Check if this profile ID matches sender or receiver in the webhook
+            const profileIdMatches = (
+              // Check attendees array
+              payload?.attendees?.some((a: any) => 
+                a?.attendee_provider_id === chatId || 
+                a?.attendee_id === chatId ||
+                a?.id === chatId
+              ) ||
+              object?.attendees?.some((a: any) => 
+                a?.attendee_provider_id === chatId || 
+                a?.attendee_id === chatId ||
+                a?.id === chatId
+              ) ||
+              // Check sender/receiver
+              object?.sender?.id === chatId ||
+              object?.sender?.provider_id === chatId ||
+              payload?.sender?.id === chatId ||
+              payload?.sender?.provider_id === chatId ||
+              object?.receiver?.id === chatId ||
+              object?.receiver?.provider_id === chatId ||
+              payload?.receiver?.id === chatId ||
+              payload?.receiver?.provider_id === chatId ||
+              // Check message sender/receiver
+              object?.message?.sender?.id === chatId ||
+              object?.message?.sender?.provider_id === chatId ||
+              object?.message?.receiver?.id === chatId ||
+              object?.message?.receiver?.provider_id === chatId
+            );
+            
+            return profileIdMatches && (!accountId || accountIdMatch || !payload?.account_id);
+          });
+          
+          if (profileWebhook) {
+            const payload = profileWebhook.payload as any;
+            const object = payload?.object || payload?.data || payload;
+            
+            // Extract conversation_id from the webhook
+            conversationId = 
+              object?.conversation_id || 
+              payload?.conversation_id ||
+              object?.chat_id ||
+              payload?.chat_id ||
+              object?.thread_id ||
+              payload?.thread_id ||
+              chatId;
+              
+            threadId = 
+              object?.thread_id ||
+              payload?.thread_id ||
+              object?.conversation_id ||
+              payload?.conversation_id ||
+              object?.chat_id ||
+              payload?.chat_id ||
+              chatId;
+              
+            foundConversationId = conversationId !== chatId;
+            
+            console.log('✅ Found conversation by LinkedIn profile ID:', {
+              profileId: chatId,
+              conversationId,
+              threadId,
+              webhookType: profileWebhook.type,
+              foundConversationId,
+            });
+          } else {
+            console.warn('⚠️ Could not find conversation for LinkedIn profile ID in webhooks:', chatId);
+            console.log('🔍 Webhook search details:', {
+              totalWebhooks: webhooks.length,
+              accountId,
+              searchedFields: ['attendees.attendee_provider_id', 'sender.id', 'receiver.id'],
+            });
+            
+            // Fallback: Try to find conversation_id from database (conversations/prospects)
+            try {
+              console.log('🔍 Searching database for prospect with LinkedIn ID:', chatId);
+              // Look for a prospect with this LinkedIn ID
+              const prospect = await prisma.prospect.findFirst({
+                where: {
+                  tenantId,
+                  OR: [
+                    { linkedInId: chatId },
+                    { linkedInUrl: { contains: chatId } },
+                  ],
+                },
+                include: {
+                  conversations: {
+                    take: 1,
+                    orderBy: {
+                      updatedAt: 'desc',
+                    },
+                  },
+                },
+              });
+              
+              if (prospect) {
+                console.log('✅ Found prospect in database:', {
+                  prospectId: prospect.id,
+                  linkedInId: prospect.linkedInId,
+                  linkedInUrl: prospect.linkedInUrl,
+                  conversationCount: prospect.conversations?.length || 0,
+                });
+              } else {
+                console.warn('⚠️ No prospect found in database with LinkedIn ID:', chatId);
+              }
+              
+              const conversation = prospect?.conversations?.[0];
+              if (conversation?.unipileThreadId) {
+                conversationId = conversation.unipileThreadId;
+                foundConversationId = true;
+                console.log('✅ Found conversation_id from database:', {
+                  profileId: chatId,
+                  conversationId,
+                  prospectId: prospect.id,
+                  conversationDbId: conversation.id,
+                });
+              } else {
+                console.warn('⚠️ No conversation found in database for profile ID:', chatId);
+                if (prospect) {
+                  console.warn('   Prospect exists but has no conversations');
+                }
+              }
+            } catch (dbError: any) {
+              console.error('❌ Error looking up conversation in database:', dbError?.message || dbError);
+              console.error('   Stack:', dbError?.stack);
+              // Don't throw - this is just a fallback
+            }
+          }
+        }
+
+        // THIRD: If not a messageId or profile ID, try to find by chat_id, conversation_id, or thread_id
         // Check multiple webhook structures and field names
-        const chatWebhook = webhooks.find((w: any) => {
+        const chatWebhook = !isMessageId && !profileWebhook ? webhooks.find((w: any) => {
           const payload = w.payload as any;
           const object = payload?.object || payload?.data || payload;
           const accountIdMatch = payload?.account_id === accountId || object?.account_id === accountId;
@@ -115,9 +319,9 @@ class MessagesService {
           
           // Match if IDs match AND account matches (if account info is present)
           return idMatches && (!accountId || accountIdMatch || !payload?.account_id);
-        });
+        }) : null;
 
-        if (chatWebhook) {
+        if (chatWebhook && !isMessageId && !profileWebhook) {
           const payload = chatWebhook.payload as any;
           const object = payload?.object || payload;
           
@@ -148,7 +352,7 @@ class MessagesService {
             foundConversationId,
             payloadKeys: Object.keys(object || payload),
           });
-        } else {
+        } else if (!isMessageId) {
           console.warn('⚠️ No webhook found matching chatId:', chatId);
           console.log('💡 Available webhook chat_ids (last 10):', 
             webhooks.slice(0, 10).map((w: any) => {
@@ -159,6 +363,7 @@ class MessagesService {
                 chat_id: object?.chat_id || payload?.chat_id,
                 conversation_id: object?.conversation_id || payload?.conversation_id,
                 thread_id: object?.thread_id || payload?.thread_id,
+                message_id: object?.message_id || object?.id || payload?.message_id || payload?.id,
               };
             })
           );
@@ -422,23 +627,52 @@ class MessagesService {
         const errorDetails = lastError?.error || {};
         const errorStatus = lastError?.status;
         
-        let errorMessage = `Failed to send message to conversation "${chatId}".\n\n`;
+        const identifierType = isMessageId ? 'messageId' : (isLinkedInProfileId ? 'LinkedIn profile ID' : 'chatId');
+        let errorMessage = `Failed to send message using ${identifierType} "${chatId}".\n\n`;
         
         if (errorStatus === 404) {
-          errorMessage += `❌ Error 404: The conversation_id "${chatId}" was not found.\n\n`;
-          errorMessage += `Possible causes:\n`;
-          errorMessage += `1. The chatId "${chatId}" is not a valid Unipile conversation_id\n`;
-          errorMessage += `2. The conversation may have been deleted or doesn't exist\n`;
-          errorMessage += `3. The chatId format might be incorrect (should match Unipile's format)\n\n`;
-          errorMessage += `💡 Solution: Check your webhook events to find the correct conversation_id:\n`;
-          errorMessage += `   SELECT payload->>'conversation_id' as conversation_id,\n`;
-          errorMessage += `          payload->>'chat_id' as chat_id,\n`;
-          errorMessage += `          payload->>'thread_id' as thread_id\n`;
-          errorMessage += `   FROM "WebhookEvent"\n`;
-          errorMessage += `   WHERE source = 'UNIPILE'\n`;
-          errorMessage += `   AND (payload->>'chat_id' = '${chatId}' OR payload->>'conversation_id' = '${chatId}')\n`;
-          errorMessage += `   ORDER BY "createdAt" DESC\n`;
-          errorMessage += `   LIMIT 1;\n\n`;
+          if (isMessageId) {
+            errorMessage += `❌ Error 404: Could not find conversation for messageId "${chatId}".\n\n`;
+            errorMessage += `The messageId was found, but the conversation_id could not be resolved.\n\n`;
+          } else if (isLinkedInProfileId) {
+            errorMessage += `❌ Error 404: Could not find conversation for LinkedIn profile ID "${chatId}".\n\n`;
+            errorMessage += `This appears to be a LinkedIn profile ID (fsd_profile format), not a conversation_id.\n\n`;
+            errorMessage += `What was tried:\n`;
+            errorMessage += `1. ✅ Searched webhooks for conversations with this profile as sender/receiver\n`;
+            errorMessage += `2. ✅ Searched database for prospects with this LinkedIn ID\n`;
+            errorMessage += `3. ❌ No conversation found in webhooks or database\n\n`;
+            errorMessage += `💡 Solutions:\n`;
+            errorMessage += `   - If you have a conversation with this person, check webhook events:\n`;
+            errorMessage += `     SELECT payload->>'conversation_id' as conversation_id,\n`;
+            errorMessage += `            payload->>'chat_id' as chat_id,\n`;
+            errorMessage += `            payload->>'thread_id' as thread_id\n`;
+            errorMessage += `     FROM "WebhookEvent"\n`;
+            errorMessage += `     WHERE source = 'UNIPILE'\n`;
+            errorMessage += `     AND (payload->'attendees' @> '[{"attendee_provider_id": "${chatId}"}]'::jsonb\n`;
+            errorMessage += `          OR payload->'sender'->>'id' = '${chatId}'\n`;
+            errorMessage += `          OR payload->'receiver'->>'id' = '${chatId}')\n`;
+            errorMessage += `     ORDER BY "createdAt" DESC\n`;
+            errorMessage += `     LIMIT 1;\n\n`;
+            errorMessage += `   - If no conversation exists yet, you need to start one first\n`;
+            errorMessage += `   - Use the conversation_id from webhook events, not the profile ID\n\n`;
+          } else {
+            errorMessage += `❌ Error 404: The conversation_id "${chatId}" was not found.\n\n`;
+            errorMessage += `Possible causes:\n`;
+            errorMessage += `1. The ${identifierType} "${chatId}" is not a valid Unipile conversation_id\n`;
+            errorMessage += `2. The conversation may have been deleted or doesn't exist\n`;
+            errorMessage += `3. The ${identifierType} format might be incorrect (should match Unipile's format)\n\n`;
+            errorMessage += `💡 Solution: Check your webhook events to find the correct conversation_id:\n`;
+            errorMessage += `   SELECT payload->>'conversation_id' as conversation_id,\n`;
+            errorMessage += `          payload->>'chat_id' as chat_id,\n`;
+            errorMessage += `          payload->>'thread_id' as thread_id,\n`;
+            errorMessage += `          payload->>'message_id' as message_id,\n`;
+            errorMessage += `          payload->>'id' as id\n`;
+            errorMessage += `   FROM "WebhookEvent"\n`;
+            errorMessage += `   WHERE source = 'UNIPILE'\n`;
+            errorMessage += `   AND (payload->>'chat_id' = '${chatId}' OR payload->>'conversation_id' = '${chatId}' OR payload->>'message_id' = '${chatId}' OR payload->>'id' = '${chatId}')\n`;
+            errorMessage += `   ORDER BY "createdAt" DESC\n`;
+            errorMessage += `   LIMIT 1;\n\n`;
+          }
         } else if (errorStatus === 403 || errorStatus === 401) {
           errorMessage += `❌ Error ${errorStatus}: Authentication or permission issue.\n\n`;
           errorMessage += `Please verify:\n`;
@@ -450,14 +684,17 @@ class MessagesService {
         }
         
         errorMessage += `Debug Info:\n`;
-        errorMessage += `- chatId: ${chatId}\n`;
-        errorMessage += `- conversationId (from webhook): ${conversationId}\n`;
-        errorMessage += `- threadId (from webhook): ${threadId}\n`;
+        errorMessage += `- ${identifierType}: ${chatId}\n`;
+        errorMessage += `- conversationId (resolved): ${conversationId}\n`;
+        errorMessage += `- threadId (resolved): ${threadId}\n`;
         errorMessage += `- accountId: ${accountId}\n`;
         errorMessage += `- foundConversationId: ${foundConversationId}\n`;
+        errorMessage += `- wasMessageId: ${isMessageId}\n`;
+        errorMessage += `- isLinkedInProfileId: ${isLinkedInProfileId}\n`;
         
         console.error('❌ All message endpoints failed:', {
           chatId,
+          isMessageId,
           conversationId,
           threadId,
           accountId,
@@ -521,6 +758,24 @@ class MessagesService {
       return result;
     } catch (error: any) {
       console.error('❌ Error sending message:', error);
+      console.error('❌ Error details:', {
+        message: error?.message,
+        name: error?.name,
+        stack: error?.stack,
+        response: error?.response ? {
+          status: error.response.status,
+          statusText: error.response.statusText,
+          data: error.response.data,
+        } : undefined,
+      });
+      
+      // Re-throw with better error message if needed
+      if (!error?.message && error?.response?.data) {
+        const apiError = new Error(error.response.data.message || error.response.data.error || 'Failed to send message');
+        (apiError as any).response = error.response;
+        throw apiError;
+      }
+      
       throw error;
     }
   }

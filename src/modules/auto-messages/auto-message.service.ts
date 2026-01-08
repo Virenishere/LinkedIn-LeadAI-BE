@@ -103,7 +103,7 @@ class AutoMessageService {
       try {
         // Use the existing sendMessage service
         await messagesService.sendMessage({
-          chatId: connection.conversationId,
+          messageId: connection.conversationId,
           message,
           tenantId,
         });
@@ -148,7 +148,7 @@ class AutoMessageService {
 
     // Use the existing sendMessage service
     const result = await messagesService.sendMessage({
-      chatId: params.conversationId,
+      messageId: params.conversationId,
       message: params.message,
       tenantId: params.tenantId,
     });
