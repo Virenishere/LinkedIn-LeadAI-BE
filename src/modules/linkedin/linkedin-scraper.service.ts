@@ -622,9 +622,9 @@ export class LinkedInSalesNavigatorScraper {
     }
   }
 
-  /* ================= STORE ================= */
+  /* ================= STORE (Step 2 Enhanced) ================= */
   private async store(filters: SalesNavFilters, prospects: any[]) {
-    console.log(`💾 Storing ${prospects.length} prospects...`);
+    console.log(`💾 Storing ${prospects.length} prospects with Step 2 logic...`);
     let created = 0;
     let skipped = 0;
 
@@ -641,17 +641,44 @@ export class LinkedInSalesNavigatorScraper {
 
       // Get LinkedIn ID from new structure or legacy structure
       const linkedInId = p.public_identifier || p.linkedInId || p.id || null;
+      
+      // Step 2: Extract Sales Nav ID
+      const salesNavId = p.fsd_profile_id || p.sales_nav_id || 
+                        (p.id?.startsWith?.('ACo') || p.id?.startsWith?.('ACw') ? p.id : null);
+      
+      // Step 2: Extract Attendee ID if available
+      const attendeeId = p.attendee_id || p.attendeeId || null;
 
       // Get name fields from new structure or legacy structure
       const firstName = p.first_name || p.firstName || 'Unknown';
       const lastName = p.last_name || p.lastName || 'Unknown';
       const fullName = p.name || p.fullName || `${firstName} ${lastName}`.trim();
 
-      // Check if prospect already exists
+      // ============================================================
+      // Step 2: Enhanced Duplicate Checking
+      // Check by: URL, LinkedIn ID, Sales Nav ID, Attendee ID, Full Name
+      // ============================================================
+      const duplicateConditions: any[] = [
+        { linkedInUrl: linkedInUrl },
+      ];
+
+      if (linkedInId) {
+        duplicateConditions.push({ linkedInId: linkedInId });
+      }
+      if (salesNavId) {
+        duplicateConditions.push({ salesNavId: salesNavId });
+      }
+      if (attendeeId) {
+        duplicateConditions.push({ attendeeId: attendeeId });
+      }
+      if (fullName && fullName !== 'Unknown') {
+        duplicateConditions.push({ fullName: { equals: fullName, mode: 'insensitive' } });
+      }
+
       const exists = await prisma.prospect.findFirst({
         where: {
           tenantId: filters.tenantId,
-          linkedInUrl: linkedInUrl,
+          OR: duplicateConditions,
         },
       });
 
@@ -660,18 +687,38 @@ export class LinkedInSalesNavigatorScraper {
         continue;
       }
 
+      // ============================================================
+      // Step 2: Open Profile Workflow Logic
+      // ============================================================
+      const isOpenProfile = p.open_profile === true || p.openProfile === true || 
+                           p.openInmail === true || p.open_inmail === true;
+      
+      // Status based on Open Profile
+      const prospectStatus = isOpenProfile ? 'OPEN_PROFILE' : 'IN_PIPELINE';
+      const getRequestValue = isOpenProfile ? 'Done' : 'Null';
+
       await prisma.prospect.create({
         data: {
           tenantId: filters.tenantId,
           linkedInAccountId: filters.accountId,
           linkedInUrl: linkedInUrl,
           linkedInId: linkedInId,
+          salesNavId: salesNavId,
+          attendeeId: attendeeId,
           firstName: firstName,
           lastName: lastName,
           fullName: fullName,
           headline: p.headline || null,
           location: p.location || null,
-          status: 'SCRAPED' as ProspectStatus,
+          summary: p.summary || null,
+          jobDescription: p.job_description || p.current_positions?.[0]?.description || null,
+          // Step 2: Pipeline & Channel Tracking
+          channel: 'Linkedin',
+          isOpenProfile: isOpenProfile,
+          getRequest: getRequestValue,
+          emailVerified: 'Not yet',
+          importFromUnipile: false,
+          status: prospectStatus as ProspectStatus,
           source: 'SALES_NAV_PLAYWRIGHT',
           tags: [],
           painPoints: [],
@@ -679,9 +726,11 @@ export class LinkedInSalesNavigatorScraper {
         },
       });
       created++;
+      
+      console.log(`✅ Created: ${fullName} | OpenProfile: ${isOpenProfile} | Status: ${prospectStatus}`);
     }
 
-    console.log(`✅ Created: ${created}, Skipped: ${skipped}`);
+    console.log(`📊 Summary: Created: ${created}, Skipped: ${skipped}`);
   }
 
   /* ================= CLEANUP ================= */

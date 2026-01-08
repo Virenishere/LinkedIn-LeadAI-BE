@@ -20,6 +20,8 @@ interface SearchFilters {
 interface ScrapedProfile {
   linkedInUrl: string;
   linkedInId?: string;
+  salesNavId?: string;      // Step 2: Sales Navigator specific ID
+  attendeeId?: string;      // Step 2: Unique identifier for duplicate checking
   firstName: string;
   lastName: string;
   fullName: string;
@@ -28,6 +30,9 @@ interface ScrapedProfile {
   company?: string;
   position?: string;
   avatarUrl?: string;
+  summary?: string;         // Step 2: Profile summary
+  jobDescription?: string;  // Step 2: Job description
+  isOpenProfile?: boolean;  // Step 2: Open Profile status (free InMail)
 }
 
 class ScraperService {
@@ -553,6 +558,7 @@ class ScraperService {
 
   /**
    * Transform Unipile API results to ScrapedProfile format
+   * Enhanced for Step 2: Extracts salesNavId, attendeeId, isOpenProfile, summary, jobDescription
    */
   private transformUnipileResults(results: any[]): ScrapedProfile[] {
     const profiles: ScrapedProfile[] = [];
@@ -571,10 +577,38 @@ class ScraperService {
       
       if (!firstName.trim() && !lastName.trim()) continue;
 
+      // ============================================================
+      // Step 2: Extract additional fields for pipeline tracking
+      // ============================================================
+      
+      // Sales Nav ID - extract from various possible fields
+      const salesNavId = profile.fsd_profile_id || 
+                        profile.sales_nav_id || 
+                        profile.salesNavId ||
+                        (profile.id?.startsWith?.('ACo') || profile.id?.startsWith?.('ACw') ? profile.id : null);
+      
+      // Attendee ID - may come from event data or be generated
+      const attendeeId = profile.attendee_id || profile.attendeeId || null;
+      
+      // Open Profile status - check for openProfile, open_profile, or openInmail flags
+      const isOpenProfile = profile.openProfile === true || 
+                           profile.open_profile === true || 
+                           profile.openInmail === true ||
+                           profile.open_inmail === true ||
+                           profile.is_open_profile === true;
+
       profiles.push({
         linkedInUrl: linkedInUrl.startsWith('http') ? linkedInUrl : `https://${linkedInUrl}`,
         // Check multiple possible URN fields from different API response formats
         linkedInId: profile.member_urn || profile.urn_id || profile.linkedin_id || profile.id,
+        // Step 2: New fields
+        salesNavId: salesNavId,
+        attendeeId: attendeeId,
+        isOpenProfile: isOpenProfile,
+        summary: profile.summary || profile.profile_summary || profile.about || null,
+        jobDescription: profile.job_description || profile.current_job_description || 
+                       profile.current_positions?.[0]?.description || null,
+        // Standard fields
         firstName: firstName || 'Unknown',
         lastName: lastName || 'Unknown',
         fullName: profile.full_name || profile.name || `${firstName} ${lastName}`.trim() || 'Unknown',
@@ -590,12 +624,14 @@ class ScraperService {
   }
 
   /**
-   * Store prospects with deduplication
+   * Store prospects with enhanced deduplication (Step 2)
+   * Checks: attendee_id, Sales Nav ID, LinkedIn URL, LinkedIn ID, AND Full Name
    */
   private async storeProspects(
     tenantId: string,
     linkedInAccountId: string,
-    profiles: ScrapedProfile[]
+    profiles: ScrapedProfile[],
+    source: string = 'SALES_NAVIGATOR'
   ) {
     let created = 0;
     let duplicates = 0;
@@ -612,38 +648,91 @@ class ScraperService {
           normalizedUrl = `https://${normalizedUrl}`;
         }
 
+        const fullName = profile.fullName || `${profile.firstName} ${profile.lastName}`.trim();
+
+        // ============================================================
+        // Step 2: Enhanced Duplicate Checking
+        // Check by: attendee_id, Sales Nav ID, LinkedIn URL, LinkedIn ID, Full Name
+        // ============================================================
+        const duplicateConditions: any[] = [
+          { linkedInUrl: normalizedUrl },
+        ];
+
+        // Check by LinkedIn ID if available
+        if (profile.linkedInId) {
+          duplicateConditions.push({ linkedInId: profile.linkedInId });
+        }
+
+        // Check by Sales Nav ID if available
+        if (profile.salesNavId) {
+          duplicateConditions.push({ salesNavId: profile.salesNavId });
+        }
+
+        // Check by Attendee ID if available
+        if (profile.attendeeId) {
+          duplicateConditions.push({ attendeeId: profile.attendeeId });
+        }
+
+        // Check by Full Name (case-insensitive match)
+        if (fullName && fullName !== 'Unknown') {
+          duplicateConditions.push({ fullName: { equals: fullName, mode: 'insensitive' } });
+        }
+
         const existing = await prisma.prospect.findFirst({
           where: {
             tenantId,
-            OR: [
-              { linkedInUrl: normalizedUrl },
-              ...(profile.linkedInId ? [{ linkedInId: profile.linkedInId }] : []),
-            ],
+            OR: duplicateConditions,
           },
         });
 
         if (existing) {
           duplicates++;
           prospects.push(existing);
+          console.log(`[storeProspects] ⏭️ Skipping duplicate: ${fullName} (matched existing prospect)`);
           continue;
         }
+
+        // ============================================================
+        // Step 2: Open Profile Workflow Logic
+        // Open Profile = True  → Status: OPEN_PROFILE, getRequest: "Done"
+        // Open Profile = False → Status: IN_PIPELINE, getRequest: "Null"
+        // ============================================================
+        const isOpenProfile = profile.isOpenProfile === true;
+        
+        // Determine status based on Open Profile
+        // Open profiles go to InMail flow, closed profiles go to Connection Request flow
+        const prospectStatus = isOpenProfile ? 'OPEN_PROFILE' : 'IN_PIPELINE';
+        
+        // getRequest: "Done" if open profile (already enriched), "Null" if closed (needs enrichment)
+        const getRequestValue = isOpenProfile ? 'Done' : 'Null';
 
         const prospect = await prisma.prospect.create({
           data: {
             linkedInUrl: normalizedUrl,
             linkedInId: profile.linkedInId || null,
+            salesNavId: profile.salesNavId || null,
+            attendeeId: profile.attendeeId || null,
             firstName: profile.firstName.trim(),
             lastName: profile.lastName.trim(),
-            fullName: profile.fullName || `${profile.firstName} ${profile.lastName}`.trim(),
+            fullName: fullName,
             headline: profile.headline || null,
             location: profile.location || null,
             company: profile.company || null,
             position: profile.position || null,
             avatarUrl: profile.avatarUrl || null,
+            summary: profile.summary || null,
+            jobDescription: profile.jobDescription || null,
+            // Step 2: Pipeline & Channel Tracking
+            channel: 'Linkedin',
+            isOpenProfile: isOpenProfile,
+            getRequest: getRequestValue,
+            emailVerified: 'Not yet',
+            importFromUnipile: false,
+            // Status based on Open Profile
+            status: prospectStatus as ProspectStatus,
+            source: source,
             tenantId,
             linkedInAccountId,
-            status: 'SCRAPED' as ProspectStatus,
-            source: 'SALES_NAVIGATOR',
             tags: [],
             painPoints: [],
             interests: [],
@@ -652,11 +741,14 @@ class ScraperService {
 
         created++;
         prospects.push(prospect);
+        
+        console.log(`[storeProspects] ✅ Created: ${fullName} | OpenProfile: ${isOpenProfile} | Status: ${prospectStatus}`);
       } catch (error: any) {
-        console.error(`Error storing prospect ${profile.fullName}:`, error.message);
+        console.error(`[storeProspects] ❌ Error storing prospect ${profile.fullName}:`, error.message);
       }
     }
 
+    console.log(`[storeProspects] 📊 Summary: Created ${created}, Duplicates ${duplicates}`);
     return { created, duplicates, prospects };
   }
 }
