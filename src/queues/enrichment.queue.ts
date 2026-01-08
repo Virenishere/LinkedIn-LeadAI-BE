@@ -6,6 +6,9 @@ import { redisConnection } from '../config/redis.js';
  * Handles AI-powered prospect enrichment jobs
  */
 
+// Track if Redis error has been logged to avoid spam
+let enrichmentQueueErrorLogged = false;
+
 export const enrichmentQueue = new Queue('enrichment', {
   connection: redisConnection,
   defaultJobOptions: {
@@ -25,6 +28,19 @@ export const enrichmentQueue = new Queue('enrichment', {
   },
 });
 
-// Log queue events (commented out due to TypeScript issues with BullMQ event types)
+// Handle queue errors silently for Redis connection issues
+enrichmentQueue.on('error', (err: any) => {
+  const isRedisError = err.code === 'ECONNREFUSED' || 
+                       err.message?.includes('ECONNREFUSED') ||
+                       err.name === 'AggregateError';
+  if (isRedisError) {
+    if (!enrichmentQueueErrorLogged) {
+      console.error('[Enrichment Queue] Redis not available - queue operations will fail until Redis is connected');
+      enrichmentQueueErrorLogged = true;
+    }
+  } else {
+    console.error('[Enrichment Queue] Error:', err);
+  }
+});
 
 export default enrichmentQueue;

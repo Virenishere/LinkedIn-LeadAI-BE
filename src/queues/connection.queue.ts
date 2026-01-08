@@ -6,6 +6,9 @@ import { redisConnection } from '../config/redis.js';
  * Handles LinkedIn connection request jobs with rate limiting
  */
 
+// Track if Redis error has been logged to avoid spam
+let connectionQueueErrorLogged = false;
+
 export const connectionQueue = new Queue('connection', {
   connection: redisConnection,
   defaultJobOptions: {
@@ -25,7 +28,19 @@ export const connectionQueue = new Queue('connection', {
   },
 });
 
-// Log queue events (commented out due to TypeScript issues with BullMQ event types)
-// These will work at runtime but TypeScript types are not fully compatible
+// Handle queue errors silently for Redis connection issues
+connectionQueue.on('error', (err: any) => {
+  const isRedisError = err.code === 'ECONNREFUSED' || 
+                       err.message?.includes('ECONNREFUSED') ||
+                       err.name === 'AggregateError';
+  if (isRedisError) {
+    if (!connectionQueueErrorLogged) {
+      console.error('[Connection Queue] Redis not available - queue operations will fail until Redis is connected');
+      connectionQueueErrorLogged = true;
+    }
+  } else {
+    console.error('[Connection Queue] Error:', err);
+  }
+});
 
 export default connectionQueue;

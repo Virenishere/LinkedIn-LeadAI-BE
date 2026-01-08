@@ -46,16 +46,18 @@ searchAutomationWorker.on('failed', (job, err) => {
   console.error(`[Search Automation Worker] Job ${job?.id} failed:`, err);
 });
 
-searchAutomationWorker.on('error', (err) => {
+searchAutomationWorker.on('error', (err: any) => {
   // Only log Redis connection errors once
-  const isRedisError = err.message?.includes('ECONNREFUSED') || 
+  const isRedisError = err.code === 'ECONNREFUSED' || 
+                       err.message?.includes('ECONNREFUSED') ||
                        err.message?.includes('Redis') ||
-                       err.message?.includes('connect');
+                       err.name === 'AggregateError';
   if (isRedisError) {
     if (!searchWorkerErrorLogged) {
-      console.error('[Search Automation Worker] Redis connection error (logging once):', err.message);
+      console.error('[Search Automation Worker] Redis connection error - will retry silently');
       searchWorkerErrorLogged = true;
     }
+    // Silently ignore subsequent Redis errors
   } else {
     // Log non-Redis errors normally
     console.error('[Search Automation Worker] Worker error:', err);

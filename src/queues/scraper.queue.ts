@@ -6,6 +6,9 @@ import { redisConnection } from '../config/redis.js';
  * Handles LinkedIn Sales Navigator scraping jobs
  */
 
+// Track if Redis error has been logged to avoid spam
+let scraperQueueErrorLogged = false;
+
 export const scraperQueue = new Queue('scraper', {
   connection: redisConnection,
   defaultJobOptions: {
@@ -25,22 +28,19 @@ export const scraperQueue = new Queue('scraper', {
   },
 });
 
-// Log queue events (commented out due to TypeScript issues with BullMQ event types)
-// These will work at runtime but TypeScript types are not fully compatible
-// scraperQueue.on('waiting', (job: any) => {
-//   console.log(`[Scraper Queue] Job ${job.id} is waiting`);
-// });
-
-// scraperQueue.on('active', (job: any) => {
-//   console.log(`[Scraper Queue] Job ${job.id} is active`);
-// });
-
-// scraperQueue.on('completed', (job: any) => {
-//   console.log(`[Scraper Queue] Job ${job.id} completed`);
-// });
-
-// scraperQueue.on('failed', (job: any, err: any) => {
-//   console.error(`[Scraper Queue] Job ${job?.id} failed:`, err);
-// });
+// Handle queue errors silently for Redis connection issues
+scraperQueue.on('error', (err: any) => {
+  const isRedisError = err.code === 'ECONNREFUSED' || 
+                       err.message?.includes('ECONNREFUSED') ||
+                       err.name === 'AggregateError';
+  if (isRedisError) {
+    if (!scraperQueueErrorLogged) {
+      console.error('[Scraper Queue] Redis not available - queue operations will fail until Redis is connected');
+      scraperQueueErrorLogged = true;
+    }
+  } else {
+    console.error('[Scraper Queue] Error:', err);
+  }
+});
 
 export default scraperQueue;

@@ -60,16 +60,18 @@ connectionWorker.on('failed', (job, err) => {
   console.error(`[Connection Worker] Job ${job?.id} failed:`, err.message);
 });
 
-connectionWorker.on('error', (err) => {
+connectionWorker.on('error', (err: any) => {
   // Only log Redis connection errors once
-  const isRedisError = err.message?.includes('ECONNREFUSED') || 
+  const isRedisError = err.code === 'ECONNREFUSED' || 
+                       err.message?.includes('ECONNREFUSED') ||
                        err.message?.includes('Redis') ||
-                       err.message?.includes('connect');
+                       err.name === 'AggregateError';
   if (isRedisError) {
     if (!connectionWorkerErrorLogged) {
-      console.error('[Connection Worker] Redis connection error (logging once):', err.message);
+      console.error('[Connection Worker] Redis connection error - will retry silently');
       connectionWorkerErrorLogged = true;
     }
+    // Silently ignore subsequent Redis errors
   } else {
     console.error('[Connection Worker] Worker error:', err);
   }

@@ -53,16 +53,18 @@ enrichmentWorker.on('failed', (job, err) => {
   console.error(`[Enrichment Worker] Job ${job?.id} failed:`, err.message);
 });
 
-enrichmentWorker.on('error', (err) => {
+enrichmentWorker.on('error', (err: any) => {
   // Only log Redis connection errors once
-  const isRedisError = err.message?.includes('ECONNREFUSED') || 
+  const isRedisError = err.code === 'ECONNREFUSED' || 
+                       err.message?.includes('ECONNREFUSED') ||
                        err.message?.includes('Redis') ||
-                       err.message?.includes('connect');
+                       err.name === 'AggregateError';
   if (isRedisError) {
     if (!enrichmentWorkerErrorLogged) {
-      console.error('[Enrichment Worker] Redis connection error (logging once):', err.message);
+      console.error('[Enrichment Worker] Redis connection error - will retry silently');
       enrichmentWorkerErrorLogged = true;
     }
+    // Silently ignore subsequent Redis errors
   } else {
     console.error('[Enrichment Worker] Worker error:', err);
   }

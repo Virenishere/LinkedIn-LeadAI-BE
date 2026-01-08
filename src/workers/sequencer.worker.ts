@@ -70,16 +70,18 @@ sequencerWorker.on('failed', (job, err) => {
   console.error(`[Sequencer Worker] Job ${job?.id} failed:`, err.message);
 });
 
-sequencerWorker.on('error', (err) => {
+sequencerWorker.on('error', (err: any) => {
   // Only log Redis connection errors once
-  const isRedisError = err.message?.includes('ECONNREFUSED') || 
+  const isRedisError = err.code === 'ECONNREFUSED' || 
+                       err.message?.includes('ECONNREFUSED') ||
                        err.message?.includes('Redis') ||
-                       err.message?.includes('connect');
+                       err.name === 'AggregateError';
   if (isRedisError) {
     if (!sequencerWorkerErrorLogged) {
-      console.error('[Sequencer Worker] Redis connection error (logging once):', err.message);
+      console.error('[Sequencer Worker] Redis connection error - will retry silently');
       sequencerWorkerErrorLogged = true;
     }
+    // Silently ignore subsequent Redis errors
   } else {
     console.error('[Sequencer Worker] Worker error:', err);
   }

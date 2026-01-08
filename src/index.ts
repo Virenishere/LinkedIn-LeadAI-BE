@@ -7,6 +7,47 @@ import { limiter } from './middlewares/rateLimit.middleware.js';
 import cors from 'cors';
 import cookieParser from 'cookie-parser';
 
+// Global error tracking to prevent log spam
+let globalRedisErrorLogged = false;
+
+// Handle unhandled rejections (catches Redis connection errors from ioredis/BullMQ)
+process.on('unhandledRejection', (reason: any) => {
+  const isRedisError = reason?.code === 'ECONNREFUSED' || 
+                       reason?.message?.includes('ECONNREFUSED') ||
+                       reason?.name === 'AggregateError' ||
+                       reason?.message?.includes('Redis');
+  
+  if (isRedisError) {
+    if (!globalRedisErrorLogged) {
+      console.error('⚠️ Redis is not available. BullMQ workers and queues will not function.');
+      console.error('   Start Redis to enable background job processing.');
+      globalRedisErrorLogged = true;
+    }
+    // Don't exit - allow app to continue without Redis
+  } else {
+    console.error('Unhandled Rejection:', reason);
+  }
+});
+
+// Handle uncaught exceptions similarly
+process.on('uncaughtException', (error: any) => {
+  const isRedisError = error?.code === 'ECONNREFUSED' || 
+                       error?.message?.includes('ECONNREFUSED') ||
+                       error?.name === 'AggregateError' ||
+                       error?.message?.includes('Redis');
+  
+  if (isRedisError) {
+    if (!globalRedisErrorLogged) {
+      console.error('⚠️ Redis connection error. Background jobs disabled.');
+      globalRedisErrorLogged = true;
+    }
+    // Don't exit for Redis errors
+  } else {
+    console.error('Uncaught Exception:', error);
+    process.exit(1);
+  }
+});
+
 // ✅ START BULLMQ WORKERS
 import './workers/index.js';
 

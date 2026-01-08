@@ -6,6 +6,9 @@ import { redisConnection } from '../config/redis.js';
  * Handles message sending with scheduling
  */
 
+// Track if Redis error has been logged to avoid spam
+let messageQueueErrorLogged = false;
+
 export const messageQueue = new Queue('message', {
   connection: redisConnection,
   defaultJobOptions: {
@@ -25,6 +28,19 @@ export const messageQueue = new Queue('message', {
   },
 });
 
-// Log queue events (commented out due to TypeScript issues with BullMQ event types)
+// Handle queue errors silently for Redis connection issues
+messageQueue.on('error', (err: any) => {
+  const isRedisError = err.code === 'ECONNREFUSED' || 
+                       err.message?.includes('ECONNREFUSED') ||
+                       err.name === 'AggregateError';
+  if (isRedisError) {
+    if (!messageQueueErrorLogged) {
+      console.error('[Message Queue] Redis not available - queue operations will fail until Redis is connected');
+      messageQueueErrorLogged = true;
+    }
+  } else {
+    console.error('[Message Queue] Error:', err);
+  }
+});
 
 export default messageQueue;

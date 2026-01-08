@@ -41,16 +41,18 @@ scraperWorker.on('failed', (job, err) => {
   console.error(`[Scraper Worker] Job ${job?.id} failed:`, err.message);
 });
 
-scraperWorker.on('error', (err) => {
+scraperWorker.on('error', (err: any) => {
   // Only log Redis connection errors once
-  const isRedisError = err.message?.includes('ECONNREFUSED') || 
+  const isRedisError = err.code === 'ECONNREFUSED' || 
+                       err.message?.includes('ECONNREFUSED') ||
                        err.message?.includes('Redis') ||
-                       err.message?.includes('connect');
+                       err.name === 'AggregateError';
   if (isRedisError) {
     if (!scraperWorkerErrorLogged) {
-      console.error('[Scraper Worker] Redis connection error (logging once):', err.message);
+      console.error('[Scraper Worker] Redis connection error - will retry silently');
       scraperWorkerErrorLogged = true;
     }
+    // Silently ignore subsequent Redis errors
   } else {
     // Log non-Redis errors normally
     console.error('[Scraper Worker] Worker error:', err);

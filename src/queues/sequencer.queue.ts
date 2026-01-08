@@ -6,6 +6,9 @@ import { redisConnection } from '../config/redis.js';
  * Handles message sequencing and follow-ups (Message 1 → 2 → 3)
  */
 
+// Track if Redis error has been logged to avoid spam
+let sequencerQueueErrorLogged = false;
+
 export const sequencerQueue = new Queue('sequencer', {
   connection: redisConnection,
   defaultJobOptions: {
@@ -25,6 +28,19 @@ export const sequencerQueue = new Queue('sequencer', {
   },
 });
 
-// Log queue events (commented out due to TypeScript issues with BullMQ event types)
+// Handle queue errors silently for Redis connection issues
+sequencerQueue.on('error', (err: any) => {
+  const isRedisError = err.code === 'ECONNREFUSED' || 
+                       err.message?.includes('ECONNREFUSED') ||
+                       err.name === 'AggregateError';
+  if (isRedisError) {
+    if (!sequencerQueueErrorLogged) {
+      console.error('[Sequencer Queue] Redis not available - queue operations will fail until Redis is connected');
+      sequencerQueueErrorLogged = true;
+    }
+  } else {
+    console.error('[Sequencer Queue] Error:', err);
+  }
+});
 
 export default sequencerQueue;
