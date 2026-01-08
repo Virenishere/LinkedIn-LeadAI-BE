@@ -125,29 +125,88 @@ class UnipileWebhookService {
       return;
     }
 
-    // Find prospect by LinkedIn profile
-    const senderProfileUrl = message.sender?.profile_url || message.from?.profile_url;
-    const senderLinkedInId = message.sender?.linkedin_id || message.from?.linkedin_id;
+    // Extract sender info from various possible locations in the webhook payload
+    const senderProfileUrl = message.sender?.profile_url || message.sender?.attendee_profile_url || 
+                            message.from?.profile_url || message.attendees?.[0]?.attendee_profile_url;
+    const senderLinkedInId = message.sender?.linkedin_id || message.sender?.attendee_provider_id ||
+                            message.from?.linkedin_id || message.attendees?.[0]?.attendee_provider_id;
+    const senderName = message.sender?.name || message.sender?.attendee_name || 
+                      message.from?.name || message.attendees?.[0]?.attendee_name || 'Unknown';
+    const chatId = message.chat_id || message.thread_id || message.conversation_id;
 
-    const prospect = await prisma.prospect.findFirst({
+    console.log(`📨 [Step 1] Processing message from: ${senderName}`, {
+      senderProfileUrl,
+      senderLinkedInId,
+      chatId,
+      accountId,
+    });
+
+    // Find prospect by LinkedIn profile, chat ID, or LinkedIn ID
+    let prospect = await prisma.prospect.findFirst({
       where: {
         linkedInAccountId: linkedInAccount.id,
         OR: [
-          { linkedInUrl: senderProfileUrl },
+          ...(senderProfileUrl ? [{ linkedInUrl: senderProfileUrl }] : []),
           ...(senderLinkedInId ? [{ linkedInId: senderLinkedInId }] : []),
+          ...(chatId ? [{ chatId }] : []),
         ],
       },
     });
 
+    // ✅ STEP 1 FIX: Auto-create prospect if not found
     if (!prospect) {
-      console.log('Prospect not found for incoming message');
-      return;
+      console.log(`📝 [Step 1] Prospect not found, creating new prospect for: ${senderName}`);
+      
+      try {
+        // Create a new prospect for this message sender
+        prospect = await prisma.prospect.create({
+          data: {
+            tenantId: linkedInAccount.tenantId,
+            linkedInAccountId: linkedInAccount.id,
+            linkedInUrl: senderProfileUrl || `https://linkedin.com/in/${senderLinkedInId || 'unknown'}`,
+            linkedInId: senderLinkedInId || undefined,
+            firstName: senderName.split(' ')[0] || 'Unknown',
+            lastName: senderName.split(' ').slice(1).join(' ') || '',
+            fullName: senderName,
+            headline: message.sender?.occupation || message.sender?.attendee_specifics?.occupation || undefined,
+            status: 'REPLIED' as ProspectStatus,
+            chatId,
+            source: 'WEBHOOK_MESSAGE', // Mark source as from webhook
+            hasReplied: true,
+            repliedAt: new Date(),
+            connectionAcceptedAt: new Date(), // Assume connected if they can message
+            // Initialize tracking fields
+            messagesSentCount: 0,
+            messagesReceivedCount: 0,
+            totalMessageCount: 0,
+          },
+        });
+        
+        console.log(`✅ [Step 1] Created new prospect: ${prospect.fullName} (ID: ${prospect.id})`);
+      } catch (createError: any) {
+        // Handle unique constraint violation - prospect might exist with different identifier
+        if (createError.code === 'P2002') {
+          console.log(`⚠️ [Step 1] Prospect already exists (unique constraint), trying to find again...`);
+          prospect = await prisma.prospect.findFirst({
+            where: {
+              tenantId: linkedInAccount.tenantId,
+              OR: [
+                ...(senderProfileUrl ? [{ linkedInUrl: senderProfileUrl }] : []),
+                ...(chatId ? [{ chatId }] : []),
+              ],
+            },
+          });
+        }
+        
+        if (!prospect) {
+          console.error(`❌ [Step 1] Failed to create prospect:`, createError.message);
+          return;
+        }
+      }
     }
 
     // Extract message details
     const messageText = message.text || message.body || message.content || '';
-    const chatId = message.chat_id || message.thread_id || message.conversation_id;
-    const senderName = message.sender?.name || message.from?.name || 'Unknown';
     const messageId = message.id || message.message_id || `msg_${Date.now()}`;
     const timestamp = message.timestamp || event.timestamp || new Date().toISOString();
     
