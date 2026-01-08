@@ -1,5 +1,5 @@
 import { Worker, Job } from 'bullmq';
-import { redisConnection } from '../config/redis.js';
+import { redisConnection, onRedisConnected } from '../config/redis.js';
 import { prisma } from '../db/prisma/client.js';
 import { unipile } from '../config/unipile.js';
 import type { MessageStatus, ProspectStatus } from '../types/prisma.js';
@@ -8,6 +8,9 @@ import type { MessageStatus, ProspectStatus } from '../types/prisma.js';
  * Message Worker
  * Processes message sending jobs
  */
+
+// Track if Redis error has been logged to avoid spam
+let messageWorkerErrorLogged = false;
 
 interface MessageJob {
   messageId: string;
@@ -189,7 +192,24 @@ messageWorker.on('failed', (job, err) => {
 });
 
 messageWorker.on('error', (err) => {
-  console.error('[Message Worker] Worker error:', err);
+  // Only log Redis connection errors once
+  const isRedisError = err.message?.includes('ECONNREFUSED') || 
+                       err.message?.includes('Redis') ||
+                       err.message?.includes('connect');
+  if (isRedisError) {
+    if (!messageWorkerErrorLogged) {
+      console.error('[Message Worker] Redis connection error (logging once):', err.message);
+      messageWorkerErrorLogged = true;
+    }
+  } else {
+    console.error('[Message Worker] Worker error:', err);
+  }
+});
+
+// Reset error flag when worker is ready
+messageWorker.on('ready', () => {
+  messageWorkerErrorLogged = false;
+  onRedisConnected();
 });
 
 console.log('✅ Message Worker started');

@@ -1,11 +1,14 @@
 import { Worker, Job } from 'bullmq';
-import { redisConnection } from '../config/redis.js';
+import { redisConnection, onRedisConnected } from '../config/redis.js';
 import { sequencerService } from '../modules/sequencer/sequencer.service.js';
 
 /**
  * Sequencer Worker
  * Processes message sequencing jobs and checks for replies
  */
+
+// Track if Redis error has been logged to avoid spam
+let sequencerWorkerErrorLogged = false;
 
 interface SequencerJob {
   prospectId: string;
@@ -68,7 +71,24 @@ sequencerWorker.on('failed', (job, err) => {
 });
 
 sequencerWorker.on('error', (err) => {
-  console.error('[Sequencer Worker] Worker error:', err);
+  // Only log Redis connection errors once
+  const isRedisError = err.message?.includes('ECONNREFUSED') || 
+                       err.message?.includes('Redis') ||
+                       err.message?.includes('connect');
+  if (isRedisError) {
+    if (!sequencerWorkerErrorLogged) {
+      console.error('[Sequencer Worker] Redis connection error (logging once):', err.message);
+      sequencerWorkerErrorLogged = true;
+    }
+  } else {
+    console.error('[Sequencer Worker] Worker error:', err);
+  }
+});
+
+// Reset error flag when worker is ready
+sequencerWorker.on('ready', () => {
+  sequencerWorkerErrorLogged = false;
+  onRedisConnected();
 });
 
 console.log('✅ Sequencer Worker started');

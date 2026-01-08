@@ -1,11 +1,14 @@
 import { Worker, Job } from 'bullmq';
-import { redisConnection } from '../config/redis.js';
+import { redisConnection, onRedisConnected } from '../config/redis.js';
 import { aiService } from '../modules/ai/ai.service.js';
 
 /**
  * Enrichment Worker
  * Processes AI-powered prospect enrichment jobs
  */
+
+// Track if Redis error has been logged to avoid spam
+let enrichmentWorkerErrorLogged = false;
 
 interface EnrichmentJob {
   prospectId: string;
@@ -51,7 +54,24 @@ enrichmentWorker.on('failed', (job, err) => {
 });
 
 enrichmentWorker.on('error', (err) => {
-  console.error('[Enrichment Worker] Worker error:', err);
+  // Only log Redis connection errors once
+  const isRedisError = err.message?.includes('ECONNREFUSED') || 
+                       err.message?.includes('Redis') ||
+                       err.message?.includes('connect');
+  if (isRedisError) {
+    if (!enrichmentWorkerErrorLogged) {
+      console.error('[Enrichment Worker] Redis connection error (logging once):', err.message);
+      enrichmentWorkerErrorLogged = true;
+    }
+  } else {
+    console.error('[Enrichment Worker] Worker error:', err);
+  }
+});
+
+// Reset error flag when worker is ready
+enrichmentWorker.on('ready', () => {
+  enrichmentWorkerErrorLogged = false;
+  onRedisConnected();
 });
 
 console.log('✅ Enrichment Worker started');

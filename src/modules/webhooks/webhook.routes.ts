@@ -373,4 +373,51 @@ router.delete('/unipile/cleanup', authenticateToken, async (req: AuthRequest, re
   }
 });
 
+/**
+ * GET /api/v1/webhooks/recent
+ * Get recent webhooks (no auth required - for debugging)
+ * Remove this in production!
+ */
+router.get('/recent', async (req: Request, res: Response) => {
+  try {
+    const limit = Math.min(Number(req.query.limit) || 10, 50);
+    
+    const webhooks = await prisma.webhookEvent.findMany({
+      where: { source: 'UNIPILE' },
+      orderBy: { createdAt: 'desc' },
+      take: limit,
+      select: {
+        id: true,
+        type: true,
+        processed: true,
+        processedAt: true,
+        errorMessage: true,
+        createdAt: true,
+        payload: true,
+      },
+    });
+
+    res.json({
+      success: true,
+      count: webhooks.length,
+      webhooks: webhooks.map(w => ({
+        id: w.id,
+        type: w.type,
+        processed: w.processed,
+        errorMessage: w.errorMessage,
+        createdAt: w.createdAt,
+        account_id: (w.payload as any)?.account_id,
+        event: (w.payload as any)?.event,
+        chat_id: (w.payload as any)?.chat_id,
+        message_preview: (w.payload as any)?.message?.substring(0, 100),
+      })),
+    });
+  } catch (error: any) {
+    res.status(500).json({
+      success: false,
+      error: error.message,
+    });
+  }
+});
+
 export default router;

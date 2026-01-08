@@ -1,11 +1,14 @@
 import { Worker, Job } from 'bullmq';
-import { redisConnection } from '../config/redis.js';
+import { redisConnection, onRedisConnected } from '../config/redis.js';
 import { connectionService } from '../modules/connections/connection.service.js';
 
 /**
  * Connection Worker
  * Processes LinkedIn connection request jobs
  */
+
+// Track if Redis error has been logged to avoid spam
+let connectionWorkerErrorLogged = false;
 
 interface ConnectionJob {
   tenantId: string;
@@ -58,7 +61,24 @@ connectionWorker.on('failed', (job, err) => {
 });
 
 connectionWorker.on('error', (err) => {
-  console.error('[Connection Worker] Worker error:', err);
+  // Only log Redis connection errors once
+  const isRedisError = err.message?.includes('ECONNREFUSED') || 
+                       err.message?.includes('Redis') ||
+                       err.message?.includes('connect');
+  if (isRedisError) {
+    if (!connectionWorkerErrorLogged) {
+      console.error('[Connection Worker] Redis connection error (logging once):', err.message);
+      connectionWorkerErrorLogged = true;
+    }
+  } else {
+    console.error('[Connection Worker] Worker error:', err);
+  }
+});
+
+// Reset error flag when worker is ready
+connectionWorker.on('ready', () => {
+  connectionWorkerErrorLogged = false;
+  onRedisConnected();
 });
 
 console.log('✅ Connection Worker started');

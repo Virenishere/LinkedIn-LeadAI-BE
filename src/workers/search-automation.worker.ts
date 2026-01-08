@@ -1,11 +1,14 @@
 import { Worker } from 'bullmq';
-import { redisConnection } from '../config/redis.js';
+import { redisConnection, onRedisConnected } from '../config/redis.js';
 import { searchAutomationService } from '../modules/linkedin/search-automation.service.js';
 
 /**
  * Search Automation Worker
  * Processes automated search jobs
  */
+
+// Track if Redis error has been logged to avoid spam
+let searchWorkerErrorLogged = false;
 
 export const searchAutomationWorker = new Worker(
   'search-automation',
@@ -44,7 +47,25 @@ searchAutomationWorker.on('failed', (job, err) => {
 });
 
 searchAutomationWorker.on('error', (err) => {
-  console.error('[Search Automation Worker] Worker error:', err);
+  // Only log Redis connection errors once
+  const isRedisError = err.message?.includes('ECONNREFUSED') || 
+                       err.message?.includes('Redis') ||
+                       err.message?.includes('connect');
+  if (isRedisError) {
+    if (!searchWorkerErrorLogged) {
+      console.error('[Search Automation Worker] Redis connection error (logging once):', err.message);
+      searchWorkerErrorLogged = true;
+    }
+  } else {
+    // Log non-Redis errors normally
+    console.error('[Search Automation Worker] Worker error:', err);
+  }
+});
+
+// Reset error flag when worker is ready (Redis connected)
+searchAutomationWorker.on('ready', () => {
+  searchWorkerErrorLogged = false;
+  onRedisConnected();
 });
 
 export default searchAutomationWorker;

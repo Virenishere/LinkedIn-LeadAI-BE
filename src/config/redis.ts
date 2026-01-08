@@ -32,6 +32,10 @@ const parseRedisUrl = (url: string) => {
 
 const redisConfig = parseRedisUrl(redisUrl);
 
+// Track if we've already logged the Redis connection error
+let redisErrorLogged = false;
+let redisConnected = false;
+
 // Create Redis connection for BullMQ
 export const redisConnection: ConnectionOptions = {
   host: redisConfig.host,
@@ -42,14 +46,38 @@ export const redisConnection: ConnectionOptions = {
   enableReadyCheck: true,
   enableOfflineQueue: false,
   retryStrategy: (times: number) => {
-    const delay = Math.min(times * 50, 2000);
+    // Log only once when Redis is not available
+    if (!redisErrorLogged && times === 1) {
+      console.error('❌ Redis connection failed. Retrying in background...');
+      console.error(`   Redis URL: ${redisConfig.host}:${redisConfig.port}`);
+      console.error('   Hint: Start Redis with "docker start redis-server" or "redis-server"');
+      redisErrorLogged = true;
+    }
+    const delay = Math.min(times * 1000, 30000); // Max 30 second delay between retries
     return delay;
   },
 };
 
+// Reset error logged flag when connection is successful
+export function onRedisConnected() {
+  if (!redisConnected) {
+    console.log('✅ Redis connected');
+    redisConnected = true;
+    redisErrorLogged = false; // Reset so we log again if disconnected later
+  }
+}
+
+export function onRedisDisconnected() {
+  if (redisConnected) {
+    console.log('⚠️ Redis disconnected');
+    redisConnected = false;
+  }
+}
+
 // Optional: IORedis instance for direct Redis operations (caching, etc.)
 // Lazy initialization - only creates instance when needed
 let redisInstance: any = null;
+let ioredisErrorLogged = false;
 
 /**
  * Get Redis instance for direct operations
@@ -71,22 +99,29 @@ export async function getRedis() {
       lazyConnect: true,
     });
 
-    // Redis connection event handlers
+    // Redis connection event handlers - log only once
     redisInstance.on('connect', () => {
-      console.log('✅ Redis connected');
+      console.log('✅ Redis (ioredis) connected');
+      ioredisErrorLogged = false;
     });
 
     redisInstance.on('error', (err: Error) => {
-      console.error('❌ Redis connection error:', err);
+      if (!ioredisErrorLogged) {
+        console.error('❌ Redis (ioredis) connection error:', err.message);
+        ioredisErrorLogged = true;
+      }
     });
 
     redisInstance.on('close', () => {
-      console.log('⚠️ Redis connection closed');
+      console.log('⚠️ Redis (ioredis) connection closed');
     });
 
     // Connect to Redis
     redisInstance.connect().catch((err: Error) => {
-      console.error('Failed to connect to Redis:', err);
+      if (!ioredisErrorLogged) {
+        console.error('❌ Failed to connect to Redis (ioredis):', err.message);
+        ioredisErrorLogged = true;
+      }
     });
 
     return redisInstance;

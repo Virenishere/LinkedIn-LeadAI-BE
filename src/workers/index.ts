@@ -4,11 +4,14 @@
  */
 
 import { Worker } from 'bullmq';
-import { redisConnection } from '../config/redis.js';
+import { redisConnection, onRedisConnected, onRedisDisconnected } from '../config/redis.js';
 import { salesNavScraperWorker } from '../modules/scrapper/scrapper.worker.js';
 import { searchAutomationWorker } from './search-automation.worker.js';
 
 console.log('🚀 Starting BullMQ workers...');
+
+// Track if Redis error has been logged for each worker to avoid spam
+let scraperWorkerErrorLogged = false;
 
 // Create scraper worker
 const scraperWorker = new Worker(
@@ -39,7 +42,29 @@ scraperWorker.on('failed', (job, err) => {
 });
 
 scraperWorker.on('error', (err) => {
-  console.error('[Scraper Worker] Worker error:', err);
+  // Only log Redis connection errors once
+  const isRedisError = err.message?.includes('ECONNREFUSED') || 
+                       err.message?.includes('Redis') ||
+                       err.message?.includes('connect');
+  if (isRedisError) {
+    if (!scraperWorkerErrorLogged) {
+      console.error('[Scraper Worker] Redis connection error (logging once):', err.message);
+      scraperWorkerErrorLogged = true;
+    }
+  } else {
+    // Log non-Redis errors normally
+    console.error('[Scraper Worker] Worker error:', err);
+  }
+});
+
+// Reset error flag when worker is ready (Redis connected)
+scraperWorker.on('ready', () => {
+  scraperWorkerErrorLogged = false;
+  onRedisConnected();
+});
+
+scraperWorker.on('closing', () => {
+  onRedisDisconnected();
 });
 
 console.log('✅ Scraper Worker started');
