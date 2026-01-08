@@ -166,7 +166,7 @@ export class BillingController {
               data: {
                 subscriptionStatus: 'ACTIVE',
                 // Adjust this to your actual plan name if needed
-                subscriptionTier: 'PRO',
+                subscriptionTier: 'PROFESSIONAL',
               },
             });
             console.log(

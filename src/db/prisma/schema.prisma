@@ -218,6 +218,17 @@ model Prospect {
   lastMessageAt        DateTime?
   repliedAt            DateTime?
 
+  // LinkedIn Message Tracking (Step 1 Requirements)
+  chatId               String?        // LinkedIn's internal chat identifier
+  linkedinThread       Json?          // Full conversation history as JSON array
+  lastMessageText      String?        @db.Text // Most recent message text
+  messagesSentCount    Int            @default(0) // Counter of messages YOU sent
+  messagesReceivedCount Int           @default(0) // Counter of messages received FROM prospect
+  totalMessageCount    Int            @default(0) // Total messages in thread
+  hasReplied           Boolean        @default(false) // Boolean flag for replied status
+  lastContactedByProspectAt DateTime? // When prospect last contacted us
+  nextFollowUpDate     DateTime?      // Calculated follow-up date based on status
+
   // Campaign Association
   tenantId String
   tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
@@ -244,6 +255,9 @@ model Prospect {
   @@index([campaignId])
   @@index([status])
   @@index([linkedInAccountId])
+  @@index([chatId])
+  @@index([nextFollowUpDate])
+  @@index([hasReplied])
 }
 
 // ============================================================================
@@ -654,6 +668,7 @@ enum ProspectStatus {
   SCRAPED
   ENRICHED
   CONNECTION_PENDING
+  ACCEPTED_REQUEST    // Connection accepted but no message yet
   CONNECTED
   MESSAGE_1_SENT
   MESSAGE_2_SENT
@@ -661,6 +676,12 @@ enum ProspectStatus {
   REPLIED
   NOT_INTERESTED
   BOUNCED
+  // New status types for funnel tracking
+  QUALIFICATION       // In qualification stage - follow up in 2 days
+  LTFU                // Long-term follow-up - follow up in 35 days
+  HOT_LEAD            // Hot lead - follow up in 1 day
+  DQ                  // Disqualified
+  REVIEW              // Needs manual review
 }
 
 enum CampaignStatus {

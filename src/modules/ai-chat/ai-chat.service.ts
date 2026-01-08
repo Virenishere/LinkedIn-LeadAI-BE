@@ -688,7 +688,7 @@ class AIChatService {
         tenantId,
         status: 'CONNECTED',
         connectionAcceptedAt: { not: null },
-        aIChats: {
+        aiChats: {
           none: {
             status: 'ACTIVE',
           },
@@ -709,7 +709,7 @@ class AIChatService {
         const chat = await this.createAIChat({
           prospectId: prospect.id,
           tenantId: prospect.tenantId,
-          linkedInAccountId: prospect.linkedInAccountId,
+          linkedInAccountId: prospect.linkedInAccountId || '',
           initialPrompt: 'Hi, how are you doing?',
           followUpDays: [3, 5, 7],
         });

@@ -1,6 +1,16 @@
 import { Request, Response } from 'express';
 import { prisma } from '../../db/prisma/client.js';
 
+interface AuthRequest extends Omit<Request, 'user'> {
+  user?: {
+    id: string;
+    tenantId: string;
+    role?: string;
+    email?: string;
+    isAdmin?: boolean;
+  };
+}
+
 export async function getProspects(req: Request, res: Response) {
   const tenantId = (req as any).user.tenantId;
 
@@ -13,6 +23,202 @@ export async function getProspects(req: Request, res: Response) {
     success: true,
     data: prospects,
   });
+}
+
+/**
+ * GET /api/v1/prospects/tracking
+ * Get prospects with Step 1 tracking data (message counts, thread, follow-up dates)
+ * This endpoint is specifically for verifying the Step 1 implementation
+ * 
+ * Query params:
+ * - accountId: Filter by specific LinkedIn account
+ * - activeOnly: If true, only show prospects with messages or specific activity
+ */
+export async function getProspectsWithTracking(req: Request, res: Response) {
+  try {
+    const authReq = req as AuthRequest;
+    const { accountId, activeOnly } = req.query;
+    let tenantId = authReq.user?.tenantId;
+
+    // Fallback: Get from user table
+    if (!tenantId && authReq.user?.id) {
+      const user = await prisma.user.findUnique({
+        where: { id: authReq.user.id },
+        select: { tenantId: true },
+      });
+      tenantId = user?.tenantId;
+    }
+
+    // Last resort: Get first active LinkedIn account's tenant
+    if (!tenantId) {
+      const linkedInAccount = await prisma.linkedInAccount.findFirst({
+        where: { isActive: true },
+        select: { tenantId: true },
+      });
+      tenantId = linkedInAccount?.tenantId;
+    }
+
+    if (!tenantId) {
+      return res.json({
+        success: true,
+        data: [],
+        accounts: [],
+        message: 'No tenant found',
+      });
+    }
+
+    // Get all LinkedIn accounts for this tenant (for the dropdown filter)
+    const linkedInAccounts = await prisma.linkedInAccount.findMany({
+      where: { tenantId },
+      select: {
+        id: true,
+        profileName: true,
+        profileUrl: true,
+        isActive: true,
+        status: true,
+      },
+    });
+
+    // Build where clause
+    const whereClause: any = { tenantId };
+    
+    // Filter by specific account if provided
+    if (accountId && typeof accountId === 'string') {
+      whereClause.linkedInAccountId = accountId;
+    }
+
+    // If activeOnly, filter to prospects with actual activity
+    if (activeOnly === 'true') {
+      whereClause.OR = [
+        { totalMessageCount: { gt: 0 } },
+        { hasReplied: true },
+        { chatId: { not: null } },
+        { status: { in: ['REPLIED', 'MESSAGE_1_SENT', 'MESSAGE_2_SENT', 'MESSAGE_3_SENT', 'HOT_LEAD', 'QUALIFICATION', 'LTFU', 'REVIEW'] } },
+      ];
+    }
+
+    // Get prospects with Step 1 tracking fields
+    const prospects = await prisma.prospect.findMany({
+      where: whereClause,
+      select: {
+        id: true,
+        fullName: true,
+        company: true,
+        position: true,
+        linkedInUrl: true,
+        avatarUrl: true,
+        // Connection & Status
+        status: true,
+        connectionAcceptedAt: true,
+        // Step 1 Tracking Fields
+        chatId: true,
+        linkedinThread: true,
+        lastMessageText: true,
+        messagesSentCount: true,
+        messagesReceivedCount: true,
+        totalMessageCount: true,
+        hasReplied: true,
+        lastContactedByProspectAt: true,
+        nextFollowUpDate: true,
+        lastMessageAt: true,
+        repliedAt: true,
+        // LinkedIn Account info
+        linkedInAccountId: true,
+        linkedInAccount: {
+          select: {
+            id: true,
+            profileName: true,
+            profileUrl: true,
+          },
+        },
+        // Timestamps
+        createdAt: true,
+        updatedAt: true,
+      },
+      orderBy: [
+        { hasReplied: 'desc' },
+        { totalMessageCount: 'desc' },
+        { updatedAt: 'desc' },
+      ],
+    });
+
+    // Calculate summary stats
+    const stats = {
+      totalProspects: prospects.length,
+      withReplies: prospects.filter(p => p.hasReplied).length,
+      withMessages: prospects.filter(p => p.totalMessageCount > 0).length,
+      withConversation: prospects.filter(p => p.chatId !== null).length,
+      pendingFollowUp: prospects.filter(p => p.nextFollowUpDate && new Date(p.nextFollowUpDate) <= new Date()).length,
+      byStatus: prospects.reduce((acc, p) => {
+        acc[p.status] = (acc[p.status] || 0) + 1;
+        return acc;
+      }, {} as Record<string, number>),
+      byAccount: prospects.reduce((acc, p) => {
+        const accountName = p.linkedInAccount?.profileName || 'Unknown';
+        acc[accountName] = (acc[accountName] || 0) + 1;
+        return acc;
+      }, {} as Record<string, number>),
+    };
+
+    return res.json({
+      success: true,
+      data: prospects,
+      accounts: linkedInAccounts,
+      stats,
+    });
+  } catch (error: any) {
+    console.error('Error getting prospects with tracking:', error);
+    return res.status(500).json({
+      success: false,
+      error: error.message,
+    });
+  }
+}
+
+/**
+ * GET /api/v1/prospects/:id/thread
+ * Get the full conversation thread for a specific prospect
+ */
+export async function getProspectThread(req: Request, res: Response) {
+  try {
+    const { id } = req.params;
+
+    const prospect = await prisma.prospect.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        fullName: true,
+        chatId: true,
+        linkedinThread: true,
+        lastMessageText: true,
+        messagesSentCount: true,
+        messagesReceivedCount: true,
+        totalMessageCount: true,
+        hasReplied: true,
+        lastContactedByProspectAt: true,
+        nextFollowUpDate: true,
+        status: true,
+      },
+    });
+
+    if (!prospect) {
+      return res.status(404).json({
+        success: false,
+        message: 'Prospect not found',
+      });
+    }
+
+    return res.json({
+      success: true,
+      data: prospect,
+    });
+  } catch (error: any) {
+    console.error('Error getting prospect thread:', error);
+    return res.status(500).json({
+      success: false,
+      error: error.message,
+    });
+  }
 }
 
 // ============================================

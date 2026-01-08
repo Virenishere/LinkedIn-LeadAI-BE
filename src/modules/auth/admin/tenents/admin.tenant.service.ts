@@ -1,4 +1,5 @@
 import { prisma } from '../../../../db/prisma/client.js';
+import { SubscriptionStatus, SubscriptionPlan } from '../../../../generated/prisma/index.js';
 
 export class AdminTenantService {
   async getAllTenants() {
@@ -19,8 +20,8 @@ export class AdminTenantService {
   async updateTenant(
     tenantId: string,
     data: {
-      subscriptionTier?: string;
-      subscriptionStatus?: string;
+      subscriptionTier?: SubscriptionPlan;
+      subscriptionStatus?: SubscriptionStatus;
       monthlyConnectionLimit?: number;
       monthlyMessageLimit?: number;
     },
@@ -34,7 +35,7 @@ export class AdminTenantService {
   async suspendTenant(tenantId: string) {
     return prisma.tenant.update({
       where: { id: tenantId },
-      data: { subscriptionStatus: 'SUSPENDED' },
+      data: { subscriptionStatus: SubscriptionStatus.CANCELED },
     });
   }
 }

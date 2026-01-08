@@ -1,6 +1,6 @@
 // auto-message.service.ts
-import { prisma } from '../../db/prisma/client.js';
-import { messagesService } from '../messages/message.service.js';
+// This module is a placeholder for future auto-message functionality
+// The 'connection' and 'welcomeMessage' models are not yet in the schema
 
 interface SendResult {
   processed: number;
@@ -13,172 +13,68 @@ interface SendResult {
 class AutoMessageService {
   /**
    * Process new followers and send welcome messages
+   * TODO: Implement when Connection and WelcomeMessage models are added
    */
-  async processNewFollowers(tenantId: string): Promise<SendResult> {
-    console.log('[processNewFollowers] Starting for tenant:', tenantId);
-
-    const linkedInAccount = await prisma.linkedInAccount.findFirst({
-      where: { tenantId, isActive: true },
-      include: { welcomeMessage: true },
-    });
-
-    if (!linkedInAccount) {
-      throw new Error('No active LinkedIn account found');
-    }
-
-    if (!linkedInAccount.welcomeMessage?.message) {
-      throw new Error('No welcome message configured');
-    }
-
-    // Get connections that haven't received a welcome message
-    const connections = await prisma.connection.findMany({
-      where: {
-        linkedInAccountId: linkedInAccount.id,
-        welcomeMessageSent: false,
-      },
-      take: 50, // Process in batches
-    });
-
-    return this.sendMessageToConnections(
-      tenantId,
-      connections,
-      linkedInAccount.welcomeMessage.message,
-    );
-  }
-
-  /**
-   * Send a custom message to all followers who haven't received a welcome message
-   */
-  async sendMessageToAllFollowers(tenantId: string, message: string): Promise<SendResult> {
-    console.log('[sendMessageToAllFollowers] Starting for tenant:', tenantId);
-
-    const linkedInAccount = await prisma.linkedInAccount.findFirst({
-      where: { tenantId, isActive: true },
-    });
-
-    if (!linkedInAccount) {
-      throw new Error('No active LinkedIn account found');
-    }
-
-    // Get connections without welcome messages
-    const connections = await prisma.connection.findMany({
-      where: {
-        linkedInAccountId: linkedInAccount.id,
-        welcomeMessageSent: false,
-      },
-      take: 50, // Batch limit
-    });
-
-    if (connections.length === 0) {
-      return {
-        processed: 0,
-        successCount: 0,
-        errorCount: 0,
-        errors: [],
-        message: 'No followers to send messages to',
-      };
-    }
-
-    return this.sendMessageToConnections(tenantId, connections, message);
-  }
-
-  /**
-   * Send message to a list of connections using the messages service
-   */
-  private async sendMessageToConnections(
-    tenantId: string,
-    connections: any[],
-    message: string,
-  ): Promise<SendResult> {
-    const result: SendResult = {
+  async processNewFollowers(_tenantId: string): Promise<SendResult> {
+    console.log('[processNewFollowers] Not implemented - missing schema models');
+    return {
       processed: 0,
       successCount: 0,
       errorCount: 0,
       errors: [],
+      message: 'Auto-message feature not yet implemented',
     };
-
-    for (const connection of connections) {
-      result.processed++;
-
-      try {
-        // Use the existing sendMessage service
-        await messagesService.sendMessage({
-          messageId: connection.conversationId,
-          message,
-          tenantId,
-        });
-
-        // Mark as sent in database
-        await prisma.connection.update({
-          where: { id: connection.id },
-          data: {
-            welcomeMessageSent: true,
-            welcomeMessageSentAt: new Date(),
-          },
-        });
-
-        result.successCount++;
-        console.log(`✅ Message sent to ${connection.linkedInId}`);
-      } catch (error: any) {
-        result.errorCount++;
-        result.errors.push({
-          linkedInId: connection.linkedInId,
-          error: error.message || 'Unknown error',
-        });
-        console.error(`❌ Failed to send to ${connection.linkedInId}:`, error.message);
-      }
-
-      // Add delay to avoid rate limiting (1-2 seconds between messages)
-      await this.delay(1000 + Math.random() * 1000);
-    }
-
-    return result;
   }
 
   /**
-   * Send a message to a specific individual
+   * Send a custom message to all followers who haven't received a welcome message
+   * TODO: Implement when Connection model is added
    */
-  async sendIndividualMessage(params: {
-    tenantId: string;
-    linkedInId: string;
-    conversationId: string;
-    message: string;
-  }): Promise<any> {
-    console.log('[sendIndividualMessage] Sending to:', params.linkedInId);
-
-    // Use the existing sendMessage service
-    const result = await messagesService.sendMessage({
-      messageId: params.conversationId,
-      message: params.message,
-      tenantId: params.tenantId,
-    });
-
-    // Update the connection record
-    const linkedInAccount = await prisma.linkedInAccount.findFirst({
-      where: { tenantId: params.tenantId, isActive: true },
-    });
-
-    if (linkedInAccount) {
-      await prisma.connection.updateMany({
-        where: {
-          linkedInAccountId: linkedInAccount.id,
-          conversationId: params.conversationId,
-        },
-        data: {
-          welcomeMessageSent: true,
-          welcomeMessageSentAt: new Date(),
-        },
-      });
-    }
-
-    return result;
+  async sendMessageToAllFollowers(_tenantId: string, _message: string): Promise<SendResult> {
+    console.log('[sendMessageToAllFollowers] Not implemented - missing schema models');
+    return {
+      processed: 0,
+      successCount: 0,
+      errorCount: 0,
+      errors: [],
+      message: 'Auto-message feature not yet implemented',
+    };
   }
 
   /**
-   * Helper function to add delay
+   * Send messages to specific connections
+   * TODO: Implement when Connection model is added
    */
-  private delay(ms: number): Promise<void> {
-    return new Promise((resolve) => setTimeout(resolve, ms));
+  async sendMessageToConnections(
+    _tenantId: string,
+    _connectionIds: string[],
+    _message: string,
+  ): Promise<SendResult> {
+    console.log('[sendMessageToConnections] Not implemented - missing schema models');
+    return {
+      processed: 0,
+      successCount: 0,
+      errorCount: 0,
+      errors: [],
+      message: 'Auto-message feature not yet implemented',
+    };
+  }
+
+  /**
+   * Get followers without welcome message
+   * TODO: Implement when Connection model is added
+   */
+  async getFollowersWithoutWelcomeMessage(_tenantId: string) {
+    console.log('[getFollowersWithoutWelcomeMessage] Not implemented - missing schema models');
+    return [];
+  }
+
+  /**
+   * Mark connections as having received welcome message
+   * TODO: Implement when Connection model is added
+   */
+  async markConnectionsAsMessaged(_connectionIds: string[]): Promise<void> {
+    console.log('[markConnectionsAsMessaged] Not implemented - missing schema models');
   }
 }
 

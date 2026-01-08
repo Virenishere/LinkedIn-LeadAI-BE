@@ -156,14 +156,15 @@ async function handleSubscriptionUpdate(subscription: Stripe.Subscription) {
   });
 
   // 2️⃣ Upsert Subscription (billing source of truth)
+  const periodEnd = (subscription as any).current_period_end;
   await prisma.subscription.upsert({
     where: { tenantId: tenant.id },
     update: {
       plan,
       price: limits.price,
       status: mapStripeStatus(subscription.status),
-      expiresAt: subscription.current_period_end
-        ? new Date(subscription.current_period_end * 1000)
+      expiresAt: periodEnd
+        ? new Date(periodEnd * 1000)
         : null,
     },
     create: {
@@ -171,8 +172,8 @@ async function handleSubscriptionUpdate(subscription: Stripe.Subscription) {
       plan,
       price: limits.price,
       status: mapStripeStatus(subscription.status),
-      expiresAt: subscription.current_period_end
-        ? new Date(subscription.current_period_end * 1000)
+      expiresAt: periodEnd
+        ? new Date(periodEnd * 1000)
         : null,
     },
   });

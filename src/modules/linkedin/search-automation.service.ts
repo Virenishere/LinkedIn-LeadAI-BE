@@ -298,7 +298,7 @@ class SearchAutomationService {
         createdAt: {
           gte: startOfMonth,
         },
-        action: 'CONNECTION',
+        resourceType: 'CONNECTION',
       },
     });
 
@@ -457,7 +457,7 @@ class SearchAutomationService {
         createdAt: {
           gte: startOfMonth,
         },
-        action: 'CONNECTION',
+        resourceType: 'CONNECTION',
       },
     });
 
@@ -528,7 +528,7 @@ class SearchAutomationService {
     });
 
     // Get run history (last 10 runs)
-    const runHistory = [];
+    const runHistory: Array<{ runNumber: number; runAt: Date; prospectsFound: number }> = [];
     if (automation.totalRuns > 0) {
       // We can't track individual runs without a separate table, so we'll estimate
       // based on lastRunAt and totalRuns

@@ -345,7 +345,10 @@ async function processAutomation(automation: any, remainingToday: number) {
       // Check if prospect exists in database (might exist but not processed yet)
       let existingProspect = await prisma.prospect.findUnique({
         where: {
-          linkedInUrl: prospectUrl,
+          tenantId_linkedInUrl: {
+            tenantId: automation.tenantId,
+            linkedInUrl: prospectUrl,
+          },
         },
       });
 
@@ -406,7 +409,12 @@ async function processAutomation(automation: any, remainingToday: number) {
             );
             // Fetch the existing prospect
             prospectRecord = await prisma.prospect.findUnique({
-              where: { linkedInUrl: prospectUrl },
+              where: {
+                tenantId_linkedInUrl: {
+                  tenantId: automation.tenantId,
+                  linkedInUrl: prospectUrl,
+                },
+              },
             });
 
             // If still not found, try to find by other criteria

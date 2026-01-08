@@ -96,7 +96,7 @@ export class WelcomeMessageGeneratorService {
     }
 
     if (options.profileSummary) {
-      parts.push(`\nProfile Summary:\n${options.prospectSummary}`);
+      parts.push(`\nProfile Summary:\n${options.profileSummary}`);
     }
 
     return parts.join('\n');

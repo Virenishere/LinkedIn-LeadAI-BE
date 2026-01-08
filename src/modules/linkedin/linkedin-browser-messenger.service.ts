@@ -690,7 +690,8 @@ export class LinkedInBrowserMessengerService {
             const inputs = Array.from(document.querySelectorAll('[contenteditable="true"], [contenteditable], textarea'));
             for (const input of inputs) {
               const el = input as HTMLElement;
-              if (el.offsetParent !== null && !el.disabled) {
+              const isDisabled = (el as any).disabled || el.getAttribute('disabled') !== null;
+              if (el.offsetParent !== null && !isDisabled) {
                 // Prefer ones in modals or message forms
                 const parent = el.closest('[role="dialog"], .msg-overlay, .artdeco-modal, .msg-form');
                 if (parent) {
@@ -701,7 +702,8 @@ export class LinkedInBrowserMessengerService {
             // Return first visible one
             for (const input of inputs) {
               const el = input as HTMLElement;
-              if (el.offsetParent !== null && !el.disabled) {
+              const isDisabled = (el as any).disabled || el.getAttribute('disabled') !== null;
+              if (el.offsetParent !== null && !isDisabled) {
                 return el;
               }
             }
@@ -832,7 +834,8 @@ export class LinkedInBrowserMessengerService {
             // Return the first visible, enabled one
             for (const input of allInputs) {
               const el = input as HTMLElement;
-              if (el.offsetParent !== null && !el.disabled) {
+              const isDisabled = (el as any).disabled || el.getAttribute('disabled') !== null;
+              if (el.offsetParent !== null && !isDisabled) {
                 return el;
               }
             }
@@ -1345,7 +1348,6 @@ export class LinkedInBrowserMessengerService {
       return {
         success: true,
         messageId: `browser_${Date.now()}`,
-        verified: true,
       };
     } catch (error: any) {
       console.error('❌ [Browser Messenger] Error sending message:', error);

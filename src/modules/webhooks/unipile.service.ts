@@ -1,10 +1,19 @@
 import { prisma } from '../../db/prisma/client.js';
 import type { ProspectStatus, ConversationStatus, MessageStatus } from '../../types/prisma.js';
 import { aiChatService } from '../ai-chat/ai-chat.service.js';
+import { followUpCalculatorService } from './followup-calculator.service.js';
 
 /**
  * Unipile Webhook Service
  * Processes LinkedIn events from Unipile
+ * 
+ * STEP 1 IMPLEMENTATION:
+ * - Tracks message direction (sent vs received)
+ * - Updates message counts (sent, received, total)
+ * - Stores last message text
+ * - Stores full conversation thread (linkedinThread)
+ * - Calculates follow-up dates based on status
+ * - Updates chatId, hasReplied, lastContactedByProspectAt
  */
 
 interface UnipileWebhookEvent {
@@ -13,6 +22,14 @@ interface UnipileWebhookEvent {
   provider: string;
   object: any;
   timestamp?: string;
+}
+
+interface ThreadMessage {
+  id: string;
+  direction: 'SENT' | 'RECEIVED';
+  text: string;
+  timestamp: string;
+  senderName?: string;
 }
 
 class UnipileWebhookService {
@@ -87,6 +104,7 @@ class UnipileWebhookService {
 
   /**
    * Handle message received event (prospect replied)
+   * STEP 1: Full message tracking implementation
    */
   private async handleMessageReceived(event: UnipileWebhookEvent) {
     const message = event.object;
@@ -121,18 +139,68 @@ class UnipileWebhookService {
       return;
     }
 
-    // Check if message contains Google Meet link (counts as confirmed)
+    // Extract message details
     const messageText = message.text || message.body || message.content || '';
-    const hasGoogleMeet = /meet\.google\.com|zoom\.us|calendly\.com|cal\.com/i.test(messageText);
+    const chatId = message.chat_id || message.thread_id || message.conversation_id;
+    const senderName = message.sender?.name || message.from?.name || 'Unknown';
+    const messageId = message.id || message.message_id || `msg_${Date.now()}`;
+    const timestamp = message.timestamp || event.timestamp || new Date().toISOString();
+    
+    // Check for meeting link (HOT_LEAD signal)
+    const hasMeetingLink = /meet\.google\.com|zoom\.us|calendly\.com|cal\.com/i.test(messageText);
 
-    // Update prospect status to REPLIED
+    // Build thread message entry
+    const newThreadMessage: ThreadMessage = {
+      id: messageId,
+      direction: 'RECEIVED',
+      text: messageText,
+      timestamp,
+      senderName,
+    };
+
+    // Get existing thread and append new message
+    const existingThread = (prospect.linkedinThread as unknown as ThreadMessage[] | null) || [];
+    const updatedThread = [...existingThread, newThreadMessage];
+
+    // Analyze message for status determination
+    let newStatus: ProspectStatus | string = 'REPLIED';
+    
+    if (hasMeetingLink) {
+      newStatus = 'HOT_LEAD';
+    } else {
+      // Use follow-up calculator to analyze message
+      newStatus = followUpCalculatorService.analyzeMessageForStatus(messageText, prospect.status);
+    }
+
+    // Calculate next follow-up date based on new status
+    const nextFollowUpDate = followUpCalculatorService.calculateNextFollowUpDate(newStatus);
+
+    // STEP 1: Update prospect with all tracking fields
     await prisma.prospect.update({
       where: { id: prospect.id },
       data: {
-        status: 'REPLIED' as ProspectStatus,
+        status: newStatus as ProspectStatus,
         repliedAt: new Date(),
         lastMessageAt: new Date(),
+        // New Step 1 fields
+        chatId: chatId || prospect.chatId,
+        linkedinThread: updatedThread as any,
+        lastMessageText: messageText,
+        messagesReceivedCount: { increment: 1 },
+        totalMessageCount: { increment: 1 },
+        hasReplied: true,
+        lastContactedByProspectAt: new Date(),
+        nextFollowUpDate,
       },
+    });
+
+    console.log(`📥 [Step 1] Message RECEIVED from ${prospect.fullName}:`, {
+      direction: 'RECEIVED',
+      status: newStatus,
+      messagesReceived: (prospect.messagesReceivedCount || 0) + 1,
+      totalMessages: (prospect.totalMessageCount || 0) + 1,
+      nextFollowUp: nextFollowUpDate?.toISOString() || 'none',
+      chatId,
     });
 
     // Mark AI chat as replied (stops follow-ups)
@@ -140,7 +208,7 @@ class UnipileWebhookService {
       await aiChatService.markProspectReplied(prospect.id, linkedInAccount.tenantId);
       
       // If message contains meeting link, close the chat (counts as confirmed)
-      if (hasGoogleMeet) {
+      if (hasMeetingLink) {
         const meetingLinkMatch = messageText.match(/(https?:\/\/[^\s]*(?:meet\.google\.com|zoom\.us|calendly\.com|cal\.com)[^\s]*)/i);
         const meetingLink = meetingLinkMatch ? meetingLinkMatch[1] : messageText;
         
@@ -160,14 +228,13 @@ class UnipileWebhookService {
               meetingLink,
               meetingLinkSentAt: new Date(),
               closedAt: new Date(),
-              prospectRepliedAt: new Date(), // Mark as confirmed
+              prospectRepliedAt: new Date(),
             },
           });
           console.log(`✅ AI chat closed and confirmed due to meeting link in message`);
         }
       }
     } catch (chatError: any) {
-      // Don't fail if AI chat update fails
       console.error(`⚠️ Failed to mark AI chat as replied:`, chatError.message);
     }
 
@@ -198,7 +265,7 @@ class UnipileWebhookService {
       });
     }
 
-    console.log(`✅ Prospect ${prospect.fullName} replied!`);
+    console.log(`✅ Prospect ${prospect.fullName} replied! Status: ${newStatus}`);
   }
 
   /**
@@ -233,6 +300,9 @@ class UnipileWebhookService {
       },
     });
 
+    // Calculate initial follow-up date for accepted connection (1 day)
+    const nextFollowUpDate = followUpCalculatorService.calculateNextFollowUpDate('ACCEPTED_REQUEST');
+
     // If prospect doesn't exist, create it (for manually connected users)
     if (!prospect) {
       console.log(`[Webhook] Prospect not found, creating new prospect for connection acceptance:`, {
@@ -265,13 +335,20 @@ class UnipileWebhookService {
             company: connection.company || connection.company_name || undefined,
             position: connection.position || connection.title || undefined,
             avatarUrl: connection.profile_picture_url || connection.avatar_url || undefined,
-            status: 'CONNECTED' as ProspectStatus,
+            status: 'ACCEPTED_REQUEST' as ProspectStatus, // Step 1: Use ACCEPTED_REQUEST status
             connectionAcceptedAt: new Date(),
-            source: 'MANUAL_CONNECTION', // Mark as manually connected
+            source: 'MANUAL_CONNECTION',
+            // Step 1: Initialize tracking fields
+            nextFollowUpDate,
+            messagesSentCount: 0,
+            messagesReceivedCount: 0,
+            totalMessageCount: 0,
+            hasReplied: false,
           },
         });
 
         console.log(`[Webhook] ✅ Created new prospect for manually connected user: ${prospect.fullName} (ID: ${prospect.id})`);
+        console.log(`📅 [Step 1] Next follow-up set for: ${nextFollowUpDate?.toISOString() || 'none'}`);
       } catch (createError: any) {
         console.error(`[Webhook] ❌ Failed to create prospect for connection acceptance:`, {
           error: createError.message,
@@ -296,16 +373,19 @@ class UnipileWebhookService {
         }
       }
     } else {
-      // Prospect exists, update status to CONNECTED
+      // Prospect exists, update status to ACCEPTED_REQUEST (Step 1: Use new status)
       await prisma.prospect.update({
         where: { id: prospect.id },
         data: {
-          status: 'CONNECTED' as ProspectStatus,
+          status: 'ACCEPTED_REQUEST' as ProspectStatus,
           connectionAcceptedAt: new Date(),
+          // Step 1: Set initial follow-up
+          nextFollowUpDate,
         },
       });
 
       console.log(`✅ Connection accepted by ${prospect.fullName} (Prospect ID: ${prospect.id})`);
+      console.log(`📅 [Step 1] Next follow-up set for: ${nextFollowUpDate?.toISOString() || 'none'}`);
     }
 
     // Check if welcome message automation is enabled
@@ -433,49 +513,153 @@ class UnipileWebhookService {
 
   /**
    * Handle message sent confirmation
+   * STEP 1: Track sent messages with direction and counts
    */
   private async handleMessageSent(event: UnipileWebhookEvent) {
     const message = event.object;
+    const accountId = event.account_id;
     const unipileMessageId = message.message_id || message.id;
+    const chatId = message.chat_id || message.thread_id || message.conversation_id;
+    const messageText = message.text || message.body || message.content || '';
+    const timestamp = message.timestamp || event.timestamp || new Date().toISOString();
 
-    if (!unipileMessageId) {
-      return;
+    // Find LinkedIn account for context
+    const linkedInAccount = await prisma.linkedInAccount.findUnique({
+      where: { unipileId: accountId },
+    });
+
+    // Try to find prospect by chat_id first, then by message record
+    let prospect = null;
+    let dbMessage = null;
+
+    // If we have a unipileMessageId, try to find the message record
+    if (unipileMessageId) {
+      dbMessage = await prisma.message.findUnique({
+        where: { unipileMessageId },
+        include: { prospect: true },
+      });
+      
+      if (dbMessage) {
+        prospect = dbMessage.prospect;
+      }
     }
 
-    // Find message in database
-    const dbMessage = await prisma.message.findUnique({
-      where: { unipileMessageId },
-      include: {
-        prospect: true,
-      },
-    });
-
-    if (!dbMessage) {
-      return;
+    // If no prospect found via message, try to find by chatId
+    if (!prospect && chatId && linkedInAccount) {
+      prospect = await prisma.prospect.findFirst({
+        where: {
+          linkedInAccountId: linkedInAccount.id,
+          chatId,
+        },
+      });
     }
 
-    // Update message status
-    await prisma.message.update({
-      where: { id: dbMessage.id },
-      data: {
-        status: 'SENT' as MessageStatus,
-        sentAt: new Date(),
-      },
-    });
+    // If still no prospect, try to find by recent webhook events
+    if (!prospect && chatId) {
+      const recentWebhook = await prisma.webhookEvent.findFirst({
+        where: {
+          type: { in: ['message.received', 'MESSAGE_RECEIVED'] },
+          payload: {
+            path: ['chat_id'],
+            equals: chatId,
+          },
+        },
+        orderBy: { createdAt: 'desc' },
+      });
 
-    // Update prospect last message time
-    await prisma.prospect.update({
-      where: { id: dbMessage.prospectId },
-      data: {
-        lastMessageAt: new Date(),
-      },
-    });
+      if (recentWebhook && linkedInAccount) {
+        const payload = recentWebhook.payload as any;
+        const senderProfileUrl = payload?.sender?.profile_url || payload?.from?.profile_url;
+        const senderLinkedInId = payload?.sender?.linkedin_id || payload?.from?.linkedin_id;
 
-    // Check if message contains meeting link (Google Meet, Zoom, Calendly, Cal.com)
-    const messageText = dbMessage.body || message.text || message.body || message.content || '';
+        if (senderProfileUrl || senderLinkedInId) {
+          prospect = await prisma.prospect.findFirst({
+            where: {
+              linkedInAccountId: linkedInAccount.id,
+              OR: [
+                ...(senderProfileUrl ? [{ linkedInUrl: senderProfileUrl }] : []),
+                ...(senderLinkedInId ? [{ linkedInId: senderLinkedInId }] : []),
+              ],
+            },
+          });
+        }
+      }
+    }
+
+    // Update message record if found
+    if (dbMessage) {
+      await prisma.message.update({
+        where: { id: dbMessage.id },
+        data: {
+          status: 'SENT' as MessageStatus,
+          sentAt: new Date(),
+        },
+      });
+    }
+
+    // If prospect found, update with Step 1 tracking
+    if (prospect) {
+      // Build thread message entry
+      const newThreadMessage: ThreadMessage = {
+        id: unipileMessageId || `sent_${Date.now()}`,
+        direction: 'SENT',
+        text: messageText,
+        timestamp,
+        senderName: linkedInAccount?.profileName || 'You',
+      };
+
+      // Get existing thread and append new message
+      const existingThread = (prospect.linkedinThread as ThreadMessage[] | null) || [];
+      const updatedThread = [...existingThread, newThreadMessage];
+
+      // Determine new status based on message sequence
+      const sentCount = (prospect.messagesSentCount || 0) + 1;
+      let newStatus: ProspectStatus | string = prospect.status;
+      
+      // Only update status if prospect hasn't replied yet
+      if (!prospect.hasReplied && prospect.status !== 'REPLIED') {
+        if (sentCount === 1) {
+          newStatus = 'MESSAGE_1_SENT';
+        } else if (sentCount === 2) {
+          newStatus = 'MESSAGE_2_SENT';
+        } else if (sentCount >= 3) {
+          newStatus = 'MESSAGE_3_SENT';
+        }
+      }
+
+      // Calculate next follow-up date
+      const nextFollowUpDate = followUpCalculatorService.calculateNextFollowUpDate(newStatus);
+
+      // STEP 1: Update prospect with sent message tracking
+      await prisma.prospect.update({
+        where: { id: prospect.id },
+        data: {
+          status: newStatus as ProspectStatus,
+          lastMessageAt: new Date(),
+          // New Step 1 fields
+          chatId: chatId || prospect.chatId,
+          linkedinThread: updatedThread as any,
+          lastMessageText: messageText,
+          messagesSentCount: { increment: 1 },
+          totalMessageCount: { increment: 1 },
+          nextFollowUpDate,
+        },
+      });
+
+      console.log(`📤 [Step 1] Message SENT to ${prospect.fullName}:`, {
+        direction: 'SENT',
+        status: newStatus,
+        messagesSent: sentCount,
+        totalMessages: (prospect.totalMessageCount || 0) + 1,
+        nextFollowUp: nextFollowUpDate?.toISOString() || 'none',
+        chatId,
+      });
+    }
+
+    // Check if message contains meeting link
     const hasMeetingLink = /meet\.google\.com|zoom\.us|calendly\.com|cal\.com/i.test(messageText);
 
-    if (hasMeetingLink) {
+    if (hasMeetingLink && prospect) {
       // Close AI chat if meeting link is sent
       try {
         const meetingLinkMatch = messageText.match(/(https?:\/\/[^\s]*(?:meet\.google\.com|zoom\.us|calendly\.com|cal\.com)[^\s]*)/i);
@@ -483,8 +667,7 @@ class UnipileWebhookService {
 
         const chat = await prisma.aIChat.findFirst({
           where: {
-            prospectId: dbMessage.prospectId,
-            tenantId: dbMessage.prospect.tenantId,
+            prospectId: prospect.id,
             status: 'ACTIVE',
           },
         });
@@ -497,7 +680,7 @@ class UnipileWebhookService {
               meetingLink,
               meetingLinkSentAt: new Date(),
               closedAt: new Date(),
-              prospectRepliedAt: new Date(), // Mark as confirmed
+              prospectRepliedAt: new Date(),
             },
           });
           console.log(`✅ AI chat closed and confirmed due to meeting link in sent message`);
@@ -508,6 +691,41 @@ class UnipileWebhookService {
     }
 
     console.log(`✅ Message sent confirmation received`);
+  }
+
+  /**
+   * Get conversation thread for a prospect
+   * Returns the full LinkedIn conversation history
+   */
+  async getConversationThread(prospectId: string): Promise<ThreadMessage[]> {
+    const prospect = await prisma.prospect.findUnique({
+      where: { id: prospectId },
+      select: { linkedinThread: true },
+    });
+
+    return (prospect?.linkedinThread as unknown as ThreadMessage[] | null) || [];
+  }
+
+  /**
+   * Get message statistics for a prospect
+   */
+  async getMessageStats(prospectId: string) {
+    const prospect = await prisma.prospect.findUnique({
+      where: { id: prospectId },
+      select: {
+        messagesSentCount: true,
+        messagesReceivedCount: true,
+        totalMessageCount: true,
+        hasReplied: true,
+        lastMessageText: true,
+        lastMessageAt: true,
+        lastContactedByProspectAt: true,
+        nextFollowUpDate: true,
+        chatId: true,
+      },
+    });
+
+    return prospect;
   }
 }
 

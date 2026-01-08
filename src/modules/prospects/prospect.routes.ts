@@ -1,21 +1,29 @@
 import { Router } from 'express';
 import { authenticateToken } from '../../middlewares/auth.middleware.js';
-import { getProspects } from './prospect.controller.js';
-import {getProspectsWithMessages} from './prospect.controller.js';
+import { getProspects, getProspectsWithMessages, getProspectsWithTracking, getProspectThread } from './prospect.controller.js';
+
 const router = Router();
 
 router.get('/', authenticateToken, getProspects);
-
-
-// ============================================
-// Add this to your prospects.routes.ts
-// ============================================
 
 /**
  * GET /api/v1/prospects/with-messages
  * Get all prospects who have received messages
  */
 router.get('/with-messages', getProspectsWithMessages);
+
+/**
+ * GET /api/v1/prospects/tracking
+ * Get prospects with Step 1 tracking data (message counts, thread, follow-up dates)
+ * This endpoint is specifically for verifying the Step 1 implementation
+ */
+router.get('/tracking', authenticateToken, getProspectsWithTracking);
+
+/**
+ * GET /api/v1/prospects/:id/thread
+ * Get the full conversation thread for a specific prospect
+ */
+router.get('/:id/thread', authenticateToken, getProspectThread);
 
 export default router;
 

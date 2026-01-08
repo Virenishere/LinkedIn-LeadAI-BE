@@ -212,10 +212,10 @@ class ConnectionService {
         requestBody.message = message.trim();
       }
 
-      // Add optional email if available
-      if (prospect.email) {
-        requestBody.user_email = prospect.email;
-      }
+      // Note: Prospect model doesn't have email field - would need to add if required
+      // if (prospect.email) {
+      //   requestBody.user_email = prospect.email;
+      // }
 
       console.log(`[executeConnectionRequest] Sending invitation to ${providerId} via Unipile API`);
       console.log(`[executeConnectionRequest] Account ID: ${linkedInAccount.unipileId}`);

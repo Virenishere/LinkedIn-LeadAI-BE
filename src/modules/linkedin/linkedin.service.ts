@@ -864,13 +864,16 @@ class LinkedInService {
         });
 
         stored++;
+        const displayName = profile.name || profile.first_name || 'Unknown';
+        const identifier = publicIdentifier || normalizedUrl;
         console.log(
-          `[storeSearchResults] ✅ Stored: ${profile.name || profile.first_name} (${publicIdentifier}) with URN: ${memberUrn || 'none'}`,
+          `[storeSearchResults] ✅ Stored: ${displayName} (${identifier}) with URN: ${memberUrn || 'none'}`,
         );
       } catch (error: any) {
         errors++;
+        const displayName = profile.name || profile.first_name || 'Unknown';
         console.warn(
-          `[storeSearchResults] ❌ Failed to store profile ${profile.name || publicIdentifier}:`,
+          `[storeSearchResults] ❌ Failed to store profile ${displayName}:`,
           error.message,
         );
         // Continue with next profile
@@ -980,6 +983,7 @@ class LinkedInService {
           // Accept fsd_profile IDs, URNs, or numeric IDs
           if (
             linkedInId &&
+            typeof linkedInId === 'string' &&
             (linkedInId.startsWith('urn:li:') ||
               /^\d+$/.test(linkedInId) ||
               /^AC[ow][A-Z0-9_-]+$/i.test(linkedInId))
@@ -1794,7 +1798,7 @@ class LinkedInService {
         error.response?.data?.detail?.includes('Invalid parameters') ||
         error.response?.data?.detail?.includes('User ID does not match'))
     ) {
-      const suggestions = [];
+      const suggestions: string[] = [];
 
       if (wasPublicIdentifier) {
         // Determine accurate database status
@@ -2549,7 +2553,7 @@ class LinkedInService {
         timeout: 10000,
       });
 
-      let accounts = [];
+      let accounts: any[] = [];
       if (Array.isArray(response.data)) {
         accounts = response.data;
       } else if (response.data?.accounts) {
@@ -2955,6 +2959,61 @@ class LinkedInService {
       unipileDetails: accountDetails || null,
       message: 'LinkedIn account connected successfully',
     };
+  }
+
+  /**
+   * Send a message to a connected user (prospect) via LinkedIn
+   * This method first tries to find or create a conversation, then sends the message
+   */
+  async sendMessageToConnectedUser(data: {
+    tenantId: string;
+    linkedinProfileId: string;
+    message: string;
+  }): Promise<{ success: boolean; conversationId?: string; messageId?: string }> {
+    const account = await prisma.linkedInAccount.findFirst({
+      where: { tenantId: data.tenantId, isActive: true },
+    });
+
+    if (!account?.unipileId) {
+      throw new Error('No active LinkedIn account found');
+    }
+
+    let apiUrl = unipileConfig.dsn;
+    if (!apiUrl.startsWith('http://') && !apiUrl.startsWith('https://')) {
+      apiUrl = `https://${apiUrl}`;
+    }
+    apiUrl = apiUrl.replace(/\/$/, '');
+
+    // First, try to start a new conversation or send message to existing one
+    // Unipile's start_or_send endpoint handles both cases
+    const fullUrl = `${apiUrl}/api/v1/linkedin/message/start_or_send`;
+
+    try {
+      const response = await axios.post(
+        fullUrl,
+        {
+          account_id: account.unipileId,
+          attendee_provider_id: data.linkedinProfileId,
+          text: data.message,
+        },
+        {
+          headers: {
+            'X-API-KEY': unipileConfig.accessToken,
+            'Content-Type': 'application/json',
+          },
+        },
+      );
+
+      console.log(`[sendMessageToConnectedUser] ✅ Message sent to ${data.linkedinProfileId}`);
+      return {
+        success: true,
+        conversationId: response.data?.conversation_id,
+        messageId: response.data?.message_id,
+      };
+    } catch (error: any) {
+      console.error(`[sendMessageToConnectedUser] ❌ Failed to send message:`, error.response?.data || error.message);
+      throw new Error(error.response?.data?.message || `Failed to send message: ${error.message}`);
+    }
   }
 }
 

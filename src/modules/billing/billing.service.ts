@@ -193,10 +193,10 @@ class BillingService {
               data: {
                 subscriptionStatus: 'ACTIVE',
                 // You can change this to match your actual plan
-                subscriptionTier: 'PRO',
+                subscriptionTier: 'PROFESSIONAL',
               },
             });
-            console.log('✅ Tenant subscription marked as ACTIVE/PRO for email:', email);
+            console.log('✅ Tenant subscription marked as ACTIVE/PROFESSIONAL for email:', email);
           } else {
             console.warn(
               '⚠️ No tenant found for user email when marking subscription active:',

@@ -21,16 +21,16 @@ export function signAccessToken(payload: object, opts?: jwt.SignOptions) {
   // Format: '7d', '14d', '30d', '1h', '24h', etc.
   return jwt.sign(payload, ACCESS_SECRET, { 
     expiresIn: opts?.expiresIn || ACCESS_TOKEN_EXPIRES_IN, 
-    ...(opts || {}) 
-  });
+    ...opts
+  } as jwt.SignOptions);
 }
 
 export function signRefreshToken(payload: object, opts?: jwt.SignOptions) {
   // Refresh token expiration configurable via REFRESH_TOKEN_EXPIRES_IN env var (default: 7d)
   return jwt.sign(payload, REFRESH_SECRET, { 
     expiresIn: opts?.expiresIn || REFRESH_TOKEN_EXPIRES_IN, 
-    ...(opts || {}) 
-  });
+    ...opts
+  } as jwt.SignOptions);
 }
 
 export function verifyAccessToken(token: string) {

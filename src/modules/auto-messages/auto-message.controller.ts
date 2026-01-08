@@ -1,8 +1,10 @@
 // auto-message.controller.ts
+// This module is a placeholder for future auto-message functionality
+// The 'connection' and 'welcomeMessage' models are not yet in the schema
+
 import { Request, Response } from 'express';
 import { autoMessageService } from './auto-message.service.js';
 import { AuthRequest } from '../../middlewares/auth.middleware.js';
-import { prisma } from '../../db/prisma/client.js';
 
 class AutoMessageController {
   /**
@@ -27,7 +29,7 @@ class AutoMessageController {
       return res.status(200).json({
         success: true,
         data: result,
-        message: `Processed ${result.processed} connections. Sent: ${result.successCount}, Failed: ${result.errorCount}`,
+        message: result.message || 'Auto-message feature not yet implemented',
       });
     } catch (error: any) {
       console.error('[processNewFollowers] Error:', error);
@@ -63,72 +65,24 @@ class AutoMessageController {
         });
       }
 
-      if (message.length > 8000) {
-        return res.status(400).json({
-          success: false,
-          message: 'Message is too long (max 8000 characters)',
-        });
-      }
-
       console.log('[sendToFollowers] Starting for tenant:', user.tenantId);
 
-      // Set a response timeout (25 seconds)
-      let timeoutOccurred = false;
-      const timeoutId = setTimeout(() => {
-        if (!res.headersSent) {
-          timeoutOccurred = true;
-          res.status(202).json({
-            success: true,
-            data: {
-              processed: 0,
-              successCount: 0,
-              errorCount: 0,
-              message: 'Request is processing in background. Check status for updates.',
-              timeout: true,
-            },
-          });
-        }
-      }, 25000);
+      const result = await autoMessageService.sendMessageToAllFollowers(
+        user.tenantId,
+        message.trim(),
+      );
 
-      try {
-        const result = await autoMessageService.sendMessageToAllFollowers(
-          user.tenantId,
-          message.trim(),
-        );
-
-        clearTimeout(timeoutId);
-
-        if (!res.headersSent && !timeoutOccurred) {
-          return res.status(200).json({
-            success: true,
-            data: result,
-            message:
-              result.message ||
-              `Processed ${result.processed} followers. Sent: ${result.successCount}, Failed: ${result.errorCount}`,
-          });
-        }
-      } catch (serviceError: any) {
-        clearTimeout(timeoutId);
-
-        if (!res.headersSent && !timeoutOccurred) {
-          console.error('[sendToFollowers] Service error:', serviceError);
-
-          return res.status(500).json({
-            success: false,
-            message: serviceError.message || 'Failed to send messages',
-            details: process.env.NODE_ENV === 'development' ? serviceError.stack : undefined,
-          });
-        }
-      }
+      return res.status(200).json({
+        success: true,
+        data: result,
+        message: result.message || 'Auto-message feature not yet implemented',
+      });
     } catch (error: any) {
-      console.error('[sendToFollowers] Controller error:', error);
-
-      if (!res.headersSent) {
-        return res.status(500).json({
-          success: false,
-          message: error.message || 'Failed to send messages',
-        });
-      }
+      console.error('[sendToFollowers] Error:', error);
+      return res.status(500).json({
+        success: false,
+        message: error.message || 'Failed to send messages',
+      });
     }
   }
 
@@ -148,47 +102,9 @@ class AutoMessageController {
         });
       }
 
-      const { linkedInId, conversationId, message } = req.body;
-
-      if (!conversationId || !message) {
-        return res.status(400).json({
-          success: false,
-          message: 'conversationId and message are required',
-        });
-      }
-
-      if (typeof message !== 'string' || message.trim().length === 0) {
-        return res.status(400).json({
-          success: false,
-          message: 'Message must be a non-empty string',
-        });
-      }
-
-      if (message.length > 8000) {
-        return res.status(400).json({
-          success: false,
-          message: 'Message is too long (max 8000 characters)',
-        });
-      }
-
-      console.log('[sendIndividualMessage] Sending message:', {
-        tenantId: user.tenantId,
-        linkedInId,
-        conversationId,
-        messageLength: message.length,
-      });
-
-      const result = await autoMessageService.sendIndividualMessage({
-        tenantId: user.tenantId,
-        linkedInId: linkedInId || conversationId,
-        conversationId,
-        message: message.trim(),
-      });
-
-      return res.status(200).json({
-        success: true,
-        data: result,
-        message: 'Message sent successfully',
+      return res.status(501).json({
+        success: false,
+        message: 'Auto-message feature not yet implemented - missing schema models',
       });
     } catch (error: any) {
       console.error('[sendIndividualMessage] Error:', error);
@@ -214,55 +130,14 @@ class AutoMessageController {
         });
       }
 
-      // Get LinkedIn account
-      const linkedInAccount = await prisma.linkedInAccount.findFirst({
-        where: { tenantId: user.tenantId, isActive: true },
-      });
-
-      if (!linkedInAccount) {
-        return res.status(200).json({
-          success: true,
-          data: {
-            enabled: false,
-            messagesSent: 0,
-            lastRun: null,
-            pendingConnections: 0,
-          },
-        });
-      }
-
-      // Get pending connections (haven't received welcome message)
-      const pendingCount = await prisma.connection.count({
-        where: {
-          linkedInAccountId: linkedInAccount.id,
-          welcomeMessageSent: false,
-        },
-      });
-
-      // Get total messages sent
-      const totalMessagesSent = await prisma.connection.count({
-        where: {
-          linkedInAccountId: linkedInAccount.id,
-          welcomeMessageSent: true,
-        },
-      });
-
-      // Get last sent message
-      const lastConnection = await prisma.connection.findFirst({
-        where: {
-          linkedInAccountId: linkedInAccount.id,
-          welcomeMessageSent: true,
-        },
-        orderBy: { welcomeMessageSentAt: 'desc' },
-      });
-
       return res.status(200).json({
         success: true,
         data: {
-          enabled: true,
-          messagesSent: totalMessagesSent,
-          lastRun: lastConnection?.welcomeMessageSentAt || null,
-          pendingConnections: pendingCount,
+          enabled: false,
+          messagesSent: 0,
+          lastRun: null,
+          pendingConnections: 0,
+          message: 'Auto-message feature not yet implemented - missing schema models',
         },
       });
     } catch (error: any) {

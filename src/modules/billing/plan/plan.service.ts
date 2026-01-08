@@ -1,5 +1,6 @@
 // src/modules/billing/plan/plan.service.ts
 import { prisma } from '../../../db/prisma/client.js';
+import { SubscriptionPlan } from '../../../generated/prisma/index.js';
 
 export class PlanService {
   /* ===============================
@@ -30,7 +31,7 @@ export class PlanService {
   }
 
   async createPlan(data: {
-    key: string;
+    key: SubscriptionPlan;
     name: string;
     price: number;
     currency?: string;
