@@ -179,9 +179,10 @@ class AutomationService {
         return;
       }
 
-      // Send at least one invitation immediately
-      const invitationsToSend = Math.min(1, remainingToday); // Send at least 1, but respect daily limit
-      console.log(`[processAutomationImmediately] Sending ${invitationsToSend} invitation(s) immediately...`);
+      // Send up to 5 invitations immediately (or remaining daily limit, whichever is lower)
+      // This gives the automation a head start before the cron job takes over
+      const invitationsToSend = Math.min(5, remainingToday);
+      console.log(`[processAutomationImmediately] Sending up to ${invitationsToSend} invitation(s) immediately...`);
 
       // Validate that at least one valid filter is provided
       const hasKeywords = automation.keywords && automation.keywords.trim().length > 0;
@@ -204,9 +205,10 @@ class AutomationService {
       }
 
       // Search for prospects - only pass valid filters
+      // Get 3x the invitations needed to account for already sent/connected prospects
       const searchFilters: any = {
         tenantId: automation.tenantId,
-        limit: invitationsToSend * 3, // Get more prospects to account for already sent
+        limit: Math.max(15, invitationsToSend * 3), // Get at least 15 prospects for better pool
         offset: 0,
       };
       
@@ -229,13 +231,11 @@ class AutomationService {
 
       console.log(`[processAutomationImmediately] Found ${searchResult.results.length} prospects`);
 
-      let sentCount = 0;
+      // First pass: Save ALL prospects to database so cron job has a pool to work with
+      const prospectsToProcess: any[] = [];
+      let savedCount = 0;
 
       for (const prospect of searchResult.results) {
-        if (sentCount >= invitationsToSend) {
-          break;
-        }
-
         // Check if prospect exists and if connection already sent
         const existingProspect = await prisma.prospect.findFirst({
           where: {
@@ -258,7 +258,7 @@ class AutomationService {
           continue;
         }
 
-        // Store prospect if not exists
+        // Store prospect if not exists (save to database for future cron processing)
         let prospectRecord = existingProspect;
         if (!prospectRecord) {
           const prospectUrl = prospect.public_profile_url || prospect.profile_url;
@@ -285,6 +285,20 @@ class AutomationService {
               source: 'AUTOMATION',
             },
           });
+          savedCount++;
+        }
+
+        prospectsToProcess.push(prospectRecord);
+      }
+
+      console.log(`[processAutomationImmediately] Saved ${savedCount} new prospects to database. Total eligible: ${prospectsToProcess.length}`);
+
+      // Second pass: Send invitations to up to invitationsToSend prospects
+      let sentCount = 0;
+
+      for (const prospectRecord of prospectsToProcess) {
+        if (sentCount >= invitationsToSend) {
+          break;
         }
 
         // Send invitation via Unipile API
@@ -352,6 +366,20 @@ class AutomationService {
       console.log(
         `[processAutomationImmediately] ✅ Completed: Sent ${sentCount} invitation(s) for automation ${automationId}`
       );
+
+      // Schedule the cron job to continue processing after a delay
+      // This ensures the automation continues sending more requests
+      if (sentCount > 0 && remainingToday > sentCount) {
+        console.log(`[processAutomationImmediately] Scheduling cron job to continue processing in 3 minutes...`);
+        setTimeout(async () => {
+          try {
+            await triggerConnectionAutomation();
+            console.log(`[processAutomationImmediately] ✅ Cron job triggered to continue processing`);
+          } catch (triggerError) {
+            console.error(`[processAutomationImmediately] ❌ Failed to trigger cron job:`, triggerError);
+          }
+        }, 180000); // 3 minutes delay before continuing
+      }
     } catch (error: any) {
       console.error(`[processAutomationImmediately] ❌ Error processing automation ${automationId}:`, error);
     }
