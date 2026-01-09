@@ -20,6 +20,8 @@ interface ProspectData {
   location?: string | undefined;
   company?: string | undefined;
   position?: string | undefined;
+  summary?: string | undefined;        // Step 6: Profile summary from Sales Nav
+  jobDescription?: string | undefined; // Step 6: Job description from profile
 }
 
 export interface ProfileAnalysis {
@@ -155,6 +157,8 @@ class AIService {
       location: prospect.location ?? undefined,
       company: prospect.company ?? undefined,
       position: prospect.position ?? undefined,
+      summary: prospect.summary ?? undefined,              // Step 6: Include profile summary
+      jobDescription: prospect.jobDescription ?? undefined, // Step 6: Include job description
     };
 
     const prompt = profileAnalysisPrompt(profileData);

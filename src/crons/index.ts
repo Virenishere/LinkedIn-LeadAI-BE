@@ -9,6 +9,7 @@ import { startUsageLimitsCron } from './update-usage-limits.js';
 import { startResetDailyLimitsCron } from './reset-daily-limits.js';
 import { startSalesNavScrapingCron } from './process-sales-nav-scraping.js';
 import { startEnrichAcceptedConnectionsCron } from './enrich-accepted-connections.js';
+import { startAIProfileAnalysisCron, triggerProfileAnalysis, analyzeProspectById, getProspectsPendingAnalysis } from './process-ai-profile-analysis.js';
 
 export function startAllCronJobs() {
   console.log('🕐 Starting all cron jobs...');
@@ -19,6 +20,7 @@ export function startAllCronJobs() {
   startResetDailyLimitsCron();
   startSalesNavScrapingCron(); // Step 2: Sales Navigator scraping (runs every 4 hours)
   startEnrichAcceptedConnectionsCron(); // Step 3: Enrich accepted connections with attendee_id (runs every 30 mins)
+  startAIProfileAnalysisCron(); // Step 6: AI Profile Analysis (runs every 15 minutes)
 
   console.log('✅ All cron jobs started');
 }
@@ -31,4 +33,9 @@ export {
   startResetDailyLimitsCron,
   startSalesNavScrapingCron,
   startEnrichAcceptedConnectionsCron,
+  // Step 6: AI Profile Analysis exports
+  startAIProfileAnalysisCron,
+  triggerProfileAnalysis,
+  analyzeProspectById,
+  getProspectsPendingAnalysis,
 };
