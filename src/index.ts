@@ -52,8 +52,14 @@ process.on('uncaughtException', (error: any) => {
 import './workers/index.js';
 
 // ✅ START CRON JOBS
+import { startAllCronJobs } from './crons/index.js';
 import { startConnectionAutomationCron } from './crons/process-connection-automations.js';
 import './crons/process-ai-chat-followups.js';
+
+// Start all cron jobs (Step 10 Flow Manager, Step 5-9 crons, etc.)
+startAllCronJobs();
+
+// Also start connection automation cron (runs separately for backward compatibility)
 startConnectionAutomationCron();
 
 const app = express();

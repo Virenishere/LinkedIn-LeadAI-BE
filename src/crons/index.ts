@@ -23,6 +23,13 @@ import {
   getMessageSendingStats,
   getProspectsPendingMessages,
 } from './process-message-sending.js';
+import {
+  startDailyFlowAssignmentCron,
+  triggerFlowAssignment,
+  assignDailyFlows,
+  getTodayFlowStatus,
+  getFlowAssignmentHistory,
+} from './process-daily-flow-assignment.js';
 
 // Step 9: InMail cron imports
 import {
@@ -45,6 +52,9 @@ import {
 export function startAllCronJobs() {
   console.log('🕐 Starting all cron jobs...');
 
+  // Step 10: Daily Flow Assignment - MUST RUN FIRST to queue prospects for the day
+  startDailyFlowAssignmentCron(); // Step 10: Flow Manager (runs at 7:00 AM - assigns daily flows)
+  
   startConnectionSyncCron(); // Step 5: Sync accepted connections (runs every 2-4 hours)
   startWebhookCleanupCron();
   startUsageLimitsCron();
@@ -98,4 +108,10 @@ export {
   triggerInmailFollowUpCheck,
   processFollowUpInmail,
   getFollowUpStats,
+  // Step 10: Daily Flow Assignment exports
+  startDailyFlowAssignmentCron,
+  triggerFlowAssignment,
+  assignDailyFlows,
+  getTodayFlowStatus,
+  getFlowAssignmentHistory,
 };
