@@ -45,6 +45,11 @@ const pool = new Pool({
     ca: caCertificate,
     rejectUnauthorized: false, // Required for Aiven's certificate chain
   },
+  // Connection pool settings to prevent SocketTimeout errors
+  connectionTimeoutMillis: 30000, // 30 seconds to establish connection
+  idleTimeoutMillis: 30000,       // Close idle connections after 30 seconds
+  max: 10,                        // Maximum 10 connections in pool
+  allowExitOnIdle: true,          // Allow process to exit when idle
 });
 
 const adapter = new PrismaPg(pool);

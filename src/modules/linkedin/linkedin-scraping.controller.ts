@@ -7,6 +7,7 @@ export class LinkedInScrapingController {
   /* ================= SETUP ================= */
   async setupSession(req: AuthRequest, res: Response) {
     try {
+      const user = req.user;
       const { accountId } = req.body;
 
       if (!accountId) {
@@ -16,7 +17,32 @@ export class LinkedInScrapingController {
         });
       }
 
-      await linkedInSalesNavScraper.setupSession(accountId);
+      // Resolve the correct LinkedIn Account ID
+      // The frontend may send either the internal ID or the Unipile ID
+      let resolvedAccountId = accountId;
+      
+      // Check if accountId is a UUID format
+      const isUUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(accountId);
+      
+      if (!isUUID && user?.tenantId) {
+        // Look up the internal ID from Unipile ID
+        const linkedInAccount = await prisma.linkedInAccount.findFirst({
+          where: {
+            OR: [
+              { unipileId: accountId },
+              { id: accountId },
+            ],
+            tenantId: user.tenantId,
+          },
+        });
+
+        if (linkedInAccount) {
+          resolvedAccountId = linkedInAccount.id;
+          console.log(`🔄 Resolved Unipile ID ${accountId} → Internal ID ${resolvedAccountId}`);
+        }
+      }
+
+      await linkedInSalesNavScraper.setupSession(resolvedAccountId);
 
       return res.json({
         success: true,
@@ -51,9 +77,39 @@ export class LinkedInScrapingController {
         });
       }
 
+      // Resolve the correct LinkedIn Account ID
+      // The frontend may send either the internal ID or the Unipile ID
+      let resolvedAccountId = accountId;
+      
+      // Check if accountId is a Unipile ID (not a UUID format)
+      const isUUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(accountId);
+      
+      if (!isUUID) {
+        // Look up the internal ID from Unipile ID
+        const linkedInAccount = await prisma.linkedInAccount.findFirst({
+          where: {
+            OR: [
+              { unipileId: accountId },
+              { id: accountId },
+            ],
+            tenantId: user.tenantId,
+          },
+        });
+
+        if (!linkedInAccount) {
+          return res.status(404).json({
+            success: false,
+            message: `LinkedIn account not found for ID: ${accountId}`,
+          });
+        }
+
+        resolvedAccountId = linkedInAccount.id;
+        console.log(`🔄 Resolved Unipile ID ${accountId} → Internal ID ${resolvedAccountId}`);
+      }
+
       const results = await linkedInSalesNavScraper.scrape({
         tenantId: user.tenantId,
-        accountId,
+        accountId: resolvedAccountId,
         keywords,
         limit: limit || 25,
       });
@@ -64,6 +120,7 @@ export class LinkedInScrapingController {
         data: results,
       });
     } catch (err: any) {
+      console.error('❌ Scrape error:', err);
       return res.status(500).json({
         success: false,
         message: err.message,
@@ -73,15 +130,39 @@ export class LinkedInScrapingController {
 
   /* ================= STATUS ================= */
   async getStatus(req: AuthRequest, res: Response) {
+    const user = req.user;
+    
     const cookies = await prisma.linkedInCookies.findMany({
       where: { isActive: true },
       select: { linkedInAccountId: true },
     });
 
+    // Get the internal account IDs from cookies
+    const internalAccountIds = cookies.map((c) => c.linkedInAccountId);
+    
+    // Also look up the Unipile IDs for these accounts (for frontend compatibility)
+    let configuredAccounts: string[] = internalAccountIds;
+    
+    if (internalAccountIds.length > 0) {
+      const linkedInAccounts = await prisma.linkedInAccount.findMany({
+        where: {
+          id: { in: internalAccountIds },
+          ...(user?.tenantId ? { tenantId: user.tenantId } : {}),
+        },
+        select: { id: true, unipileId: true },
+      });
+      
+      // Return both internal IDs and Unipile IDs for compatibility
+      configuredAccounts = [
+        ...internalAccountIds,
+        ...linkedInAccounts.map((a) => a.unipileId).filter(Boolean),
+      ];
+    }
+
     return res.json({
       success: true,
       configured: cookies.length > 0,
-      configuredAccounts: cookies.map((c) => c.linkedInAccountId),
+      configuredAccounts: [...new Set(configuredAccounts)], // Remove duplicates
       method: 'Sales Navigator',
       mode: 'XHR Interception',
       cost: 'FREE',
