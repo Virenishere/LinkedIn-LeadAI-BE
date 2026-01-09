@@ -1,6 +1,12 @@
 import { Request, Response } from 'express';
 import { aiService } from './ai.service.js';
 import { AuthRequest } from '../../middlewares/auth.middleware.js';
+import {
+  triggerMessageGeneration,
+  generateMessagesForProspect,
+  getProspectsPendingMessageGeneration,
+  getProspectsReadyToSend,
+} from '../../crons/process-ai-message-generation.js';
 
 /**
  * AI Controller
@@ -351,6 +357,136 @@ export async function batchGenerateReplies(req: Request, res: Response) {
     return res.status(500).json({
       error: 'Internal Server Error',
       message: error.message || 'Failed to batch generate replies',
+    });
+  }
+}
+
+// ============================================================================
+// STEP 7: AI Message Generation Endpoints
+// ============================================================================
+
+/**
+ * POST /api/v1/ai/step7/trigger
+ * Manually trigger Step 7 message generation for all pending prospects
+ */
+export async function triggerStep7MessageGeneration(req: Request, res: Response) {
+  try {
+    const authReq = req as AuthRequest;
+    const tenantId = authReq.user?.tenantId;
+
+    if (!tenantId) {
+      return res.status(401).json({ success: false, error: 'Unauthorized' });
+    }
+
+    console.log('[Step 7 API] Manual trigger requested');
+    const result = await triggerMessageGeneration();
+
+    return res.json({
+      success: result.success,
+      message: result.message,
+      data: result.results,
+    });
+  } catch (error: any) {
+    console.error('Step 7 trigger error:', error);
+    return res.status(500).json({
+      success: false,
+      error: error.message || 'Failed to trigger message generation',
+    });
+  }
+}
+
+/**
+ * POST /api/v1/ai/step7/generate/:prospectId
+ * Generate messages for a single prospect
+ */
+export async function generateStep7MessagesForProspect(req: Request, res: Response) {
+  try {
+    const authReq = req as AuthRequest;
+    const tenantId = authReq.user?.tenantId;
+
+    if (!tenantId) {
+      return res.status(401).json({ success: false, error: 'Unauthorized' });
+    }
+
+    const { prospectId } = req.params;
+
+    if (!prospectId) {
+      return res.status(400).json({
+        success: false,
+        error: 'prospectId is required',
+      });
+    }
+
+    const result = await generateMessagesForProspect(prospectId, tenantId);
+
+    if (!result.success) {
+      return res.status(400).json(result);
+    }
+
+    return res.json(result);
+  } catch (error: any) {
+    console.error('Step 7 generate error:', error);
+    return res.status(500).json({
+      success: false,
+      error: error.message || 'Failed to generate messages',
+    });
+  }
+}
+
+/**
+ * GET /api/v1/ai/step7/pending
+ * Get prospects pending message generation (Step 7)
+ */
+export async function getStep7PendingProspects(req: Request, res: Response) {
+  try {
+    const authReq = req as AuthRequest;
+    const tenantId = authReq.user?.tenantId;
+
+    if (!tenantId) {
+      return res.status(401).json({ success: false, error: 'Unauthorized' });
+    }
+
+    const limit = parseInt(req.query.limit as string) || 50;
+    const result = await getProspectsPendingMessageGeneration(tenantId, limit);
+
+    return res.json({
+      success: true,
+      data: result,
+    });
+  } catch (error: any) {
+    console.error('Step 7 pending error:', error);
+    return res.status(500).json({
+      success: false,
+      error: error.message || 'Failed to get pending prospects',
+    });
+  }
+}
+
+/**
+ * GET /api/v1/ai/step7/ready-to-send
+ * Get prospects with generated messages ready to send
+ */
+export async function getStep7ReadyToSend(req: Request, res: Response) {
+  try {
+    const authReq = req as AuthRequest;
+    const tenantId = authReq.user?.tenantId;
+
+    if (!tenantId) {
+      return res.status(401).json({ success: false, error: 'Unauthorized' });
+    }
+
+    const limit = parseInt(req.query.limit as string) || 50;
+    const result = await getProspectsReadyToSend(tenantId, limit);
+
+    return res.json({
+      success: true,
+      data: result,
+    });
+  } catch (error: any) {
+    console.error('Step 7 ready-to-send error:', error);
+    return res.status(500).json({
+      success: false,
+      error: error.message || 'Failed to get ready-to-send prospects',
     });
   }
 }

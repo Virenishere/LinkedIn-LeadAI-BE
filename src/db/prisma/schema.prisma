@@ -223,6 +223,24 @@ model Prospect {
 
   enrichedAt DateTime?
 
+  // Step 7: AI-Generated Message Storage
+  adjustedMessage1     String? @db.Text  // First message (main opener) - Message 1.1
+  adjustedMessage2     String? @db.Text  // Follow-up message (3-4 days) - Message 2
+  adjustedMessage3     String? @db.Text  // Final follow-up with CTA - Message 3
+  adjustedMessage1Alt1 String? @db.Text  // Alternative version 1.2
+  adjustedMessage1Alt2 String? @db.Text  // Alternative version 1.3
+  adjustedMessage1Alt3 String? @db.Text  // Alternative version 1.4
+  messageVariation     String? @default("A") // Tracks which prompt version (A, B, C)
+  messagesGeneratedAt  DateTime?         // When AI messages were generated
+  
+  // Step 7: Message Sending Tracking
+  sentFirstMessage     Boolean @default(false)
+  sentSecondMessage    Boolean @default(false)
+  sentThirdMessage     Boolean @default(false)
+  firstMessageSentAt   DateTime?
+  secondMessageSentAt  DateTime?
+  thirdMessageSentAt   DateTime?
+
   // Connection Status
   status               ProspectStatus @default(IN_PIPELINE)
   connectionSentAt     DateTime?
@@ -274,6 +292,10 @@ model Prospect {
   @@index([attendeeId])
   @@index([attendeeProviderId])
   @@index([isOpenProfile])
+  @@index([sentFirstMessage])
+  @@index([sentSecondMessage])
+  @@index([sentThirdMessage])
+  @@index([messagesGeneratedAt])
 }
 
 // ============================================================================
@@ -746,6 +768,7 @@ enum ProspectStatus {
   ENRICHED
   CONNECTION_PENDING
   ACCEPTED_REQUEST    // Connection accepted but no message yet
+  READY_TO_SEND       // Step 7: AI messages generated, ready to send first message
   CONNECTED
   MESSAGE_1_SENT
   MESSAGE_2_SENT

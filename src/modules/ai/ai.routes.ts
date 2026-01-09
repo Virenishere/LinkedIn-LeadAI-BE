@@ -122,4 +122,51 @@ router.post('/batch-generate-replies', aiController.batchGenerateReplies);
  */
 // router.get('/stats', aiController.getAIStats);
 
+// ============================================================================
+// STEP 7: AI Message Generation Routes
+// ============================================================================
+
+/**
+ * POST /api/v1/ai/step7/trigger
+ * Manually trigger Step 7 message generation for all pending prospects
+ * 
+ * This will:
+ * 1. Find all prospects with status=ACCEPTED_REQUEST, hasReplied=false, has profileSummary
+ * 2. Generate 6 AI messages for each (Message 1.1, 2, 3 + alternatives)
+ * 3. Update status to READY_TO_SEND
+ * 
+ * Returns: { success, message, data: { processed, generated, failed, errors } }
+ */
+router.post('/step7/trigger', aiController.triggerStep7MessageGeneration);
+
+/**
+ * POST /api/v1/ai/step7/generate/:prospectId
+ * Generate messages for a single prospect
+ * 
+ * Params: prospectId
+ * 
+ * Returns: { success, message, messages: { message1, message2, message3 } }
+ */
+router.post('/step7/generate/:prospectId', aiController.generateStep7MessagesForProspect);
+
+/**
+ * GET /api/v1/ai/step7/pending
+ * Get prospects pending message generation
+ * 
+ * Query: limit? (default: 50)
+ * 
+ * Returns: { success, data: { total, prospects } }
+ */
+router.get('/step7/pending', aiController.getStep7PendingProspects);
+
+/**
+ * GET /api/v1/ai/step7/ready-to-send
+ * Get prospects with generated messages ready to send
+ * 
+ * Query: limit? (default: 50)
+ * 
+ * Returns: { success, data: { total, prospects } }
+ */
+router.get('/step7/ready-to-send', aiController.getStep7ReadyToSend);
+
 export default router;
