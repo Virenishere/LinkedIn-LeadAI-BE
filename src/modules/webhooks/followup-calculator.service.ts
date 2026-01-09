@@ -17,6 +17,7 @@ interface FollowUpConfig {
 }
 
 // Follow-up configuration by status
+// Step 8 Timing: Message 1→2: 3 days, Message 2→3: 4 days, After Message 3: 7 days (LTFU)
 const FOLLOWUP_CONFIG: Record<string, FollowUpConfig> = {
   QUALIFICATION: { days: 2, description: 'Qualification stage - follow up in 2 days' },
   LTFU: { days: 35, description: 'Long-term follow-up - follow up in 35 days' },
@@ -24,9 +25,9 @@ const FOLLOWUP_CONFIG: Record<string, FollowUpConfig> = {
   REVIEW: { days: null, description: 'Needs manual review - no automatic follow-up' },
   DQ: { days: null, description: 'Disqualified - no follow-up' },
   REPLIED: { days: 1, description: 'Replied - quick follow-up in 1 day' },
-  MESSAGE_1_SENT: { days: 3, description: 'Message 1 sent - follow up in 3 days' },
-  MESSAGE_2_SENT: { days: 5, description: 'Message 2 sent - follow up in 5 days' },
-  MESSAGE_3_SENT: { days: 7, description: 'Message 3 sent - follow up in 7 days' },
+  MESSAGE_1_SENT: { days: 3, description: 'Message 1 sent - follow up in 3 days (Step 8)' },
+  MESSAGE_2_SENT: { days: 4, description: 'Message 2 sent - follow up in 4 days (Step 8)' },
+  MESSAGE_3_SENT: { days: 7, description: 'Message 3 sent - follow up in 7 days / LTFU (Step 8)' },
   ACCEPTED_REQUEST: { days: 1, description: 'Connection accepted - send first message in 1 day' },
   CONNECTED: { days: 1, description: 'Connected - send first message in 1 day' },
   CONNECTION_PENDING: { days: 7, description: 'Connection pending - check back in 7 days' },

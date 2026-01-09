@@ -3,6 +3,11 @@ import { authMiddleware } from '../../middlewares/auth.middleware.js';
 import { messageLimiter } from '../../middlewares/rateLimit.middleware.js';
 import * as messagesController from './message.controller.js';
 import * as browserMessageController from './browser-message.controller.js';
+import {
+  triggerMessageSending,
+  getMessageSendingStats,
+  getProspectsPendingMessages,
+} from '../../crons/process-message-sending.js';
 
 const router = Router();
 
@@ -97,5 +102,128 @@ router.get('/chat/:chatId/info', messagesController.getChatInfo);
  * Returns: Session status and details
  */
 router.get('/browser-session-status', browserMessageController.checkBrowserSessionStatus);
+
+// ============================================================================
+// STEP 8: Message Dispatcher Endpoints
+// ============================================================================
+
+/**
+ * POST /api/v1/messages/step8/trigger
+ * Manually trigger Step 8 message sending automation
+ * Sends first, second, and third messages to eligible prospects
+ *
+ * Returns: Processing results
+ */
+router.post('/step8/trigger', async (req, res) => {
+  try {
+    const tenantId = (req as any).user?.tenantId;
+    const result = await triggerMessageSending(tenantId);
+    
+    if (!result.success) {
+      return res.status(400).json(result);
+    }
+    
+    return res.json(result);
+  } catch (error: any) {
+    console.error('[Step 8 API] Error triggering message sending:', error.message);
+    return res.status(500).json({
+      success: false,
+      message: `Failed to trigger message sending: ${error.message}`,
+    });
+  }
+});
+
+/**
+ * GET /api/v1/messages/step8/stats
+ * Get Step 8 message sending statistics
+ * 
+ * Returns: {
+ *   readyToSend: number,       // Prospects ready for first message
+ *   pendingSecondMessage: number, // Due for second message
+ *   pendingThirdMessage: number,  // Due for third message
+ *   sentToday: number,         // Messages sent today
+ *   dailyLimit: number         // Daily message limit
+ * }
+ */
+router.get('/step8/stats', async (req, res) => {
+  try {
+    const tenantId = (req as any).user?.tenantId;
+    
+    if (!tenantId) {
+      return res.status(401).json({
+        success: false,
+        message: 'Tenant ID not found',
+      });
+    }
+    
+    const stats = await getMessageSendingStats(tenantId);
+    
+    return res.json({
+      success: true,
+      data: stats,
+    });
+  } catch (error: any) {
+    console.error('[Step 8 API] Error getting stats:', error.message);
+    return res.status(500).json({
+      success: false,
+      message: `Failed to get stats: ${error.message}`,
+    });
+  }
+});
+
+/**
+ * GET /api/v1/messages/step8/pending/:messageType
+ * Get list of prospects pending a specific message type
+ * 
+ * Params:
+ *   messageType: 'first' | 'second' | 'third'
+ * 
+ * Query:
+ *   limit?: number (default: 50)
+ * 
+ * Returns: Array of prospects with their details
+ */
+router.get('/step8/pending/:messageType', async (req, res) => {
+  try {
+    const tenantId = (req as any).user?.tenantId;
+    const { messageType } = req.params;
+    const limit = parseInt(req.query.limit as string) || 50;
+    
+    if (!tenantId) {
+      return res.status(401).json({
+        success: false,
+        message: 'Tenant ID not found',
+      });
+    }
+    
+    if (!['first', 'second', 'third'].includes(messageType)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid message type. Must be: first, second, or third',
+      });
+    }
+    
+    const prospects = await getProspectsPendingMessages(
+      tenantId,
+      messageType as 'first' | 'second' | 'third',
+      limit
+    );
+    
+    return res.json({
+      success: true,
+      data: {
+        messageType,
+        count: prospects.length,
+        prospects,
+      },
+    });
+  } catch (error: any) {
+    console.error('[Step 8 API] Error getting pending prospects:', error.message);
+    return res.status(500).json({
+      success: false,
+      message: `Failed to get pending prospects: ${error.message}`,
+    });
+  }
+});
 
 export default router;

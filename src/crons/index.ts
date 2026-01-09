@@ -17,6 +17,12 @@ import {
   getProspectsPendingMessageGeneration,
   getProspectsReadyToSend,
 } from './process-ai-message-generation.js';
+import {
+  startMessageSendingCron,
+  triggerMessageSending,
+  getMessageSendingStats,
+  getProspectsPendingMessages,
+} from './process-message-sending.js';
 
 export function startAllCronJobs() {
   console.log('🕐 Starting all cron jobs...');
@@ -29,6 +35,7 @@ export function startAllCronJobs() {
   startEnrichAcceptedConnectionsCron(); // Step 3: Enrich accepted connections with attendee_id (runs every 30 mins)
   startAIProfileAnalysisCron(); // Step 6: AI Profile Analysis (runs every 15 minutes)
   startAIMessageGenerationCron(); // Step 7: AI Message Generation (runs at 9:00 AM and 5:30 PM)
+  startMessageSendingCron(); // Step 8: Message Sending (runs at 9:30 AM, 1:00 PM, 4:30 PM + every 30 mins)
 
   console.log('✅ All cron jobs started');
 }
@@ -52,4 +59,9 @@ export {
   generateMessagesForProspect,
   getProspectsPendingMessageGeneration,
   getProspectsReadyToSend,
+  // Step 8: Message Sending exports
+  startMessageSendingCron,
+  triggerMessageSending,
+  getMessageSendingStats,
+  getProspectsPendingMessages,
 };
