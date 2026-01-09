@@ -13,6 +13,7 @@ import { prisma } from '../../db/prisma/client.js';
 import { openai, aiConfig } from '../../config/openai.js';
 import { unipileConfig } from '../../config/unipile.js';
 import axios from 'axios';
+import type { ProspectStatus, Prisma } from '../../generated/prisma/index.js';
 import {
   step9InmailSubjectPrompt,
   step9InmailMessagePrompt,
@@ -86,6 +87,19 @@ class InmailService {
       }
 
       // Prepare prospect data for AI
+      // Handle JSON fields properly
+      const painPointsArray = Array.isArray(prospect.painPoints)
+        ? (prospect.painPoints as unknown as string[])
+        : prospect.painPoints
+        ? [String(prospect.painPoints)]
+        : undefined;
+      
+      const interestsArray = Array.isArray(prospect.interests)
+        ? (prospect.interests as unknown as string[])
+        : prospect.interests
+        ? [String(prospect.interests)]
+        : undefined;
+
       const prospectData: Step9ProspectData = {
         firstName: prospect.firstName,
         lastName: prospect.lastName,
@@ -97,16 +111,8 @@ class InmailService {
         profileSummary: prospect.profileSummary || undefined,
         summary: prospect.summary || undefined,
         jobDescription: prospect.jobDescription || undefined,
-        painPoints: Array.isArray(prospect.painPoints)
-          ? prospect.painPoints
-          : prospect.painPoints
-          ? [String(prospect.painPoints)]
-          : undefined,
-        interests: Array.isArray(prospect.interests)
-          ? prospect.interests
-          : prospect.interests
-          ? [String(prospect.interests)]
-          : undefined,
+        painPoints: painPointsArray,
+        interests: interestsArray,
       };
 
       console.log(`[InMail Service] Generating InMail for ${prospect.fullName}...`);
@@ -486,10 +492,10 @@ class InmailService {
       hasProfileAnalysis: boolean;
     }>;
   }> {
-    const whereClause = {
+    const whereClause: Prisma.ProspectWhereInput = {
       tenantId,
       isOpenProfile: true,
-      status: 'OPEN_PROFILE',
+      status: 'OPEN_PROFILE' as ProspectStatus,
       linkedInUrl: { not: '' },
       profileSummary: { not: null },
       inmailSubject: null,
@@ -543,9 +549,9 @@ class InmailService {
       inmailGeneratedAt: Date | null;
     }>;
   }> {
-    const whereClause = {
+    const whereClause: Prisma.ProspectWhereInput = {
       tenantId,
-      status: 'INMAIL_READY_TO_REVIEW',
+      status: 'INMAIL_READY_TO_REVIEW' as ProspectStatus,
       inmailSubject: { not: null },
       inmailMessage: { not: null },
     };
@@ -587,9 +593,9 @@ class InmailService {
       inmailSent: boolean;
     }>;
   }> {
-    const whereClause = {
+    const whereClause: Prisma.ProspectWhereInput = {
       tenantId,
-      status: 'READY_TO_SEND_INMAIL',
+      status: 'READY_TO_SEND_INMAIL' as ProspectStatus,
       inmailSubject: { not: null },
       inmailMessage: { not: null },
       inmailSent: false,
@@ -621,9 +627,9 @@ class InmailService {
     const sevenDaysAgo = new Date();
     sevenDaysAgo.setDate(sevenDaysAgo.getDate() - INMAIL_FOLLOWUP_DAYS);
 
-    const whereClause = {
+    const whereClause: Prisma.ProspectWhereInput = {
       tenantId,
-      status: 'INMAIL_SENT',
+      status: 'INMAIL_SENT' as ProspectStatus,
       inmailSent: true,
       inmailSentAt: { lt: sevenDaysAgo },
       hasReplied: false,
