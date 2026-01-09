@@ -332,6 +332,16 @@ class LinkedInController {
   /**
    * 🔍 Search LinkedIn / Sales Navigator Leads
    * POST /api/v1/unipile/linkedin/search
+   * 
+   * Body params:
+   * - keywords: Search keywords (required if no searchUrl)
+   * - location: Location filter
+   * - industry: Industry filter  
+   * - company_size: Company size filter
+   * - limit: Number of results (default: 25)
+   * - offset: Pagination offset
+   * - searchUrl: Direct Sales Navigator URL (e.g., saved search URL)
+   * - cursor: Pagination cursor from previous response
    */
   async searchLeads(req: Request, res: Response) {
     try {
@@ -351,13 +361,14 @@ class LinkedInController {
         });
       }
 
-      const { keywords, location, industry, company_size, limit, offset } = req.body || {};
+      const { keywords, location, industry, company_size, limit, offset, searchUrl, cursor } = req.body || {};
 
       // ✅ Guard: at least one search input required
-      if (!keywords && !location && !industry && !company_size) {
+      // searchUrl is also valid as the only input (for saved searches)
+      if (!keywords && !location && !industry && !company_size && !searchUrl) {
         return res.status(400).json({
           success: false,
-          message: 'At least one search filter is required',
+          message: 'At least one search filter or searchUrl is required',
         });
       }
 
@@ -368,6 +379,8 @@ class LinkedInController {
         location,
         industry,
         company_size,
+        searchUrl: searchUrl ? '(provided)' : undefined,
+        cursor: cursor ? '(provided)' : undefined,
         limit,
       });
 
@@ -380,12 +393,15 @@ class LinkedInController {
         company_size,
         limit: limit ?? 25,
         offset: offset ?? 0,
+        searchUrl,  // Direct Sales Nav URL (like n8n workflow)
+        cursor,     // Pagination cursor
       });
 
       console.log('[searchLeads] Results received:', {
         success: searchResult.success,
         total: searchResult.total,
         resultsCount: Array.isArray(searchResult.results) ? searchResult.results.length : 0,
+        hasCursor: !!searchResult.cursor,
       });
 
       return res.status(200).json({

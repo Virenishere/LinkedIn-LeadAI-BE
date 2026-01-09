@@ -9,12 +9,74 @@ interface SalesNavFilters {
   accountId: string;
 }
 
+/**
+ * Check if Playwright browser is available
+ * Exported for use in controllers
+ */
+export async function checkBrowserAvailability(): Promise<{ available: boolean; error?: string }> {
+  try {
+    // Try to get browser executable path
+    const executablePath = chromium.executablePath();
+    console.log(`🔍 Playwright chromium path: ${executablePath}`);
+    
+    // Check if we can launch a browser
+    const testBrowser = await chromium.launch({
+      headless: true,
+      args: ['--no-sandbox', '--disable-setuid-sandbox'],
+    });
+    await testBrowser.close();
+    
+    return { available: true };
+  } catch (error: any) {
+    console.error('⚠️ Playwright browser check failed:', error.message);
+    return { 
+      available: false, 
+      error: error.message.includes('Executable doesn\'t exist') 
+        ? 'Playwright browsers are not installed. Run: npx playwright install chromium'
+        : error.message 
+    };
+  }
+}
+
 export class LinkedInSalesNavigatorScraper {
   private browser: Browser | null = null;
   private context: BrowserContext | null = null;
+  private static playwrightAvailable: boolean | null = null;
+  private static playwrightError: string | null = null;
+
+  /**
+   * Check if Playwright is available (cached)
+   */
+  private async isPlaywrightAvailable(): Promise<{ available: boolean; error?: string }> {
+    // Return cached result if available
+    if (LinkedInSalesNavigatorScraper.playwrightAvailable !== null) {
+      return { 
+        available: LinkedInSalesNavigatorScraper.playwrightAvailable,
+        error: LinkedInSalesNavigatorScraper.playwrightError || undefined
+      };
+    }
+
+    const result = await checkBrowserAvailability();
+    LinkedInSalesNavigatorScraper.playwrightAvailable = result.available;
+    LinkedInSalesNavigatorScraper.playwrightError = result.error || null;
+    
+    return result;
+  }
 
   /* ================= INIT ================= */
   private async init(accountId: string, headed = false) {
+    // First check if Playwright is available
+    const { available, error } = await this.isPlaywrightAvailable();
+    if (!available) {
+      throw new Error(
+        `Browser automation is not available: ${error}\n\n` +
+        `To fix this issue:\n` +
+        `1. On local development: Run 'npx playwright install chromium'\n` +
+        `2. On Render/production: Ensure the Dockerfile installs Playwright dependencies\n` +
+        `3. Or use the API Search method instead of Scraper Search`
+      );
+    }
+
     // If browser exists but is closed, reset it
     if (this.browser) {
       try {
@@ -35,11 +97,23 @@ export class LinkedInSalesNavigatorScraper {
 
     console.log('🚀 Initializing browser...');
 
-    this.browser = await chromium.launch({
-      headless: !headed,
-      slowMo: headed ? 80 : 0,
-      args: ['--no-sandbox', '--disable-setuid-sandbox'],
-    });
+    try {
+      this.browser = await chromium.launch({
+        headless: !headed,
+        slowMo: headed ? 80 : 0,
+        args: ['--no-sandbox', '--disable-setuid-sandbox'],
+      });
+    } catch (launchError: any) {
+      // Reset the cached availability check
+      LinkedInSalesNavigatorScraper.playwrightAvailable = null;
+      LinkedInSalesNavigatorScraper.playwrightError = null;
+      
+      throw new Error(
+        `Failed to launch browser: ${launchError.message}\n\n` +
+        `This usually means Playwright browsers are not installed.\n` +
+        `Run: npx playwright install chromium`
+      );
+    }
 
     this.context = await this.browser.newContext({
       viewport: { width: 1280, height: 800 },

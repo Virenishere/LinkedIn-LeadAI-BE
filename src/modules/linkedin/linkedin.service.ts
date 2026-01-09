@@ -8,15 +8,13 @@ import type { ProspectStatus } from '../../types/prisma.js';
 class LinkedInService {
   /**
    * Build LinkedIn Sales Navigator search URL from filters
-   * Unipile requires the actual Sales Navigator URL, not individual parameters
+   * 
+   * WORKING FORMAT (from n8n workflow):
+   * POST /api/v1/linkedin/search?account_id={accountId}
+   * Body: { "url": "https://www.linkedin.com/sales/search/people?savedSearchId=..." }
    *
-   * IMPORTANT: LinkedIn Sales Navigator requires URNs (Uniform Resource Names) for:
-   * - Location: Must be in format "urn:li:geo:103644278" (not location names like "New York")
-   * - Industry: Must be in format "urn:li:fsd_industry:4" (not industry names like "Technology")
-   *
-   * If invalid formats are provided, they will be skipped with a warning.
-   *
-   * We try multiple URL formats to find one that works with Unipile's API to test
+   * The Unipile API supports passing a Sales Navigator URL directly.
+   * Keywords are appended as a simple query string.
    */
   private buildSalesNavSearchUrl(filters: {
     keywords?: string;
@@ -25,46 +23,49 @@ class LinkedInService {
     company_size?: string;
     limit?: number;
     offset?: number;
+    searchUrl?: string; // Direct Sales Navigator URL (e.g., saved search)
   }): string {
+    // If a direct searchUrl is provided, use it (for saved searches)
+    if (filters.searchUrl && filters.searchUrl.includes('linkedin.com/sales')) {
+      console.log('[buildSalesNavSearchUrl] Using direct searchUrl:', filters.searchUrl);
+      return filters.searchUrl;
+    }
+
     const baseUrl = 'https://www.linkedin.com/sales/search/people';
 
-    const queryParts: string[] = [];
-
-    // Keywords
+    // Build keywords from all filter inputs for a simpler URL format
+    const keywordParts: string[] = [];
+    
     if (filters.keywords) {
-      queryParts.push(`keywords:${filters.keywords}`);
+      keywordParts.push(filters.keywords);
+    }
+    
+    // For location/industry, if they're not URNs, treat them as keywords
+    if (filters.location) {
+      if (!filters.location.startsWith('urn:li:')) {
+        keywordParts.push(filters.location);
+      }
+    }
+    
+    if (filters.industry) {
+      if (!filters.industry.startsWith('urn:li:')) {
+        keywordParts.push(filters.industry);
+      }
     }
 
-    // Location (URN only) test
-    if (filters.location?.startsWith('urn:li:geo:')) {
-      queryParts.push(`geoUrn:${filters.location}`);
+    if (keywordParts.length === 0) {
+      throw new Error('At least one search keyword is required');
     }
 
-    // Industry (URN only)
-    if (
-      filters.industry?.startsWith('urn:li:fsd_industry:') ||
-      filters.industry?.startsWith('urn:li:industry:')
-    ) {
-      queryParts.push(`industry:${filters.industry}`);
-    }
-
-    // Company size
-    if (filters.company_size) {
-      queryParts.push(`companySize:${filters.company_size}`);
-    }
-
-    // ❗ REQUIRED
-    if (queryParts.length === 0) {
-      throw new Error('At least one valid Sales Navigator filter is required');
-    }
-
-    // ✅ THIS WAS MISSING
-    const queryString = queryParts.join(' AND ');
-
-    const limit = filters.limit ?? 25;
-    const offset = filters.offset ?? 0;
-
-    return `${baseUrl}?query=(${encodeURIComponent(queryString)})&count=${limit}&start=${offset}`;
+    // Build a simple keywords-based search URL
+    // This format is more reliable with Unipile
+    const keywords = keywordParts.join(' ');
+    
+    // URL encode the keywords properly
+    const encodedKeywords = encodeURIComponent(keywords);
+    
+    // Simple format that works with Unipile
+    return `${baseUrl}?query=(keywords%3A${encodedKeywords})`;
   }
 
   /**
@@ -318,7 +319,11 @@ class LinkedInService {
 
   /**
    * Search LinkedIn / Sales Navigator Leads
-   * CORRECT FORMAT: POST with account_id as query param and url in body
+   * 
+   * CORRECT FORMAT (from working n8n workflow):
+   * POST https://{dsn}/api/v1/linkedin/search?account_id={accountId}
+   * Headers: X-API-KEY, accept: application/json, content-type: application/json
+   * Body: { "url": "https://www.linkedin.com/sales/search/people?...", "cursor": "..." }
    */
   async searchLeads(filters: {
     tenantId: string;
@@ -328,6 +333,8 @@ class LinkedInService {
     company_size?: string;
     limit?: number;
     offset?: number;
+    searchUrl?: string; // Direct Sales Navigator URL (e.g., saved search URL)
+    cursor?: string;    // Pagination cursor from previous response
   }) {
     // Resolve LinkedIn account for this tenant (first active)
     let account: any = null;
@@ -372,13 +379,27 @@ class LinkedInService {
     const limit = filters.limit ?? 25;
     const offset = filters.offset ?? 0;
 
+    // Build the Sales Navigator search URL
     const salesNavUrl = this.buildSalesNavSearchUrl({
       ...filters,
       limit,
       offset,
+      searchUrl: filters.searchUrl,
     });
     console.log('[searchLeads] Sales Nav URL:', salesNavUrl);
     console.log('[searchLeads] Filters used:', filters);
+    console.log('[searchLeads] Cursor:', filters.cursor || 'none');
+
+    // Build request body - matches n8n workflow format exactly
+    // n8n workflow body: { "url": "https://...", "cursor": "..." }
+    const searchBody: any = {
+      url: salesNavUrl,
+    };
+    
+    // Add cursor if provided (for pagination)
+    if (filters.cursor) {
+      searchBody.cursor = filters.cursor;
+    }
 
     // Build search parameters as JSON (alternative approach)
     const searchParams: any = {
@@ -401,18 +422,20 @@ class LinkedInService {
     searchParams.offset = offset;
 
     // Try multiple endpoints and request formats
-    // Prioritize the working format first
+    // PRIMARY: URL-based search with account_id as query param (from working n8n workflow)
     const endpointsToTry = [
-      // Format 1: URL-based search with query format (THIS IS THE WORKING FORMAT)
+      // Format 1: EXACT format from working n8n workflow
+      // POST /api/v1/linkedin/search?account_id={accountId}
+      // Body: { "url": "...", "cursor": "..." }
       {
         url: `${apiUrl}/api/v1/linkedin/search?account_id=${account.unipileId}`,
-        body: { url: salesNavUrl },
-        description: 'URL-based search (query format) - PRIMARY',
+        body: searchBody,
+        description: 'URL-based search (n8n format) - PRIMARY',
       },
-      // Fallback formats (in case the primary fails)
+      // Fallback: account_id in body
       {
         url: `${apiUrl}/api/v1/linkedin/search`,
-        body: { account_id: account.unipileId, url: salesNavUrl },
+        body: { account_id: account.unipileId, ...searchBody },
         description: 'URL-based search (body param)',
       },
       // Format 2: Direct search with JSON parameters
@@ -457,8 +480,10 @@ class LinkedInService {
           dataKeys: Object.keys(response.data || {}),
         });
 
-        // Parse response
+        // Parse response - n8n workflow response format:
+        // { items: [...], cursor: "..." }
         let results = response.data;
+        let nextCursor = response.data?.cursor || null;
 
         if (response.data?.items) {
           results = response.data.items;
@@ -480,6 +505,9 @@ class LinkedInService {
         }
 
         console.log('[searchLeads] ✅ Found', results.length, 'results');
+        if (nextCursor) {
+          console.log('[searchLeads] ✅ Next cursor available for pagination');
+        }
 
         // Automatically store results in database for easier lookup when sending invitations
         // This ensures member_urn is stored and profiles can be found by public identifier
@@ -503,8 +531,9 @@ class LinkedInService {
           total: results.length,
           limit,
           offset,
+          cursor: nextCursor, // For pagination (like n8n workflow)
           nextOffset: offset + results.length,
-          hasMore: results.length === limit,
+          hasMore: results.length === limit || !!nextCursor,
           account: {
             id: account.id,
             profileName: account.profileName,

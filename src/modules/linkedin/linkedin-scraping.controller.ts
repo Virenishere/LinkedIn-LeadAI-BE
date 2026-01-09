@@ -1,7 +1,7 @@
 import { Response } from 'express';
 import { AuthRequest } from '../../middlewares/auth.middleware.js';
 import { prisma } from '../../db/prisma/client.js';
-import { linkedInSalesNavScraper } from './linkedin-scraper.service.js';
+import { linkedInSalesNavScraper, checkBrowserAvailability } from './linkedin-scraper.service.js';
 
 export class LinkedInScrapingController {
   /* ================= SETUP ================= */
@@ -14,6 +14,17 @@ export class LinkedInScrapingController {
         return res.status(400).json({
           success: false,
           message: 'accountId is required',
+        });
+      }
+
+      // Check if browser automation is available first
+      const browserCheck = await checkBrowserAvailability();
+      if (!browserCheck.available) {
+        return res.status(503).json({
+          success: false,
+          message: browserCheck.error || 'Browser automation is not available on this server',
+          browserUnavailable: true,
+          suggestion: 'Please use API Search instead of Scraper Search, or contact support.',
         });
       }
 
@@ -49,9 +60,18 @@ export class LinkedInScrapingController {
         message: 'LinkedIn Sales Navigator cookies saved successfully',
       });
     } catch (err: any) {
-      return res.status(500).json({
+      // Check if this is a browser availability error
+      const isBrowserError = err.message.includes('Browser automation') || 
+                            err.message.includes('Playwright') ||
+                            err.message.includes('Executable');
+      
+      return res.status(isBrowserError ? 503 : 500).json({
         success: false,
         message: err.message,
+        browserUnavailable: isBrowserError,
+        suggestion: isBrowserError 
+          ? 'Please use API Search instead of Scraper Search, or contact support.'
+          : undefined,
       });
     }
   }
@@ -132,6 +152,9 @@ export class LinkedInScrapingController {
   async getStatus(req: AuthRequest, res: Response) {
     const user = req.user;
     
+    // Check browser availability
+    const browserCheck = await checkBrowserAvailability();
+    
     const cookies = await prisma.linkedInCookies.findMany({
       where: { isActive: true },
       select: { linkedInAccountId: true },
@@ -166,6 +189,12 @@ export class LinkedInScrapingController {
       method: 'Sales Navigator',
       mode: 'XHR Interception',
       cost: 'FREE',
+      // Browser availability info
+      browserAvailable: browserCheck.available,
+      browserError: browserCheck.error,
+      suggestion: !browserCheck.available 
+        ? 'Browser-based scraping is not available. Please use API Search instead.'
+        : undefined,
     });
   }
 }
