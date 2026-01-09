@@ -676,6 +676,13 @@ model DailyAccountUsage {
   connectionsSent Int      @default(0)
   inMailsSent     Int      @default(0)
   messagesSent    Int      @default(0)
+  
+  // Step 4: Hourly limit tracking for connection requests
+  hourlyConnectionsSent Int      @default(0)       // Connections sent in current hour
+  lastHourlyResetAt     DateTime @default(now())   // When hourly count was last reset
+  hourlyLimit           Int      @default(15)      // Random 13-15 per hour
+  dailyLimit            Int      @default(35)      // Random 30-35 per day
+  postsLikedToday       Int      @default(0)       // Posts liked today (for Step 4D)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -727,6 +734,10 @@ enum ProspectStatus {
   // Step 2: Initial pipeline statuses
   IN_PIPELINE         // Default status for new prospects from Sales Nav scraping
   OPEN_PROFILE        // Open Profile prospects (can receive free InMail)
+  
+  // Step 4: Connection request queue status
+  REQUEST_IN_QUEUE    // Queued for connection request (Step 4)
+  CONNECTION_REQUEST_FAILED // Connection request failed (Step 4)
   
   // Legacy/existing statuses
   SCRAPED

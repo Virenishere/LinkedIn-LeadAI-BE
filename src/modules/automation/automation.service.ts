@@ -2,6 +2,7 @@ import { prisma } from '../../db/prisma/client.js';
 import { connectionQueue } from '../../queues/connection.queue.js';
 import type { AutomationStatus } from '../../types/prisma.js';
 import { linkedinService } from '../linkedin/linkedin.service.js';
+import { triggerConnectionAutomation } from '../../crons/process-connection-automations.js';
 
 interface CreateAutomationData {
   tenantId: string;
@@ -555,6 +556,7 @@ class AutomationService {
   /**
    * Manually trigger automation processing
    * This can be called via API to test or manually trigger sending
+   * Uses the new Step 4 cron trigger with proper delays and post liking
    */
   async triggerAutomation(automationId: string, tenantId: string) {
     const automation = await prisma.connectionAutomation.findFirst({
@@ -576,8 +578,11 @@ class AutomationService {
       throw new Error('Automation is not running');
     }
 
-    // Process immediately
-    await this.processAutomationImmediately(automationId);
+    // Trigger the new Step 4 connection automation cron
+    // This includes proper 2-3 minute delays, hourly/daily limits, and post liking
+    const result = await triggerConnectionAutomation();
+    
+    console.log(`[triggerAutomation] Trigger result:`, result);
 
     // Return updated automation
     return this.getAutomationById(automationId, tenantId);
