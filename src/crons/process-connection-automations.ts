@@ -204,8 +204,9 @@ async function incrementConnectionCounts(linkedInAccountId: string): Promise<voi
 
 /**
  * Find ONE prospect in the queue for connection request (Step 4B)
+ * If no prospects in database, search LinkedIn for new ones
  */
-async function findProspectInQueue(tenantId: string, linkedInAccountId: string): Promise<any | null> {
+async function findProspectInQueue(tenantId: string, linkedInAccountId: string, automation?: any): Promise<any | null> {
   // Look for prospects with REQUEST_IN_QUEUE status first
   let prospect = await prisma.prospect.findFirst({
     where: {
@@ -236,7 +237,132 @@ async function findProspectInQueue(tenantId: string, linkedInAccountId: string):
     });
   }
   
+  // If still no prospects and we have automation filters, search LinkedIn for new ones
+  if (!prospect && automation) {
+    console.log(`[Cron] No prospects in queue, searching LinkedIn for new prospects...`);
+    prospect = await searchAndSaveNewProspect(automation);
+  }
+  
   return prospect;
+}
+
+/**
+ * Search LinkedIn for new prospects and save them to database
+ */
+async function searchAndSaveNewProspect(automation: any): Promise<any | null> {
+  try {
+    // Build search filters from automation settings
+    const hasKeywords = automation.keywords && automation.keywords.trim().length > 0;
+    const hasValidLocation = automation.locations && (
+      automation.locations.startsWith('urn:li:geo:') || 
+      automation.locations.startsWith('urn:li:fsd_geo:')
+    );
+    const hasValidIndustry = automation.industries && (
+      automation.industries.startsWith('urn:li:fsd_industry:') || 
+      automation.industries.startsWith('urn:li:industry:')
+    );
+
+    if (!hasKeywords && !hasValidLocation && !hasValidIndustry) {
+      console.log(`[Cron] No valid search filters for automation ${automation.id}`);
+      return null;
+    }
+
+    const searchFilters: any = {
+      tenantId: automation.tenantId,
+      limit: 20, // Get 20 prospects at a time
+      offset: automation.searchOffset || 0, // Track where we are in search results
+    };
+    
+    if (hasKeywords) searchFilters.keywords = automation.keywords.trim();
+    if (hasValidLocation) searchFilters.location = automation.locations;
+    if (hasValidIndustry) searchFilters.industry = automation.industries;
+
+    console.log(`[Cron] Searching LinkedIn with offset ${searchFilters.offset}...`);
+    const searchResult = await linkedinService.searchLeads(searchFilters);
+
+    if (!searchResult || !searchResult.results || searchResult.results.length === 0) {
+      console.log(`[Cron] No new prospects found from LinkedIn search`);
+      return null;
+    }
+
+    console.log(`[Cron] Found ${searchResult.results.length} prospects from LinkedIn`);
+
+    // Save all prospects and find one that hasn't been contacted
+    for (const searchProspect of searchResult.results) {
+      const prospectUrl = searchProspect.public_profile_url || searchProspect.profile_url;
+      const prospectId = searchProspect.linkedInId || searchProspect.member_urn || searchProspect.fsd_profile_id;
+
+      // Check if already exists
+      const existingProspect = await prisma.prospect.findFirst({
+        where: {
+          tenantId: automation.tenantId,
+          OR: [
+            { linkedInId: prospectId },
+            { linkedInUrl: prospectUrl },
+          ],
+        },
+      });
+
+      // Skip if already contacted
+      if (existingProspect && (
+        existingProspect.status === 'CONNECTION_PENDING' ||
+        existingProspect.status === 'CONNECTED' ||
+        existingProspect.connectionSentAt
+      )) {
+        continue;
+      }
+
+      // Create new prospect if doesn't exist
+      if (!existingProspect) {
+        const newProspect = await prisma.prospect.create({
+          data: {
+            tenantId: automation.tenantId,
+            linkedInAccountId: automation.linkedInAccountId,
+            linkedInUrl: prospectUrl,
+            linkedInId: prospectId,
+            firstName: searchProspect.first_name || searchProspect.firstName || '',
+            lastName: searchProspect.last_name || searchProspect.lastName || '',
+            fullName: searchProspect.full_name || searchProspect.fullName ||
+              `${searchProspect.first_name || ''} ${searchProspect.last_name || ''}`.trim(),
+            headline: searchProspect.headline || searchProspect.title,
+            location: searchProspect.location || searchProspect.geo_location,
+            company: searchProspect.company || searchProspect.company_name,
+            position: searchProspect.position || searchProspect.title,
+            avatarUrl: searchProspect.profile_picture_url || searchProspect.avatar_url,
+            status: 'SCRAPED',
+            source: 'AUTOMATION',
+          },
+        });
+        
+        console.log(`[Cron] Created new prospect: ${newProspect.fullName}`);
+        
+        // Update search offset for next time
+        await prisma.connectionAutomation.update({
+          where: { id: automation.id },
+          data: { searchOffset: (automation.searchOffset || 0) + searchResult.results.length },
+        });
+        
+        return newProspect;
+      }
+
+      // Return existing prospect if it's eligible
+      if (existingProspect && !existingProspect.connectionSentAt) {
+        return existingProspect;
+      }
+    }
+
+    // Update offset even if no new prospects (to move past already-contacted ones)
+    await prisma.connectionAutomation.update({
+      where: { id: automation.id },
+      data: { searchOffset: (automation.searchOffset || 0) + searchResult.results.length },
+    });
+
+    console.log(`[Cron] All prospects from this batch already contacted, will try next batch`);
+    return null;
+  } catch (error: any) {
+    console.error(`[Cron] Error searching LinkedIn:`, error.message);
+    return null;
+  }
 }
 
 /**
@@ -379,11 +505,11 @@ async function processAutomation(automation: any): Promise<boolean> {
   
   console.log(`[Cron] Limits OK - Hourly: ${limitCheck.remainingHourly} remaining, Daily: ${limitCheck.remainingDaily} remaining`);
   
-  // B. Find ONE person in queue (Step 4B)
-  const prospect = await findProspectInQueue(automation.tenantId, automation.linkedInAccountId);
+  // B. Find ONE person in queue (Step 4B) - will search LinkedIn if queue is empty
+  const prospect = await findProspectInQueue(automation.tenantId, automation.linkedInAccountId, automation);
   
   if (!prospect) {
-    console.log(`[Cron] No prospects in queue for automation ${automation.id}`);
+    console.log(`[Cron] No prospects available for automation ${automation.id} (queue empty and no new LinkedIn results)`);
     return false;
   }
   

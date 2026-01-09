@@ -471,6 +471,7 @@ model ConnectionAutomation {
   acceptedRequests Int @default(0)
   pendingRequests  Int @default(0)
   welcomeMessagesSent Int @default(0) // Track welcome messages sent
+  searchOffset     Int @default(0) // Track position in LinkedIn search results for pagination
 
   // Timestamps
   stoppedAt DateTime?
