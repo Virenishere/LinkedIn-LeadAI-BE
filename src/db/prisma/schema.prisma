@@ -241,6 +241,13 @@ model Prospect {
   secondMessageSentAt  DateTime?
   thirdMessageSentAt   DateTime?
 
+  // Step 9: InMail Fields (for Open Profile prospects)
+  inmailSubject        String?   @db.Text   // InMail subject line
+  inmailMessage        String?   @db.Text   // InMail message body
+  inmailSent           Boolean   @default(false)  // Whether InMail was sent
+  inmailSentAt         DateTime?            // When InMail was sent
+  inmailGeneratedAt    DateTime?            // When InMail content was generated
+
   // Connection Status
   status               ProspectStatus @default(IN_PIPELINE)
   connectionSentAt     DateTime?
@@ -296,6 +303,8 @@ model Prospect {
   @@index([sentSecondMessage])
   @@index([sentThirdMessage])
   @@index([messagesGeneratedAt])
+  @@index([inmailSent])
+  @@index([inmailGeneratedAt])
 }
 
 // ============================================================================
@@ -762,6 +771,12 @@ enum ProspectStatus {
   // Step 4: Connection request queue status
   REQUEST_IN_QUEUE    // Queued for connection request (Step 4)
   CONNECTION_REQUEST_FAILED // Connection request failed (Step 4)
+  
+  // Step 9: InMail workflow statuses (for Open Profile prospects)
+  INMAIL_READY_TO_REVIEW  // InMail generated, awaiting review
+  READY_TO_SEND_INMAIL    // InMail approved, ready to send
+  INMAIL_SENT             // InMail sent, awaiting response
+  INMAIL_FOLLOW_UP        // No reply after 7 days, needs follow-up
   
   // Legacy/existing statuses
   SCRAPED

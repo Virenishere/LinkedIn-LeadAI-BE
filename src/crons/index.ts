@@ -24,6 +24,24 @@ import {
   getProspectsPendingMessages,
 } from './process-message-sending.js';
 
+// Step 9: InMail cron imports
+import {
+  startInmailGenerationCron,
+  triggerInmailGeneration,
+  getInmailGenerationStats,
+} from './process-inmail-generation.js';
+import {
+  startInmailSendingCron,
+  triggerInmailSending,
+  sendSingleInmail,
+} from './process-inmail-sending.js';
+import {
+  startInmailFollowUpCron,
+  triggerInmailFollowUpCheck,
+  processFollowUpInmail,
+  getFollowUpStats,
+} from './process-inmail-followup.js';
+
 export function startAllCronJobs() {
   console.log('🕐 Starting all cron jobs...');
 
@@ -36,6 +54,11 @@ export function startAllCronJobs() {
   startAIProfileAnalysisCron(); // Step 6: AI Profile Analysis (runs every 15 minutes)
   startAIMessageGenerationCron(); // Step 7: AI Message Generation (runs at 9:00 AM and 5:30 PM)
   startMessageSendingCron(); // Step 8: Message Sending (runs at 9:30 AM, 1:00 PM, 4:30 PM + every 30 mins)
+  
+  // Step 9: InMail crons
+  startInmailGenerationCron(); // Step 9A: InMail Generation (runs at 9:30 AM and 6:00 PM)
+  startInmailSendingCron(); // Step 9B: InMail Sending (runs every 2 hours during business hours)
+  startInmailFollowUpCron(); // Step 9C: InMail Follow-up (runs daily at 10:00 AM)
 
   console.log('✅ All cron jobs started');
 }
@@ -64,4 +87,15 @@ export {
   triggerMessageSending,
   getMessageSendingStats,
   getProspectsPendingMessages,
+  // Step 9: InMail exports
+  startInmailGenerationCron,
+  triggerInmailGeneration,
+  getInmailGenerationStats,
+  startInmailSendingCron,
+  triggerInmailSending,
+  sendSingleInmail,
+  startInmailFollowUpCron,
+  triggerInmailFollowUpCheck,
+  processFollowUpInmail,
+  getFollowUpStats,
 };

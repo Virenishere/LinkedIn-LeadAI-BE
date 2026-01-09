@@ -23,6 +23,7 @@ import automationRoutes from '../modules/automation/automation.routes.js';
 import planRoutes from '../modules/billing/plan/plan.routes.js';
 import adminTenantRoutes from '../modules/auth/admin/tenents/admin.tenant.routes.js';
 import aiChatRoutes from '../modules/ai-chat/ai-chat.routes.js';
+import inmailRoutes from '../modules/inmail/inmail.routes.js';
 const router = Router();
 
 // ============================================================================
@@ -53,6 +54,7 @@ router.use('/tenants', adminTenantRoutes);
 router.use('/messages', messagesRoutes);
 router.use('/automations', automationRoutes);
 router.use('/ai-chat', aiChatRoutes);
+router.use('/inmail', inmailRoutes); // Step 9: InMail routes for Open Profile prospects
 // Webhooks (no auth required)
 router.use('/webhooks', webhookRoutes);
 router.use('/scrapper', scrapperRoutes);
