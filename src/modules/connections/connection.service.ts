@@ -364,10 +364,11 @@ class ConnectionService {
 
   /**
    * Sync accepted connections from LinkedIn
+   * Step 3: Enhanced to fetch followers from Unipile and update pending connections
    */
   async syncAcceptedConnections(tenantId: string, linkedInAccountId: string) {
-    if (!unipile) {
-      throw new Error('Unipile client not configured');
+    if (!unipileConfig.enabled) {
+      throw new Error('Unipile is not configured');
     }
 
     const linkedInAccount = await prisma.linkedInAccount.findFirst({
@@ -382,45 +383,80 @@ class ConnectionService {
       throw new Error('LinkedIn account not found');
     }
 
+    if (!linkedInAccount.unipileId) {
+      throw new Error('LinkedIn account is not connected to Unipile');
+    }
+
     try {
-      // Get connections from Unipile
-      // TODO: Replace with actual Unipile API call
-      // Example: const connections = await unipile.getConnections({ account_id: ... });
-      const connections: any = {
-        data: [], // Placeholder - replace with actual API call
+      // Get connections/followers from Unipile API
+      let apiUrl = unipileConfig.dsn;
+      if (!apiUrl.startsWith('http')) {
+        apiUrl = `https://${apiUrl}`;
+      }
+      apiUrl = apiUrl.replace(/\/$/, '');
+
+      const headers = {
+        'X-API-KEY': unipileConfig.accessToken,
+        Accept: 'application/json',
       };
+
+      // Fetch followers (connections) from Unipile
+      const response = await axios.get(`${apiUrl}/api/v1/users/followers`, {
+        headers,
+        params: {
+          account_id: linkedInAccount.unipileId,
+          limit: 100, // Get a batch of followers
+        },
+        timeout: 30000,
+      });
+
+      const connections = response.data?.items || response.data?.data || response.data || [];
+      
+      console.log(`[syncAcceptedConnections] Fetched ${connections.length} connections from Unipile`);
 
       let updatedCount = 0;
 
       // Update prospects that have been accepted
-      for (const connection of connections.data || []) {
+      for (const connection of connections) {
+        const linkedInId = connection.id || connection.linkedin_id || connection.member_urn;
+        const profileUrl = connection.profile_url || connection.public_profile_url;
+        const attendeeId = connection.attendee_id || connection.attendeeId;
+
+        // Find prospect with CONNECTION_PENDING status
         const prospect = await prisma.prospect.findFirst({
           where: {
             tenantId,
             linkedInAccountId,
             OR: [
-              { linkedInId: connection.linkedin_id },
-              { linkedInUrl: connection.profile_url },
+              ...(linkedInId ? [{ linkedInId }] : []),
+              ...(profileUrl ? [{ linkedInUrl: profileUrl }] : []),
             ],
             status: 'CONNECTION_PENDING',
           },
         });
 
         if (prospect) {
+          // Update to ACCEPTED_REQUEST status (Step 1 status for tracking)
           await prisma.prospect.update({
             where: { id: prospect.id },
             data: {
-              status: 'CONNECTED' as ProspectStatus,
+              status: 'ACCEPTED_REQUEST' as ProspectStatus,
               connectionAcceptedAt: new Date(),
+              // Step 3: Store attendee_id if available
+              ...(attendeeId && { 
+                attendeeId: attendeeId,
+                getRequest: 'Enriched after accepted',
+              }),
             },
           });
           updatedCount++;
+          console.log(`[syncAcceptedConnections] ✅ Updated ${prospect.fullName} to ACCEPTED_REQUEST`);
         }
       }
 
       return {
         success: true,
-        totalConnections: connections.data?.length || 0,
+        totalConnections: connections.length,
         updatedProspects: updatedCount,
       };
     } catch (error: any) {

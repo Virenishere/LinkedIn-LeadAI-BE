@@ -8,6 +8,13 @@ const router = Router();
 router.use(authMiddleware());
 
 /**
+ * POST /api/v1/enrichment/accepted-connections
+ * Step 3: Manually trigger enrichment of accepted connections
+ * Fetches attendee_id from Unipile for prospects with status ACCEPTED_REQUEST
+ */
+router.post('/accepted-connections', enrichmentController.enrichAcceptedConnections);
+
+/**
  * POST /api/v1/enrichment/enrich
  * Trigger enrichment for a prospect
  */

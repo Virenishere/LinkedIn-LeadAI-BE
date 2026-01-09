@@ -717,6 +717,119 @@ class LinkedInService {
   }
 
   /**
+   * 👤 Get LinkedIn User Profile by Provider ID (Step 3)
+   * Uses Unipile endpoint: GET /api/v1/users/{provider_id}
+   * Returns the attendee_id needed for sending messages
+   */
+  async getUserProfile(data: {
+    providerId: string;  // LinkedIn profile identifier (public_identifier, member_urn, or linkedInId)
+    accountId: string;   // Unipile account ID
+  }): Promise<{
+    success: boolean;
+    profile?: {
+      id: string;
+      attendee_id?: string;
+      provider_id?: string;
+      first_name?: string;
+      last_name?: string;
+      full_name?: string;
+      headline?: string;
+      profile_url?: string;
+      avatar_url?: string;
+      [key: string]: any;
+    };
+    error?: string;
+  }> {
+    if (!unipileConfig.enabled) {
+      return { success: false, error: 'Unipile is not configured' };
+    }
+
+    let apiUrl = unipileConfig.dsn;
+    if (!apiUrl.startsWith('http')) {
+      apiUrl = `https://${apiUrl}`;
+    }
+    apiUrl = apiUrl.replace(/\/$/, '');
+
+    const headers = {
+      'X-API-KEY': unipileConfig.accessToken,
+      Accept: 'application/json',
+    };
+
+    try {
+      console.log('[getUserProfile] Fetching user profile:', {
+        providerId: data.providerId,
+        accountId: data.accountId,
+      });
+
+      // Call Unipile API: GET /api/v1/users/{provider_id}?account_id={account_id}
+      const response = await axios.get(`${apiUrl}/api/v1/users/${encodeURIComponent(data.providerId)}`, {
+        headers,
+        params: {
+          account_id: data.accountId,
+        },
+        timeout: 30000,
+      });
+
+      const profile = response.data;
+
+      // DEBUG: Log full raw response to see what Unipile returns
+      console.log('[getUserProfile] 📦 RAW RESPONSE:', JSON.stringify(profile, null, 2));
+
+      console.log('[getUserProfile] ✅ Success:', {
+        id: profile?.id,
+        attendee_id: profile?.attendee_id,
+        provider_id: profile?.provider_id,
+        name: profile?.full_name || profile?.name,
+      });
+
+      return {
+        success: true,
+        profile: {
+          id: profile?.id,
+          attendee_id: profile?.attendee_id || profile?.attendeeId,
+          provider_id: profile?.provider_id || profile?.providerId,
+          first_name: profile?.first_name || profile?.firstName,
+          last_name: profile?.last_name || profile?.lastName,
+          full_name: profile?.full_name || profile?.fullName || profile?.name,
+          headline: profile?.headline || profile?.title,
+          profile_url: profile?.profile_url || profile?.profileUrl,
+          avatar_url: profile?.avatar_url || profile?.avatarUrl || profile?.profile_picture_url,
+          ...profile,
+        },
+      };
+    } catch (error: any) {
+      console.error('[getUserProfile] Error:', {
+        status: error.response?.status,
+        data: error.response?.data,
+        message: error.message,
+      });
+
+      // Handle specific errors
+      if (error.response?.status === 404) {
+        return {
+          success: false,
+          error: `User profile not found for provider ID: ${data.providerId}`,
+        };
+      }
+
+      if (error.response?.status === 422) {
+        return {
+          success: false,
+          error: 'Invalid account or provider ID format',
+        };
+      }
+
+      return {
+        success: false,
+        error: error.response?.data?.message ||
+          error.response?.data?.detail ||
+          error.message ||
+          'Failed to fetch user profile',
+      };
+    }
+  }
+
+  /**
    * Store search results in database for easier lookup when sending invitations
    * This ensures member_urn is stored and profiles can be found by public identifier
    */

@@ -1,11 +1,53 @@
 import { Request, Response } from 'express';
 import { enrichmentQueue } from '../../queues/enrichment.queue.js';
 import { AuthRequest } from '../../middlewares/auth.middleware.js';
+import { triggerEnrichment } from '../../crons/enrich-accepted-connections.js';
 
 /**
  * Enrichment Controller
  * Handles prospect enrichment requests
  */
+
+/**
+ * POST /api/v1/enrichment/accepted-connections
+ * Step 3: Manually trigger enrichment of accepted connections
+ * Fetches attendee_id from Unipile for prospects with status ACCEPTED_REQUEST
+ */
+export async function enrichAcceptedConnections(req: Request, res: Response) {
+  try {
+    const user = (req as AuthRequest).user;
+    
+    if (!user) {
+      return res.status(401).json({
+        success: false,
+        message: 'Unauthorized',
+      });
+    }
+
+    console.log(`[Step 3 API] Manual enrichment triggered by user ${user.email}`);
+    
+    const result = await triggerEnrichment();
+    
+    if (result.success) {
+      return res.status(200).json({
+        success: true,
+        message: result.message,
+        data: result.results,
+      });
+    } else {
+      return res.status(500).json({
+        success: false,
+        message: result.message,
+      });
+    }
+  } catch (error: any) {
+    console.error('[Step 3 API] Error:', error);
+    return res.status(500).json({
+      success: false,
+      message: error.message || 'Failed to enrich accepted connections',
+    });
+  }
+}
 
 /**
  * POST /api/v1/enrichment/enrich
