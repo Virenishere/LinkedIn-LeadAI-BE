@@ -717,6 +717,158 @@ class LinkedInService {
   }
 
   /**
+   * 💬 Get LinkedIn Chats (Step 5: Syncing New Connections)
+   * Uses Unipile endpoint: GET /api/v1/users/chats
+   * Returns ALL LinkedIn connections with chat information
+   * 
+   * This is used to:
+   * 1. Find newly accepted connections
+   * 2. Get attendee_id and attendee_provider_id for messaging
+   * 3. Get Chat ID for future message sending
+   */
+  async getChats(data: {
+    tenantId: string;
+    accountId?: string;
+    cursor?: string;
+    limit?: number;
+  }): Promise<{
+    success: boolean;
+    items: Array<{
+      id: string;                      // Chat ID
+      type: string;                    // "USER", "GROUP", etc.
+      attendee_id?: string;            // Attendee ID for messaging
+      attendee_provider_id?: string;   // Alternative provider ID
+      attendee_name?: string;          // Name of the connection
+      attendee_profile_url?: string;   // LinkedIn profile URL
+      attendee_headline?: string;      // Job title/headline
+      attendee_avatar_url?: string;    // Profile picture
+      last_message_at?: string;        // Last message timestamp
+      [key: string]: any;
+    }>;
+    cursor?: string | null;
+    total: number;
+    available: boolean;
+    message?: string;
+  }> {
+    // Resolve account
+    let account: any = null;
+    if (data.accountId) {
+      const looksLikeUuid = /^[0-9a-fA-F-]{36}$/.test(data.accountId);
+      account = await prisma.linkedInAccount.findFirst({
+        where: {
+          tenantId: data.tenantId,
+          isActive: true,
+          ...(looksLikeUuid ? { id: data.accountId } : { unipileId: data.accountId }),
+        },
+        orderBy: { lastSyncAt: 'desc' },
+      });
+    }
+
+    if (!account) {
+      account = await prisma.linkedInAccount.findFirst({
+        where: {
+          tenantId: data.tenantId,
+          isActive: true,
+          status: 'OK',
+        },
+        orderBy: { lastSyncAt: 'desc' },
+      });
+    }
+
+    if (!account?.unipileId) {
+      throw new Error('No active LinkedIn account found');
+    }
+
+    let apiUrl = unipileConfig.dsn;
+    if (!apiUrl.startsWith('http')) {
+      apiUrl = `https://${apiUrl}`;
+    }
+    apiUrl = apiUrl.replace(/\/$/, '');
+
+    const headers = {
+      'X-API-KEY': unipileConfig.accessToken,
+      Accept: 'application/json',
+    };
+
+    const params: any = {
+      account_id: account.unipileId,
+      limit: Math.min(Math.max(data.limit || 100, 1), 100),
+    };
+
+    if (data.cursor) {
+      params.cursor = data.cursor;
+    }
+
+    try {
+      console.log('[getChats] 💬 Fetching chats from Unipile:', {
+        accountId: account.unipileId,
+        params,
+      });
+
+      const response = await axios.get(`${apiUrl}/api/v1/users/chats`, {
+        headers,
+        params,
+        timeout: 30000,
+      });
+
+      const items = response.data?.items || response.data?.data || response.data || [];
+
+      console.log('[getChats] ✅ Success:', {
+        count: Array.isArray(items) ? items.length : 0,
+        cursor: response.data?.cursor || null,
+      });
+
+      // Transform items to standardized format
+      const transformedItems = (Array.isArray(items) ? items : []).map((chat: any) => ({
+        id: chat.id || chat.chat_id,
+        type: chat.type || 'USER',
+        attendee_id: chat.attendee_id || chat.attendees?.[0]?.attendee_id,
+        attendee_provider_id: chat.attendee_provider_id || chat.attendees?.[0]?.attendee_provider_id,
+        attendee_name: chat.attendee_name || chat.attendees?.[0]?.attendee_name || chat.name,
+        attendee_profile_url: chat.attendee_profile_url || chat.attendees?.[0]?.attendee_profile_url || chat.profile_url,
+        attendee_headline: chat.attendee_headline || chat.attendees?.[0]?.attendee_specifics?.occupation,
+        attendee_avatar_url: chat.attendee_avatar_url || chat.attendees?.[0]?.attendee_specifics?.avatar_url,
+        last_message_at: chat.last_message_at || chat.updated_at,
+        // Keep original data
+        ...chat,
+      }));
+
+      return {
+        success: true,
+        items: transformedItems,
+        cursor: response.data?.cursor || null,
+        total: transformedItems.length,
+        available: true,
+      };
+    } catch (error: any) {
+      console.error('[getChats] Error:', {
+        status: error.response?.status,
+        data: error.response?.data,
+        message: error.message,
+      });
+
+      // Graceful handling
+      if (error.response?.status === 404 || error.response?.status === 422) {
+        return {
+          success: false,
+          items: [],
+          cursor: null,
+          total: 0,
+          available: false,
+          message: 'Chats endpoint not available. This feature may require LinkedIn Premium or Sales Navigator.',
+        };
+      }
+
+      throw new Error(
+        error.response?.data?.message ||
+          error.response?.data?.detail ||
+          error.message ||
+          'Failed to fetch LinkedIn chats',
+      );
+    }
+  }
+
+  /**
    * 👤 Get LinkedIn User Profile by Provider ID (Step 3)
    * Uses Unipile endpoint: GET /api/v1/users/{provider_id}
    * Returns the attendee_id needed for sending messages

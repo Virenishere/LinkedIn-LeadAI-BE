@@ -212,32 +212,116 @@ export async function getConnectionStatus(req: Request, res: Response) {
 }
 
 
-// /**
-//  * POST /api/v1/connections/sync-accepted
-//  */
-// export async function syncAcceptedConnections(req: Request, res: Response) {
-//   try {
-//     const tenantId = (req as AuthRequest).user!.tenantId;
-//     const { linkedInAccountId } = req.body;
+/**
+ * POST /api/v1/connections/sync
+ * Step 5: Manual trigger for syncing accepted connections
+ * 
+ * What It Does:
+ * Checks Unipile for newly accepted connections and updates their status in the database.
+ * Can be triggered manually or after connection requests are sent.
+ * 
+ * Request Body:
+ * - linkedInAccountId (optional): Specific account to sync. If not provided, syncs all accounts.
+ */
+export async function syncAcceptedConnections(req: Request, res: Response) {
+  try {
+    const user = (req as AuthRequest).user;
+    
+    if (!user) {
+      return res.status(401).json({
+        success: false,
+        message: 'Unauthorized - user not found',
+      });
+    }
 
-//     if (!linkedInAccountId) {
-//       return res.status(400).json({
-//         error: 'Bad Request',
-//         message: 'linkedInAccountId is required',
-//       });
-//     }
+    const tenantId = user.tenantId;
+    const { linkedInAccountId } = req.body;
 
-//     const result = await connectionService.syncAcceptedConnections(tenantId, linkedInAccountId);
+    if (!tenantId) {
+      return res.status(400).json({
+        success: false,
+        message: 'Tenant ID is required',
+      });
+    }
 
-//     res.json({
-//       success: true,
-//       data: result,
-//     });
-//   } catch (error: any) {
-//     console.error('Sync connections error:', error);
-//     res.status(500).json({
-//       error: 'Internal Server Error',
-//       message: error.message || 'Failed to sync connections',
-//     });
-//   }
-// }
+    console.log(`[Step 5] 🚀 Manual sync triggered for tenant: ${tenantId}`);
+
+    // If specific account provided, sync just that one
+    if (linkedInAccountId) {
+      const result = await connectionService.syncAcceptedConnections(tenantId, linkedInAccountId);
+      
+      return res.json({
+        success: true,
+        message: 'Connection sync completed',
+        data: result,
+      });
+    }
+
+    // Otherwise, sync all active accounts for the tenant
+    const { prisma } = await import('../../db/prisma/client.js');
+    const linkedInAccounts = await prisma.linkedInAccount.findMany({
+      where: {
+        tenantId,
+        isActive: true,
+        status: 'OK',
+      },
+    });
+
+    if (linkedInAccounts.length === 0) {
+      return res.json({
+        success: true,
+        message: 'No active LinkedIn accounts found',
+        data: {
+          accountsProcessed: 0,
+          totalUpdated: 0,
+        },
+      });
+    }
+
+    let totalUpdated = 0;
+    let totalSkipped = 0;
+    let totalNotFound = 0;
+    const accountResults = [];
+
+    for (const account of linkedInAccounts) {
+      try {
+        const result = await connectionService.syncAcceptedConnections(tenantId, account.id);
+        totalUpdated += result.updatedProspects || 0;
+        totalSkipped += result.skippedProspects || 0;
+        totalNotFound += result.notFoundProspects || 0;
+        
+        accountResults.push({
+          accountId: account.id,
+          accountName: account.profileName,
+          ...result,
+        });
+      } catch (error: any) {
+        console.error(`[Step 5] ❌ Failed to sync account ${account.id}:`, error.message);
+        accountResults.push({
+          accountId: account.id,
+          accountName: account.profileName,
+          success: false,
+          error: error.message,
+        });
+      }
+    }
+
+    res.json({
+      success: true,
+      message: `Connection sync completed for ${linkedInAccounts.length} account(s)`,
+      data: {
+        accountsProcessed: linkedInAccounts.length,
+        totalUpdated,
+        totalSkipped,
+        totalNotFound,
+        accounts: accountResults,
+      },
+    });
+  } catch (error: any) {
+    console.error('[Step 5] ❌ Sync connections error:', error);
+    res.status(500).json({
+      success: false,
+      message: error.message || 'Failed to sync connections',
+    });
+  }
+}

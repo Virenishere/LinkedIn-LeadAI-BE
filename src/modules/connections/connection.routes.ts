@@ -4,7 +4,8 @@ import {
   sendConnectionRequest, 
   sendBulkConnections, 
   getConnectionStats,
-  getConnectionStatus 
+  getConnectionStatus,
+  syncAcceptedConnections,
 } from './connection.controller.js';
 
 const router = Router();
@@ -17,6 +18,11 @@ router.post('/send', sendConnectionRequest);
 
 // Send bulk connection requests
 router.post('/bulk', sendBulkConnections);
+
+// Step 5: Sync accepted connections (manual trigger)
+// POST /api/v1/connections/sync
+// Body: { linkedInAccountId?: string } - optional, syncs all accounts if not provided
+router.post('/sync', syncAcceptedConnections);
 
 // Get connection stats (supports ?accountId=xxx query param)
 router.get('/stats', getConnectionStats);

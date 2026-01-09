@@ -3,6 +3,7 @@ import { prisma } from '../db/prisma/client.js';
 import { automationService } from '../modules/automation/automation.service.js';
 import { linkedinService } from '../modules/linkedin/linkedin.service.js';
 import { postEngagementService } from '../modules/linkedin/post-engagement.service.js';
+import { connectionService } from '../modules/connections/connection.service.js';
 
 /**
  * Step 4: Sending Connection Requests - The "Introducer"
@@ -393,6 +394,39 @@ async function processAutomation(automation: any): Promise<boolean> {
 }
 
 /**
+ * Trigger Step 5 sync after connection requests are sent
+ * This updates the status of accepted connections
+ */
+async function triggerConnectionSync(automations: any[]): Promise<void> {
+  console.log('[Step 5] 🔄 Triggering connection sync after automation processing...');
+  
+  // Get unique LinkedIn account IDs from automations
+  const processedAccounts = new Set<string>();
+  
+  for (const automation of automations) {
+    const accountId = automation.linkedInAccountId;
+    const tenantId = automation.tenantId;
+    
+    // Skip if already processed this account
+    if (processedAccounts.has(accountId)) continue;
+    processedAccounts.add(accountId);
+    
+    try {
+      console.log(`[Step 5] Syncing connections for account: ${automation.linkedInAccount?.profileName || accountId}`);
+      const result = await connectionService.syncAcceptedConnections(tenantId, accountId);
+      
+      if (result.updatedProspects > 0) {
+        console.log(`[Step 5] ✅ Updated ${result.updatedProspects} accepted connections`);
+      } else {
+        console.log(`[Step 5] ✅ No new accepted connections found`);
+      }
+    } catch (error: any) {
+      console.error(`[Step 5] ❌ Sync failed for account ${accountId}:`, error.message);
+    }
+  }
+}
+
+/**
  * Main processing loop - processes one request at a time with self-restart
  * This implements the "self-calling" workflow from Step 4
  */
@@ -423,6 +457,9 @@ async function processConnectionAutomations(): Promise<void> {
     
     console.log(`[Cron] Found ${automations.length} running automations`);
     
+    // Track if any requests were sent (for triggering sync)
+    let requestsSentThisRun = 0;
+    
     // Process automations one by one
     for (const automation of automations) {
       try {
@@ -431,6 +468,7 @@ async function processConnectionAutomations(): Promise<void> {
         
         // Step 11: Self-restart - if we successfully sent a request, continue processing
         if (shouldContinue) {
+          requestsSentThisRun++;
           console.log(`[Cron] ✅ Request sent. Checking if we can process more...`);
           
           // Check if we can send more (limits not reached)
@@ -446,11 +484,21 @@ async function processConnectionAutomations(): Promise<void> {
             return; // Exit to let the timeout handle the next iteration
           } else {
             console.log(`[Cron] ${limitCheck.reason} - stopping for now`);
+            
+            // Step 5: Trigger sync when limits are reached (end of batch)
+            if (requestsSentThisRun > 0) {
+              await triggerConnectionSync(automations);
+            }
           }
         }
       } catch (error: any) {
         console.error(`[Cron] Error processing automation ${automation.id}:`, error.message);
       }
+    }
+    
+    // Step 5: Trigger sync at end of processing run if requests were sent
+    if (requestsSentThisRun > 0) {
+      await triggerConnectionSync(automations);
     }
     
     console.log('[Cron] Connection automation processing completed');

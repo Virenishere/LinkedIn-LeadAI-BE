@@ -3,7 +3,7 @@
  * Initialize all scheduled tasks
  */
 
-import { startConnectionSyncCron } from './sync-accepted-connections.js';
+import { startConnectionSyncCron, triggerConnectionSync } from './sync-accepted-connections.js';
 import { startWebhookCleanupCron } from './cleanup-old-webhooks.js';
 import { startUsageLimitsCron } from './update-usage-limits.js';
 import { startResetDailyLimitsCron } from './reset-daily-limits.js';
@@ -13,7 +13,7 @@ import { startEnrichAcceptedConnectionsCron } from './enrich-accepted-connection
 export function startAllCronJobs() {
   console.log('🕐 Starting all cron jobs...');
 
-  startConnectionSyncCron();
+  startConnectionSyncCron(); // Step 5: Sync accepted connections (runs every 2-4 hours)
   startWebhookCleanupCron();
   startUsageLimitsCron();
   startResetDailyLimitsCron();
@@ -24,7 +24,8 @@ export function startAllCronJobs() {
 }
 
 export { 
-  startConnectionSyncCron, 
+  startConnectionSyncCron,
+  triggerConnectionSync, // Step 5: Manual trigger for connection sync
   startWebhookCleanupCron, 
   startUsageLimitsCron, 
   startResetDailyLimitsCron,

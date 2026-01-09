@@ -194,8 +194,9 @@ model Prospect {
   // LinkedIn Profile Data
   linkedInUrl String
   linkedInId  String?
-  salesNavId  String?  // Sales Navigator specific ID (for duplicate checking)
-  attendeeId  String?  // Unique identifier for duplicate checking (Step 2)
+  salesNavId          String?  // Sales Navigator specific ID (for duplicate checking)
+  attendeeId          String?  // Unique identifier for duplicate checking (Step 2)
+  attendeeProviderId  String?  // Alternative LinkedIn ID for messaging (Step 5)
   firstName   String
   lastName    String
   fullName    String
@@ -271,6 +272,7 @@ model Prospect {
   @@index([hasReplied])
   @@index([salesNavId])
   @@index([attendeeId])
+  @@index([attendeeProviderId])
   @@index([isOpenProfile])
 }
 
