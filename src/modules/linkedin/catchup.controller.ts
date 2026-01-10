@@ -1,0 +1,310 @@
+import { Response } from 'express';
+import { AuthRequest } from '../../middlewares/auth.middleware.js';
+import { prisma } from '../../db/prisma/client.js';
+import { catchupScraper } from './catchup-scraper.service.js';
+import { linkedinService } from './linkedin.service.js';
+
+export class CatchupController {
+  /* ================= SCRAPE CATCHUP ================= */
+  async scrapeCatchup(req: AuthRequest, res: Response) {
+    try {
+      const user = req.user;
+
+      if (!user || !user.tenantId) {
+        return res.status(401).json({
+          success: false,
+          message: 'Unauthorized',
+        });
+      }
+
+      const { accountId } = req.body;
+
+      if (!accountId) {
+        return res.status(400).json({
+          success: false,
+          message: 'accountId is required',
+        });
+      }
+
+      // Resolve the correct LinkedIn Account ID
+      let resolvedAccountId = accountId;
+      const isUUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(accountId);
+
+      if (!isUUID) {
+        const linkedInAccount = await prisma.linkedInAccount.findFirst({
+          where: {
+            OR: [{ unipileId: accountId }, { id: accountId }],
+            tenantId: user.tenantId,
+          },
+        });
+
+        if (!linkedInAccount) {
+          return res.status(404).json({
+            success: false,
+            message: `LinkedIn account not found for ID: ${accountId}`,
+          });
+        }
+
+        resolvedAccountId = linkedInAccount.id;
+      }
+
+      const anniversaries = await catchupScraper.scrapeCatchup({
+        tenantId: user.tenantId,
+        accountId: resolvedAccountId,
+      });
+
+      return res.json({
+        success: true,
+        total: anniversaries.length,
+        data: anniversaries,
+      });
+    } catch (err: any) {
+      console.error('❌ Catchup scrape error:', err);
+      return res.status(500).json({
+        success: false,
+        message: err.message,
+      });
+    }
+  }
+
+  /* ================= GET ANNIVERSARIES ================= */
+  async getAnniversaries(req: AuthRequest, res: Response) {
+    try {
+      const user = req.user;
+
+      if (!user || !user.tenantId) {
+        return res.status(401).json({
+          success: false,
+          message: 'Unauthorized',
+        });
+      }
+
+      const { sector, upcoming, limit, offset } = req.query;
+
+      const where: any = {
+        tenantId: user.tenantId,
+      };
+
+      // Filter by sector if provided
+      if (sector && sector !== 'all') {
+        where.sector = sector;
+      }
+
+      // Filter for upcoming anniversaries (next 30 days)
+      if (upcoming === 'true') {
+        const today = new Date();
+        const nextMonth = new Date();
+        nextMonth.setDate(today.getDate() + 30);
+
+        where.anniversaryDate = {
+          gte: today,
+          lte: nextMonth,
+        };
+      }
+
+      const anniversaries = await prisma.catchupAnniversary.findMany({
+        where,
+        orderBy: { anniversaryDate: 'asc' },
+        take: limit ? parseInt(limit as string) : 100,
+        skip: offset ? parseInt(offset as string) : 0,
+      });
+
+      // Get unique sectors for filtering
+      const sectors = await prisma.catchupAnniversary.findMany({
+        where: { tenantId: user.tenantId },
+        select: { sector: true },
+        distinct: ['sector'],
+      });
+
+      return res.json({
+        success: true,
+        total: anniversaries.length,
+        sectors: sectors.map((s) => s.sector).filter(Boolean),
+        data: anniversaries,
+      });
+    } catch (err: any) {
+      console.error('❌ Get anniversaries error:', err);
+      return res.status(500).json({
+        success: false,
+        message: err.message,
+      });
+    }
+  }
+
+  /* ================= WISH ANNIVERSARY ================= */
+  async wishAnniversary(req: AuthRequest, res: Response) {
+    try {
+      const user = req.user;
+
+      if (!user || !user.tenantId) {
+        return res.status(401).json({
+          success: false,
+          message: 'Unauthorized',
+        });
+      }
+
+      const { anniversaryId, message, accountId } = req.body;
+
+      if (!anniversaryId || !message || !accountId) {
+        return res.status(400).json({
+          success: false,
+          message: 'anniversaryId, message, and accountId are required',
+        });
+      }
+
+      // Get the anniversary
+      const anniversary = await prisma.catchupAnniversary.findFirst({
+        where: {
+          id: anniversaryId,
+          tenantId: user.tenantId,
+        },
+      });
+
+      if (!anniversary) {
+        return res.status(404).json({
+          success: false,
+          message: 'Anniversary not found',
+        });
+      }
+
+      // Resolve account ID
+      let resolvedAccountId = accountId;
+      const isUUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(accountId);
+
+      if (!isUUID) {
+        const linkedInAccount = await prisma.linkedInAccount.findFirst({
+          where: {
+            OR: [{ unipileId: accountId }, { id: accountId }],
+            tenantId: user.tenantId,
+          },
+        });
+
+        if (linkedInAccount) {
+          resolvedAccountId = linkedInAccount.id;
+        }
+      }
+
+      // Send message via LinkedIn API/Unipile
+      try {
+        // Get LinkedIn profile ID from anniversary
+        const linkedInProfileId = anniversary.linkedInId || anniversary.linkedInUrl?.split('/in/')[1]?.split('/')[0];
+        
+        if (!linkedInProfileId) {
+          return res.status(400).json({
+            success: false,
+            message: 'LinkedIn profile ID not found for this anniversary',
+          });
+        }
+
+        // Send message via LinkedIn service
+        await linkedinService.sendMessageToConnectedUser({
+          tenantId: user.tenantId,
+          linkedinProfileId: linkedInProfileId,
+          message: message,
+        });
+
+        // Update anniversary with wish status
+        const updated = await prisma.catchupAnniversary.update({
+          where: { id: anniversaryId },
+          data: {
+            wishedAt: new Date(),
+            wishMessage: message,
+            wishStatus: 'SENT',
+          },
+        });
+
+        return res.json({
+          success: true,
+          message: 'Wish sent successfully',
+          data: updated,
+        });
+      } catch (sendError: any) {
+        console.error('❌ Error sending wish message:', sendError);
+        
+        // Update status to failed
+        await prisma.catchupAnniversary.update({
+          where: { id: anniversaryId },
+          data: {
+            wishStatus: 'FAILED',
+          },
+        });
+
+        return res.status(500).json({
+          success: false,
+          message: `Failed to send wish: ${sendError.message}`,
+        });
+      }
+    } catch (err: any) {
+      console.error('❌ Wish anniversary error:', err);
+      return res.status(500).json({
+        success: false,
+        message: err.message,
+      });
+    }
+  }
+
+  /* ================= GET STATS ================= */
+  async getStats(req: AuthRequest, res: Response) {
+    try {
+      const user = req.user;
+
+      if (!user || !user.tenantId) {
+        return res.status(401).json({
+          success: false,
+          message: 'Unauthorized',
+        });
+      }
+
+      const today = new Date();
+      const nextMonth = new Date();
+      nextMonth.setDate(today.getDate() + 30);
+
+      const [total, upcoming, wished, bySector] = await Promise.all([
+        prisma.catchupAnniversary.count({
+          where: { tenantId: user.tenantId },
+        }),
+        prisma.catchupAnniversary.count({
+          where: {
+            tenantId: user.tenantId,
+            anniversaryDate: {
+              gte: today,
+              lte: nextMonth,
+            },
+          },
+        }),
+        prisma.catchupAnniversary.count({
+          where: {
+            tenantId: user.tenantId,
+            wishStatus: 'SENT',
+          },
+        }),
+        prisma.catchupAnniversary.groupBy({
+          by: ['sector'],
+          where: { tenantId: user.tenantId },
+          _count: true,
+        }),
+      ]);
+
+      return res.json({
+        success: true,
+        data: {
+          total,
+          upcoming,
+          wished,
+          bySector: bySector.map((s) => ({
+            sector: s.sector || 'Unknown',
+            count: s._count,
+          })),
+        },
+      });
+    } catch (err: any) {
+      console.error('❌ Get stats error:', err);
+      return res.status(500).json({
+        success: false,
+        message: err.message,
+      });
+    }
+  }
+}
+
+export const catchupController = new CatchupController();
