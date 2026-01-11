@@ -50,7 +50,7 @@ router.use('/enrichment', enrichmentRoutes);
 router.use('/ai', aiRoutes);
 // router.use('/analytics', analyticsRoutes);
 router.use('/billing', billingRoutes);
-// router.use('/plan', planRoutes); // ✅ REQUIRED
+router.use('/plan', planRoutes); // ✅ REQUIRED
 router.use('/tenants', adminTenantRoutes);
     
 router.use('/messages', messagesRoutes);
