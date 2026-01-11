@@ -1,4 +1,4 @@
-import { chromium, Browser, BrowserContext, Page } from 'playwright';
+import { chromium, Browser, BrowserContext } from 'playwright';
 import { prisma } from '../../db/prisma/client.js';
 import type { ProspectStatus } from '../../types/prisma.js';
 
@@ -16,8 +16,6 @@ class LinkedInSalesNavigatorScraper {
   /* ================= INIT ================= */
   private async init(accountId: string, headed = false) {
     if (this.browser) return;
-
-    console.log('🚀 Initializing browser for accountId:', accountId);
 
     this.browser = await chromium.launch({
       headless: !headed,
@@ -37,122 +35,115 @@ class LinkedInSalesNavigatorScraper {
     });
 
     if (!cookieRow?.cookies) {
-      console.error('❌ No cookies found for accountId:', accountId);
-      throw new Error(
-        'No active LinkedIn cookies found. Run setup first at POST /api/v1/unipile/linkedin/sales/setup',
-      );
+      throw new Error('No active LinkedIn cookies found');
     }
 
-    console.log('✅ Found cookies, adding to browser context');
     await this.context.addCookies(cookieRow.cookies as any[]);
   }
 
-  /* ================= ONE-TIME SETUP ================= */
-  async setupSession(linkedInAccountId: string): Promise<boolean> {
-    await this.init(linkedInAccountId, true);
+  /* ================= SETUP ================= */
+  async setupSession(accountId: string): Promise<boolean> {
+    await this.init(accountId, true);
 
     const page = await this.context!.newPage();
     await page.goto('https://www.linkedin.com/login', {
       waitUntil: 'domcontentloaded',
     });
 
-    console.log('\n➡ LOGIN MANUALLY → OPEN SALES NAV → WAIT\n');
-
     await page.waitForURL('**/feed/**', { timeout: 5 * 60 * 1000 });
-
-    await page.goto('https://www.linkedin.com/sales/search/people', {
-      waitUntil: 'networkidle',
-    });
-
+    await page.goto('https://www.linkedin.com/sales/search/people');
     await page.waitForTimeout(15000);
 
     const cookies = await this.context!.cookies();
 
     await prisma.linkedInCookies.updateMany({
-      where: { linkedInAccountId },
+      where: { linkedInAccountId: accountId },
       data: { isActive: false },
     });
 
     await prisma.linkedInCookies.create({
-      data: {
-        linkedInAccountId,
-        cookies,
-      },
+      data: { linkedInAccountId: accountId, cookies },
     });
 
     await page.close();
     await this.close();
-
     return true;
   }
 
   /* ================= SCRAPE ================= */
   async scrape(filters: SalesNavFilters) {
-    console.log('🔍 Starting scrape with filters:', filters);
-
     await this.init(filters.accountId, false);
     const page = await this.context!.newPage();
 
     const collected: any[] = [];
 
-    /* 🔥 INTERCEPT GRAPHQL / XHR */
     page.on('response', async (response) => {
       const url = response.url();
 
-      if (url.includes('/voyager/api/graphql') || url.includes('/salesApi/salesSearch')) {
-        console.log('📡 Intercepted API call:', url);
-        try {
-          const json = await response.json();
-          console.log('📦 Response data structure:', Object.keys(json));
-
-          const elements =
-            json?.data?.searchDashClustersByAll?.elements ||
-            json?.data?.searchDashResultsByAll?.elements ||
-            [];
-
-          console.log(`✅ Found ${elements.length} elements in response`);
-
-          for (const el of elements) {
-            const item = el?.items?.[0]?.entityResult;
-            if (!item?.publicIdentifier) continue;
-
-            const prospect = {
-              linkedInId: item.publicIdentifier,
-              linkedInUrl: `https://www.linkedin.com/in/${item.publicIdentifier}`,
-              fullName: item.title?.text,
-              firstName: item.firstName,
-              lastName: item.lastName,
-              headline: item.primarySubtitle?.text,
-              location: item.secondarySubtitle?.text,
-            };
-
-            collected.push(prospect);
-            console.log('👤 Collected prospect:', prospect.fullName || prospect.linkedInId);
-          }
-        } catch (err) {
-          console.error('❌ Error parsing response:', err);
-        }
+      if (
+        !url.includes('/voyager/api/graphql') &&
+        !url.includes('/salesApi/salesSearch') &&
+        !url.includes('/salesApi/graphql')
+      ) {
+        return;
       }
+
+      try {
+        const json = await response.json();
+
+        let elements: any[] = [];
+
+        if (json?.data?.searchDashClustersByAll?.elements) {
+          elements = json.data.searchDashClustersByAll.elements;
+        } else if (json?.data?.searchDashResultsByAll?.elements) {
+          elements = json.data.searchDashResultsByAll.elements;
+        } else if (Array.isArray(json?.included)) {
+          elements = json.included;
+        } else if (Array.isArray(json?.data?.elements)) {
+          elements = json.data.elements;
+        }
+
+        for (const el of elements) {
+          const entity = el?.items?.[0]?.entityResult || el?.entityResult || el?.entity || el;
+
+          const publicIdentifier =
+            entity?.publicIdentifier ||
+            entity?.publicIdentifierString ||
+            entity?.entity?.publicIdentifier ||
+            entity?.trackingUrn?.split(':').pop();
+
+          if (!publicIdentifier) continue;
+
+          collected.push({
+            linkedInId: publicIdentifier,
+            linkedInUrl: `https://www.linkedin.com/in/${publicIdentifier}`,
+            fullName:
+              entity?.title?.text || `${entity?.firstName || ''} ${entity?.lastName || ''}`.trim(),
+            firstName: entity?.firstName,
+            lastName: entity?.lastName,
+            headline: entity?.primarySubtitle?.text || entity?.headline,
+            location: entity?.secondarySubtitle?.text || entity?.location,
+          });
+        }
+      } catch {}
     });
 
     const searchUrl = `https://www.linkedin.com/sales/search/people?keywords=${encodeURIComponent(
       filters.keywords,
     )}`;
 
-    console.log('🌐 Navigating to:', searchUrl);
-    await page.goto(searchUrl, { waitUntil: 'networkidle' });
+    await page.goto(searchUrl, { waitUntil: 'domcontentloaded' });
 
-    console.log('⏳ Waiting for XHR responses...');
-    await page.waitForTimeout(20000);
-
-    console.log(`📊 Total collected before dedup: ${collected.length}`);
+    // 🔥 REQUIRED: trigger result loading
+    for (let i = 0; i < 6; i++) {
+      await page.mouse.wheel(0, 1200);
+      await page.waitForTimeout(3000);
+    }
 
     const unique = Array.from(new Map(collected.map((p) => [p.linkedInId, p])).values()).slice(
       0,
       filters.limit || 25,
     );
-
-    console.log(`🎯 Unique prospects to store: ${unique.length}`);
 
     await this.store(filters, unique);
 
