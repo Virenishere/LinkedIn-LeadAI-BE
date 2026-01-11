@@ -1,6 +1,7 @@
 import { chromium, Browser, BrowserContext, Page } from 'playwright';
 import { prisma } from '../../db/prisma/client.js';
 import type { ProspectStatus } from '../../types/prisma.js';
+import { Prisma } from '../../generated/prisma/index.js';
 
 interface SalesNavFilters {
   keywords: string;
@@ -239,10 +240,12 @@ export class LinkedInSalesNavigatorScraper {
 
       // Save new cookies
       console.log(`💾 Saving cookies for accountId: ${linkedInAccountId}`);
+      // Convert Playwright Cookie[] to JSON-compatible format
+      const cookiesJson = JSON.parse(JSON.stringify(cookies)) as Prisma.InputJsonValue;
       const savedCookie = await prisma.linkedInCookies.create({
         data: {
           linkedInAccountId,
-          cookies: cookies as any,
+          cookies: cookiesJson,
           isActive: true,
         },
       });
