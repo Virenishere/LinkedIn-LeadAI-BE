@@ -3,6 +3,9 @@ import { linkedinController } from './linkedin.controller.js';
 import { searchAutomationController } from './search-automation.controller.js';
 import { authMiddleware } from '../../middlewares/auth.middleware.js';
 import { linkedInScrapingController } from './linkedin-scraping.controller.js';
+import { catchupController } from './catchup.controller.js';
+
+console.log('✅ Catchup controller imported');
 
 const router = Router();
 
@@ -349,5 +352,62 @@ router.get('/auth/success', authMiddleware(true), (req, res) =>
 router.get('/accounts/:accountId/data', authMiddleware(true), (req, res) =>
   linkedinController.getAccountUnipileData(req, res),
 );
+
+// ============================================================================
+// Catchup & Anniversary Endpoints
+// ============================================================================
+
+console.log('✅ Catchup routes registered');
+
+/**
+ * POST /api/v1/unipile/linkedin/catchup/scrape
+ * Scrape catchup panel for anniversaries
+ * Body: { accountId: string }
+ * Requires authentication
+ */
+router.post('/linkedin/catchup/scrape', authMiddleware(true), (req, res) =>
+  catchupController.scrapeCatchup(req, res),
+);
+
+/**
+ * GET /api/v1/unipile/linkedin/catchup/anniversaries
+ * Get all anniversaries
+ * Query params: ?sector=xxx&upcoming=true&limit=50&offset=0
+ * Requires authentication
+ */
+router.get('/linkedin/catchup/anniversaries', authMiddleware(true), (req, res) =>
+  catchupController.getAnniversaries(req, res),
+);
+
+/**
+ * POST /api/v1/unipile/linkedin/catchup/wish
+ * Send a wish message for an anniversary
+ * Body: { anniversaryId: string, message: string, accountId: string }
+ * Requires authentication
+ */
+router.post('/linkedin/catchup/wish', authMiddleware(true), (req, res) =>
+  catchupController.wishAnniversary(req, res),
+);
+
+/**
+ * GET /api/v1/unipile/linkedin/catchup/stats
+ * Get catchup statistics
+ * Requires authentication
+ */
+router.get('/linkedin/catchup/stats', authMiddleware(true), (req, res) =>
+  catchupController.getStats(req, res),
+);
+
+/**
+ * GET /api/v1/unipile/linkedin/catchup/test
+ * Test endpoint to verify catchup routes are working
+ */
+router.get('/linkedin/catchup/test', (req, res) => {
+  res.json({
+    success: true,
+    message: 'Catchup routes are working!',
+    timestamp: new Date().toISOString(),
+  });
+});
 
 export default router;

@@ -46,6 +46,7 @@ model Tenant {
   searchAutomations     SearchAutomation[]
   connectionAutomations ConnectionAutomation[]
   aiChats               AIChat[]
+  catchupAnniversaries  CatchupAnniversary[]
 
   @@index([slug])
   @@index([ownerId])
@@ -179,6 +180,7 @@ model LinkedInAccount {
   dailyUsage            DailyAccountUsage[]
   connectionAutomations ConnectionAutomation[]
   aiChats               AIChat[]
+  catchupAnniversaries  CatchupAnniversary[]
 
   @@index([tenantId])
   @@index([unipileId])
@@ -829,4 +831,61 @@ enum SubscriptionPlan {
   STARTER
   PROFESSIONAL
   ENTERPRISE
+}
+
+// ============================================================================
+// Catchup & Anniversary Management
+// ============================================================================
+
+model CatchupAnniversary {
+  id String @id @default(uuid())
+
+  // LinkedIn Profile Data
+  linkedInUrl String?
+  linkedInId  String?
+  firstName   String
+  lastName    String
+  fullName    String
+  headline    String?
+  location    String?
+  company     String?
+  position    String?
+  avatarUrl   String?
+  sector      String? // Industry/sector for categorization
+
+  // Anniversary Information
+  anniversaryDate DateTime // The anniversary date (work anniversary, birthday, etc.)
+  anniversaryType String?  // "WORK_ANNIVERSARY", "BIRTHDAY", etc.
+  years          Int?     // Number of years (for work anniversaries)
+
+  // Connection Status
+  connectionStatus String? // "CONNECTED", "NOT_CONNECTED", "PENDING"
+  isConnected      Boolean @default(false)
+
+  // Wish Status
+  wishedAt    DateTime? // When the user sent a wish
+  wishMessage String?   @db.Text // The message sent
+  wishStatus  String?  @default("PENDING") // "PENDING", "SENT", "FAILED"
+
+  // Tenant & Account Association
+  tenantId String
+  tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  linkedInAccountId String?
+  linkedInAccount   LinkedInAccount? @relation(fields: [linkedInAccountId], references: [id])
+
+  // Metadata
+  source String? // "LINKEDIN_CATCHUP", "MANUAL"
+  notes  String? @db.Text
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([tenantId])
+  @@index([linkedInAccountId])
+  @@index([anniversaryDate])
+  @@index([sector])
+  @@index([isConnected])
+  @@index([wishStatus])
+  @@unique([tenantId, linkedInId, anniversaryDate]) // Prevent duplicates
 }
