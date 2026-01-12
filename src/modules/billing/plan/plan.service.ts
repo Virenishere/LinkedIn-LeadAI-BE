@@ -40,10 +40,26 @@ export class PlanService {
     isPopular?: boolean;
     isActive?: boolean;
   }) {
-    return prisma.plan.create({
-      data: {
-        ...data,
+    return prisma.plan.upsert({
+      where: {
+        key: data.key, // ✅ UNIQUE FIELD
+      },
+      update: {
+        name: data.name,
+        price: data.price,
         currency: data.currency ?? 'USD',
+        connections: data.connections,
+        messages: data.messages,
+        isPopular: data.isPopular ?? false,
+        isActive: data.isActive ?? true,
+      },
+      create: {
+        key: data.key,
+        name: data.name,
+        price: data.price,
+        currency: data.currency ?? 'USD',
+        connections: data.connections,
+        messages: data.messages,
         isPopular: data.isPopular ?? false,
         isActive: data.isActive ?? true,
       },
