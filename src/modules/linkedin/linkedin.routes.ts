@@ -45,12 +45,73 @@ router.post(
 
 /**
  * 📊 Check scraper status
- * Verifies cookie availability
+ * Shows cursor pagination status and recent searches
  */
 router.get(
   '/linkedin/sales/status',
   authMiddleware(true),
   linkedInScrapingController.getStatus
+);
+
+/**
+ * 📍 Get cursor status for a search
+ * GET /api/v1/unipile/linkedin/sales/cursor
+ * Query params: ?keywords=xxx&accountId=xxx
+ * Returns pagination status for a specific search
+ */
+router.get(
+  '/linkedin/sales/cursor',
+  authMiddleware(true),
+  linkedInScrapingController.getCursorStatus
+);
+
+/**
+ * 🔄 Reset cursor for a search (start over)
+ * POST /api/v1/unipile/linkedin/sales/cursor/reset
+ * Body: { automationId: string }
+ * Resets pagination to start from the beginning
+ */
+router.post(
+  '/linkedin/sales/cursor/reset',
+  authMiddleware(true),
+  linkedInScrapingController.resetCursor
+);
+
+/**
+ * 📋 Get all search automations for the user
+ * GET /api/v1/unipile/linkedin/sales/automations
+ * Returns list of all search automations with their cursor status
+ */
+router.get(
+  '/linkedin/sales/automations',
+  authMiddleware(true),
+  linkedInScrapingController.getAutomations
+);
+
+/**
+ * 👥 Get prospects for a specific automation
+ * GET /api/v1/unipile/linkedin/sales/automations/:automationId/prospects
+ * Query params: ?limit=50&offset=0&status=IN_PIPELINE
+ */
+router.get(
+  '/linkedin/sales/automations/:automationId/prospects',
+  authMiddleware(true),
+  linkedInScrapingController.getAutomationProspects
+);
+
+/**
+ * 📊 Get detailed automation info with daily stats breakdown
+ * GET /api/v1/unipile/linkedin/sales/automations/:automationId/details
+ * Shows day-by-day activity for the automation including:
+ * - Daily prospects scraped
+ * - Daily connections sent/accepted
+ * - Daily messages sent (first, second, third)
+ * - Daily InMails sent/replied
+ */
+router.get(
+  '/linkedin/sales/automations/:automationId/details',
+  authMiddleware(true),
+  linkedInScrapingController.getAutomationDetails
 );
 /**
  * GET /api/v1/unipile/auth/linkedin

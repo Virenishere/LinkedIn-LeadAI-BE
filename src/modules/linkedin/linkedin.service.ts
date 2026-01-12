@@ -1894,26 +1894,32 @@ class LinkedInService {
     // Prepare request body according to Unipile API format
     // The API expects: { provider_id, account_id, message? }
     // Try different ID formats - Unipile API may accept different formats
-    // Strategy: Try multiple formats including URL, public identifier, fsd_profile, numeric, and URN
+    // Strategy: Try fsd_profile FIRST (most reliable), then fall back to other formats
     const formatsToTry: Array<{ format: string; value: string }> = [];
 
-    // Priority 0: If we have the prospect's LinkedIn URL, try the public identifier and full URL
+    // Priority 0 (HIGHEST): fsd_profile ID - most reliable format for Unipile API
+    // Always try this FIRST when we have one to avoid wasting API calls
+    if (/^AC[ow][A-Z0-9_-]+$/i.test(providerId)) {
+      // Already an fsd_profile ID (starts with ACo or ACw)
+      formatsToTry.push({ format: 'fsd_profile', value: providerId });
+    }
+
+    // Priority 1: If fsd_profile wasn't available, try the prospect's LinkedIn URL formats
     if (prospect && prospect.linkedInUrl) {
       // Extract public identifier from the prospect's URL
       const urlMatch = prospect.linkedInUrl.match(/linkedin\.com\/in\/([^\/\?]+)/i);
       if (urlMatch) {
         const publicId = urlMatch[1];
-        // Try public identifier (this might be what Unipile expects)
+        // Try public identifier
         formatsToTry.push({ format: 'public_identifier', value: publicId });
         // Try full URL
         formatsToTry.push({ format: 'profile_url', value: prospect.linkedInUrl });
       }
     }
 
-    // Priority 1: fsd_profile ID (most reliable format for Unipile API)
+    // Priority 2: Handle other fsd_profile formats (URN-wrapped)
     if (/^AC[ow][A-Z0-9_-]+$/i.test(providerId)) {
-      // Already an fsd_profile ID (starts with ACo or ACw)
-      formatsToTry.push({ format: 'fsd_profile', value: providerId });
+      // Already added above, skip
     } else if (providerId.startsWith('urn:li:fsd_profile:')) {
       // Extract the fsd_profile ID (e.g., "urn:li:fsd_profile:ACoAAC..." → "ACoAAC...")
       const fsdId = providerId.replace('urn:li:fsd_profile:', '');

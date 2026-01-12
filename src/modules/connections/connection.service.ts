@@ -4,6 +4,7 @@ import { connectionQueue } from '../../queues/connection.queue.js';
 import type { ProspectStatus } from '../../types/prisma.js';
 import { getLimitsForAccount } from '../../config/linkedin-limits.js';
 import { linkedinService } from '../linkedin/linkedin.service.js';
+import { updateDailyStats } from '../linkedin/linkedin-scraping.controller.js';
 import axios from 'axios';
 
 /**
@@ -520,6 +521,13 @@ class ConnectionService {
             getRequest: 'Enriched after accepted',
           },
         });
+
+        // Track daily stats for SearchAutomation
+        if (prospect.searchAutomationId) {
+          await updateDailyStats(prospect.searchAutomationId, {
+            connectionsAccepted: 1,
+          });
+        }
 
         updatedCount++;
         console.log(`[Step 5] ✅ Updated ${prospect.fullName || attendeeName} to ACCEPTED_REQUEST`, {
