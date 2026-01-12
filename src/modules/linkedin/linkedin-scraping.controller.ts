@@ -197,7 +197,7 @@ class LinkedInScrapingController {
         // Check if account has Unipile access (alternative method)
         const hasUnipileAccess = account.unipileId && account.status === 'OK';
         const hasSalesNav = (
-          account.unipileDetails as any
+          (account as any).unipileDetails as any
         )?.connection_params?.im?.premiumFeatures?.includes('sales_navigator');
 
         return res.status(400).json({

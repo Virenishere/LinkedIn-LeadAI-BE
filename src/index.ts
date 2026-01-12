@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
-import { prisma } from './db/prisma/client.js';
+import { prisma, testDatabaseConnection, closeDatabaseConnection } from './db/prisma/client.js';
 import routes from './routes/index.js';
 import { errorHandler } from './middlewares/error.middleware.js';
 import { limiter } from './middlewares/rateLimit.middleware.js';
@@ -123,8 +123,18 @@ app.use(errorHandler);
 // START SERVER ---------------------
 const startServer = async () => {
   try {
-    await prisma.$connect();
-    console.log('✅ Database connected');
+    // Test database connection with retries before starting
+    console.log('🔄 Testing database connection...');
+    const dbConnected = await testDatabaseConnection(5, 3000); // 5 retries, 3 second initial delay
+    
+    if (!dbConnected) {
+      console.error('❌ Could not establish database connection after multiple retries');
+      console.error('   Please check your DATABASE_URL and network connectivity');
+      // Continue anyway - some routes might work without DB
+    } else {
+      await prisma.$connect();
+      console.log('✅ Database connected');
+    }
 
     app.listen(PORT, () => {
       console.log(`🚀 Server running at http://localhost:${PORT}`);
@@ -135,6 +145,19 @@ const startServer = async () => {
     process.exit(1);
   }
 };
+
+// Graceful shutdown
+process.on('SIGTERM', async () => {
+  console.log('SIGTERM received, shutting down gracefully...');
+  await closeDatabaseConnection();
+  process.exit(0);
+});
+
+process.on('SIGINT', async () => {
+  console.log('SIGINT received, shutting down gracefully...');
+  await closeDatabaseConnection();
+  process.exit(0);
+});
 
 startServer();
 
