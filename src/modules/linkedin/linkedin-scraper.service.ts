@@ -1,6 +1,7 @@
 import { chromium, Browser, BrowserContext } from 'playwright';
 import { prisma } from '../../db/prisma/client.js';
 import type { ProspectStatus } from '../../types/prisma.js';
+import { Prisma } from '../../generated/prisma/index.js';
 
 interface SalesNavFilters {
   keywords: string;
@@ -65,9 +66,121 @@ class LinkedInSalesNavigatorScraper {
       data: { linkedInAccountId: accountId, cookies },
     });
 
+<<<<<<< HEAD
+          // Check context cookies directly (more reliable than document.cookie)
+          const cookies = await this.context!.cookies();
+          const hasLiAt = cookies.some((cookie) => cookie.name === 'li_at');
+
+          if (hasLiAt) {
+            console.log('✅ Login detected (li_at cookie found)');
+            loginDetected = true;
+            break;
+          }
+
+          await page.waitForTimeout(checkInterval);
+        }
+
+        if (!loginDetected) {
+          console.error('❌ Login timeout - li_at cookie not found');
+          throw new Error('Login timeout: Could not detect li_at cookie. Please try again.');
+        }
+      } catch (error: any) {
+        if (error.message.includes('Login timeout')) {
+          throw error;
+        }
+        // If it's a different error, check one more time
+        const cookies = await this.context!.cookies();
+        const hasLiAt = cookies.some((cookie) => cookie.name === 'li_at');
+        if (!hasLiAt) {
+          console.error('❌ Login timeout - li_at cookie not found');
+          throw new Error('Login timeout: Could not detect li_at cookie. Please try again.');
+        }
+        console.log('✅ Login detected (li_at cookie found after error)');
+      }
+
+      // Navigate to Sales Navigator
+      console.log('🔄 Navigating to Sales Navigator...');
+      try {
+        await page.goto('https://www.linkedin.com/sales/home', {
+          waitUntil: 'domcontentloaded',
+          timeout: 30000,
+        });
+      } catch (error) {
+        console.warn('⚠️ Sales Nav navigation issue, but continuing...');
+      }
+
+      // Wait for page to settle
+      await page.waitForTimeout(5000);
+
+      // Save cookies
+      const cookies = await this.context!.cookies();
+
+      if (cookies.length === 0) {
+        throw new Error('No cookies captured. Login may have failed.');
+      }
+
+      console.log(`🍪 Captured ${cookies.length} cookies`);
+
+      // Deactivate old cookies
+      console.log(`🔄 Deactivating old cookies for accountId: ${linkedInAccountId}`);
+      const deactivated = await prisma.linkedInCookies.updateMany({
+        where: { linkedInAccountId },
+        data: { isActive: false },
+      });
+      console.log(`✅ Deactivated ${deactivated.count} old cookie records`);
+
+      // Save new cookies
+      console.log(`💾 Saving cookies for accountId: ${linkedInAccountId}`);
+      // Convert Playwright Cookie[] to JSON-compatible format
+      const cookiesJson = JSON.parse(JSON.stringify(cookies)) as Prisma.InputJsonValue;
+      const savedCookie = await prisma.linkedInCookies.create({
+        data: {
+          linkedInAccountId,
+          cookies: cookiesJson,
+          isActive: true,
+        },
+      });
+
+      // Verify cookies were saved by querying with accountId
+      // Add a small delay to ensure DB transaction is committed
+      await new Promise((resolve) => setTimeout(resolve, 500));
+
+      const verifyCookie = await prisma.linkedInCookies.findFirst({
+        where: { linkedInAccountId, isActive: true },
+        orderBy: { createdAt: 'desc' },
+      });
+
+      if (verifyCookie) {
+        console.log(`✅ Cookies saved and verified for accountId: ${linkedInAccountId}`);
+        console.log(`📝 Cookie record ID: ${verifyCookie.id}, Created: ${verifyCookie.createdAt}`);
+      } else {
+        console.error(
+          `❌ Cookies saved but verification failed for accountId: ${linkedInAccountId}`,
+        );
+        // Try to find any cookies with this accountId (even inactive)
+        const anyCookie = await prisma.linkedInCookies.findFirst({
+          where: { linkedInAccountId },
+          orderBy: { createdAt: 'desc' },
+        });
+        if (anyCookie) {
+          console.error(`⚠️ Found cookie record but isActive=${anyCookie.isActive}`);
+        }
+      }
+
+      await page.close();
+      await this.close();
+
+      return true;
+    } catch (error) {
+      console.error('❌ Setup session error:', error);
+      await this.close();
+      throw error;
+    }
+=======
     await page.close();
     await this.close();
     return true;
+>>>>>>> 30e5faec5e03a11069b1f98bf77604f64410d3ba
   }
 
   /* ================= SCRAPE ================= */

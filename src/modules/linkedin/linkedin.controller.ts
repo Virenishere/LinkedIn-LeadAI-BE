@@ -817,8 +817,8 @@ class LinkedInController {
           profileName: a.profileName,
           accountType: a.accountType,
           hasUnipileId: !!a.unipileId,
-          hasUnipileDetails: !!a.unipileDetails,
-          premiumFeatures: a.unipileDetails?.connection_params?.im?.premiumFeatures,
+          hasUnipileDetails: !!(a as any).unipileDetails,
+          premiumFeatures: (a as any).unipileDetails?.connection_params?.im?.premiumFeatures,
         })),
       );
 

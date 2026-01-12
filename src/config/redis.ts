@@ -50,7 +50,31 @@ export const redisConnection: ConnectionOptions = {
     if (!redisErrorLogged && times === 1) {
       console.error('❌ Redis connection failed. Retrying in background...');
       console.error(`   Redis URL: ${redisConfig.host}:${redisConfig.port}`);
-      console.error('   Hint: Start Redis with "docker start redis-server" or "redis-server"');
+      
+      // Detect production environment (Render, Heroku, etc.)
+      const isProduction = process.env.NODE_ENV === 'production' || 
+                          process.env.RENDER === 'true' ||
+                          process.env.RENDER_SERVICE_ID ||
+                          process.env.DYNO || // Heroku
+                          redisConfig.host !== 'localhost' && redisConfig.host !== '127.0.0.1';
+      
+      // Provide different hints based on environment
+      if (isProduction) {
+        console.error('   🌐 Production Environment Detected');
+        console.error('   📝 Action Required: Set REDIS_URL environment variable');
+        console.error('   💡 Options:');
+        console.error('      1. Render Redis: Dashboard → New → Redis');
+        console.error('      2. Upstash: https://upstash.com (Free tier available)');
+        console.error('      3. Redis Cloud: https://redis.com/try-free/');
+        console.error('   📖 See REDIS_SETUP_RENDER.md for detailed instructions');
+      } else {
+        console.error('   💻 Local Development');
+        console.error('   💡 Start Redis with:');
+        console.error('      - "docker start redis-server"');
+        console.error('      - "redis-server"');
+        console.error('      - Or set REDIS_URL environment variable');
+      }
+      
       redisErrorLogged = true;
     }
     const delay = Math.min(times * 1000, 30000); // Max 30 second delay between retries
