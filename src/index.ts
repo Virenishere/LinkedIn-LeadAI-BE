@@ -10,7 +10,7 @@ import cookieParser from 'cookie-parser';
 // Global error tracking to prevent log spam
 let globalRedisErrorLogged = false;
 
-// Handle unhandled rejections (catches Redis connection errors from ioredis/BullMQ)
+// Handle unhandled rejections (catches Redis connection errors from ioredis/BullMQ to check)
 process.on('unhandledRejection', (reason: any) => {
   const isRedisError = reason?.code === 'ECONNREFUSED' || 
                        reason?.message?.includes('ECONNREFUSED') ||
