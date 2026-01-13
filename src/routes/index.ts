@@ -11,7 +11,7 @@ import scraperRoutes from './v1/scraper.routes.js';
 import connectionRoutes from './v1/connections.routes.js';
 // import sequencerRoutes from './v1/sequencer.routes.js';
 import aiRoutes from '../modules/ai/ai.routes.js';
-// import analyticsRoutes from '../modules/analytics/analytics.routes.js';
+import analyticsRoutes from '../modules/analytics/analytics.routes.js';
 // import tenantRoutes from '../modules/tenants/tenant.routes.js';
 import enrichmentRoutes from '../modules/enrichment/enrichment.routes.js';
 import webhookRoutes from '../modules/webhooks/webhook.routes.js';
@@ -48,7 +48,7 @@ router.use('/connections', connectionRoutes);
 router.use('/enrichment', enrichmentRoutes);
 // router.use('/sequencer', sequencerRoutes);
 router.use('/ai', aiRoutes);
-// router.use('/analytics', analyticsRoutes);
+router.use('/analytics', analyticsRoutes);
 router.use('/billing', billingRoutes);
 router.use('/plan', planRoutes); // ✅ REQUIRED
 router.use('/tenants', adminTenantRoutes);

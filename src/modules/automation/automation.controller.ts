@@ -73,12 +73,12 @@ export async function createAutomation(req: Request, res: Response) {
       });
     }
 
-    // Validate requestsPerDay
+    // Validate requestsPerDay (max 30 for safe daily limit)
     const requestsPerDayNum = parseInt(String(requestsPerDay));
-    if (isNaN(requestsPerDayNum) || requestsPerDayNum < 1 || requestsPerDayNum > 20) {
+    if (isNaN(requestsPerDayNum) || requestsPerDayNum < 1 || requestsPerDayNum > 30) {
       return res.status(400).json({
         success: false,
-        message: 'requestsPerDay must be a number between 1 and 20',
+        message: 'requestsPerDay must be a number between 1 and 30',
       });
     }
 

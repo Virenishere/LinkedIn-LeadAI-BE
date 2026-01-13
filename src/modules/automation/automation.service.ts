@@ -77,9 +77,9 @@ class AutomationService {
     //   throw new Error('Start date cannot be in the past');
     // }
 
-    // Validate requests per day (max 20 for LinkedIn)
-    if (data.requestsPerDay < 1 || data.requestsPerDay > 20) {
-      throw new Error('Requests per day must be between 1 and 20');
+    // Validate requests per day (max 30 for LinkedIn - safe daily limit)
+    if (data.requestsPerDay < 1 || data.requestsPerDay > 30) {
+      throw new Error('Requests per day must be between 1 and 30');
     }
 
     // Calculate total requests based on date range and requests per day
@@ -467,8 +467,8 @@ class AutomationService {
       throw new Error('End date must be after start date');
     }
 
-    if (data.requestsPerDay && (data.requestsPerDay < 1 || data.requestsPerDay > 20)) {
-      throw new Error('Requests per day must be between 1 and 20');
+    if (data.requestsPerDay && (data.requestsPerDay < 1 || data.requestsPerDay > 30)) {
+      throw new Error('Requests per day must be between 1 and 30');
     }
 
     const updateData: any = { ...data };
