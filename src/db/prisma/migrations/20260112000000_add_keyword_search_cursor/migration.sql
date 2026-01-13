@@ -33,10 +33,20 @@ CREATE INDEX IF NOT EXISTS "KeywordSearchCursor_linkedInAccountId_idx" ON "Keywo
 CREATE INDEX IF NOT EXISTS "KeywordSearchCursor_keywordsHash_idx" ON "KeywordSearchCursor"("keywordsHash");
 CREATE INDEX IF NOT EXISTS "KeywordSearchCursor_isComplete_idx" ON "KeywordSearchCursor"("isComplete");
 
--- Add foreign key constraints
-ALTER TABLE "KeywordSearchCursor" ADD CONSTRAINT "KeywordSearchCursor_tenantId_fkey" 
-    FOREIGN KEY ("tenantId") REFERENCES "Tenant"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+-- Add foreign key constraints (only if they don't exist)
+DO $$ 
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'KeywordSearchCursor_tenantId_fkey') THEN
+        ALTER TABLE "KeywordSearchCursor" ADD CONSTRAINT "KeywordSearchCursor_tenantId_fkey" 
+            FOREIGN KEY ("tenantId") REFERENCES "Tenant"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+    END IF;
+END $$;
 
-ALTER TABLE "KeywordSearchCursor" ADD CONSTRAINT "KeywordSearchCursor_linkedInAccountId_fkey" 
-    FOREIGN KEY ("linkedInAccountId") REFERENCES "LinkedInAccount"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+DO $$ 
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'KeywordSearchCursor_linkedInAccountId_fkey') THEN
+        ALTER TABLE "KeywordSearchCursor" ADD CONSTRAINT "KeywordSearchCursor_linkedInAccountId_fkey" 
+            FOREIGN KEY ("linkedInAccountId") REFERENCES "LinkedInAccount"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+    END IF;
+END $$;
 
