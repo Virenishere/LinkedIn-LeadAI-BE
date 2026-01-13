@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { authenticateToken } from '../../middlewares/auth.middleware.js';
 import { getProspects, getProspectsWithMessages, getProspectsWithTracking, getProspectThread } from './prospect.controller.js';
+import * as automationController from './prospect-automation.controller.js';
 
 const router = Router();
 
@@ -24,6 +25,58 @@ router.get('/tracking', authenticateToken, getProspectsWithTracking);
  * Get the full conversation thread for a specific prospect
  */
 router.get('/:id/thread', authenticateToken, getProspectThread);
+
+// ============================================================================
+// AUTOMATION LIFECYCLE ROUTES
+// ============================================================================
+
+/**
+ * GET /api/v1/prospects/:prospectId/automation-status
+ * Get automation status for a prospect
+ */
+router.get('/:prospectId/automation-status', authenticateToken, automationController.getAutomationStatus);
+
+/**
+ * POST /api/v1/prospects/:prospectId/automation/pause
+ * Pause automation for a prospect
+ */
+router.post('/:prospectId/automation/pause', authenticateToken, automationController.pauseAutomation);
+
+/**
+ * POST /api/v1/prospects/:prospectId/automation/resume
+ * Resume automation for a prospect
+ */
+router.post('/:prospectId/automation/resume', authenticateToken, automationController.resumeAutomation);
+
+/**
+ * POST /api/v1/prospects/:prospectId/automation/force-send
+ * Force send a message immediately
+ */
+router.post('/:prospectId/automation/force-send', authenticateToken, automationController.forceSendMessage);
+
+/**
+ * POST /api/v1/prospects/:prospectId/automation/reschedule
+ * Reschedule follow-up
+ */
+router.post('/:prospectId/automation/reschedule', authenticateToken, automationController.rescheduleFollowUp);
+
+/**
+ * POST /api/v1/prospects/:prospectId/automation/approve-review
+ * Approve review and resume automation
+ */
+router.post('/:prospectId/automation/approve-review', authenticateToken, automationController.approveReview);
+
+/**
+ * PUT /api/v1/prospects/:prospectId/lead-status
+ * Change lead status
+ */
+router.put('/:prospectId/lead-status', authenticateToken, automationController.changeLeadStatus);
+
+/**
+ * GET /api/v1/prospects/automation/stats
+ * Get bulk automation statistics
+ */
+router.get('/automation/stats', authenticateToken, automationController.getAutomationStats);
 
 export default router;
 

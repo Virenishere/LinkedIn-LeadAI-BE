@@ -8,6 +8,11 @@ import { redisConnection, onRedisConnected, onRedisDisconnected } from '../confi
 import { salesNavScraperWorker } from '../modules/scrapper/scrapper.worker.js';
 import { searchAutomationWorker } from './search-automation.worker.js';
 
+// Import new automation lifecycle workers
+import { followUpSchedulerWorker } from './follow-up-scheduler.worker.js';
+import { messageSenderWorker } from './message-sender.worker.js';
+import { statusTransitionWorker } from './status-transition.worker.js';
+
 console.log('🚀 Starting BullMQ workers...');
 
 // Track if Redis error has been logged for each worker to avoid spam
@@ -75,13 +80,22 @@ console.log('✅ Scraper Worker started');
 console.log('✅ Search Automation Worker started');
 
 // Export workers
-export { scraperWorker, searchAutomationWorker };
+export { 
+  scraperWorker, 
+  searchAutomationWorker,
+  followUpSchedulerWorker,
+  messageSenderWorker,
+  statusTransitionWorker,
+};
 
 // Handle graceful shutdown
 process.on('SIGTERM', async () => {
   console.log('SIGTERM received, closing workers...');
   await scraperWorker.close();
   await searchAutomationWorker.close();
+  await followUpSchedulerWorker.close();
+  await messageSenderWorker.close();
+  await statusTransitionWorker.close();
   console.log('All workers closed');
   process.exit(0);
 });
@@ -90,6 +104,9 @@ process.on('SIGINT', async () => {
   console.log('SIGINT received, closing workers...');
   await scraperWorker.close();
   await searchAutomationWorker.close();
+  await followUpSchedulerWorker.close();
+  await messageSenderWorker.close();
+  await statusTransitionWorker.close();
   console.log('All workers closed');
   process.exit(0);
 });

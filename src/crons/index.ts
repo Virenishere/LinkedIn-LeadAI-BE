@@ -54,6 +54,8 @@ import {
   getProspectsPendingWelcomeMessage,
   getWelcomeMessageStats,
 } from './process-accepted-connection-messages.js';
+import { startAutomationMonitorCron } from './automation-monitor.cron.js';
+import { startAutomationTriggerCron } from './trigger-automation.cron.js';
 
 export function startAllCronJobs() {
   console.log('🕐 Starting all cron jobs...');
@@ -78,6 +80,12 @@ export function startAllCronJobs() {
 
   // Soul Scan Welcome Messages - ENABLED for NEW connections only (after cutoff date)
   startAcceptedConnectionMessageCron(); // Analyzes profile + sends Soul Scan message to newly accepted connections
+
+  // Automation Lifecycle Monitor - Recovery cron for stuck jobs
+  startAutomationMonitorCron(); // Runs every 15 minutes
+  
+  // Automation Trigger - Auto-start automation for ready prospects
+  startAutomationTriggerCron(); // Runs every hour
 
   console.log('✅ All cron jobs started');
   console.log('🔮 Soul Scan Auto-Message is ENABLED for NEW connections only (after Jan 13, 2026 16:00 UTC)');
@@ -129,4 +137,7 @@ export {
   triggerAcceptedConnectionMessageProcessing,
   getProspectsPendingWelcomeMessage,
   getWelcomeMessageStats,
+  // Automation Monitor exports
+  startAutomationMonitorCron,
+  startAutomationTriggerCron,
 };

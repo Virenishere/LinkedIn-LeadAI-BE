@@ -1,6 +1,3 @@
-// This is your Prisma schema file,
-// learn more about it in the docs: https://pris.ly/d/prisma-schema
-
 generator client {
   provider = "prisma-client-js"
   output   = "../../generated/prisma"
@@ -11,72 +8,58 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
-// ============================================================================
-// WEEK 1: Core Auth & Multi-Tenancy
-// ============================================================================
-
 model Tenant {
-  id      String @id @default(uuid())
-  name    String
-  slug    String @unique
-  ownerId String
-
-  // Billing (Stripe-level)
-  stripeCustomerId     String?            @unique
-  stripeSubscriptionId String?            @unique
-  subscriptionStatus   SubscriptionStatus @default(TRIALING)
-  subscriptionTier     SubscriptionPlan   @default(STARTER)
-  trialEndsAt          DateTime?
-
-  // Limits (derived from plan)
-  monthlyConnectionLimit Int @default(300)
-  monthlyMessageLimit    Int @default(1000)
-
-  // ✅ ADD THIS
-  subscription Subscription?
-
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  users                 User[]
-  prospects             Prospect[]
-  campaigns             Campaign[]
-  linkedInAccounts      LinkedInAccount[]
-  usageLogs             UsageLog[]
-  searchAutomations     SearchAutomation[]
-  connectionAutomations ConnectionAutomation[]
-  aiChats               AIChat[]
-  catchupAnniversaries  CatchupAnniversary[]
-  keywordSearchCursors  KeywordSearchCursor[]
+  id                     String                 @id @default(uuid())
+  name                   String
+  slug                   String                 @unique
+  ownerId                String
+  stripeCustomerId       String?                @unique
+  stripeSubscriptionId   String?                @unique
+  subscriptionStatus     SubscriptionStatus     @default(TRIALING)
+  trialEndsAt            DateTime?
+  monthlyConnectionLimit Int                    @default(300)
+  monthlyMessageLimit    Int                    @default(1000)
+  createdAt              DateTime               @default(now())
+  updatedAt              DateTime               @updatedAt
+  subscriptionTier       SubscriptionPlan       @default(STARTER)
+  aiChats                AIChat[]
+  campaigns              Campaign[]
+  catchupAnniversaries   CatchupAnniversary[]
+  connectionAutomations  ConnectionAutomation[]
+  keywordSearchCursors   KeywordSearchCursor[]
+  linkedInAccounts       LinkedInAccount[]
+  LinkedInMessageQueue   LinkedInMessageQueue[]
+  prospects              Prospect[]
+  searchAutomations      SearchAutomation[]
+  subscription           Subscription?
+  usageLogs              UsageLog[]
+  users                  User[]
 
   @@index([slug])
   @@index([ownerId])
 }
 
 model Plan {
-  id       String           @id @default(uuid())
-  key      SubscriptionPlan @unique
-  name     String
-  price    Int // in cents (999 = $9.99)
-  currency String           @default("USD")
-
+  id          String           @id @default(uuid())
+  key         SubscriptionPlan @unique
+  name        String
+  price       Int
+  currency    String           @default("USD")
   connections Int
   messages    Int
-
-  isPopular Boolean @default(false)
-  isActive  Boolean @default(true)
-
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  isPopular   Boolean          @default(false)
+  isActive    Boolean          @default(true)
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
 }
 
 model LinkedInCookies {
-  id                 String   @id @default(uuid())
-  linkedInAccountId  String
-  cookies            Json
-  isActive           Boolean  @default(true)
-  createdAt          DateTime @default(now())
-  updatedAt          DateTime @updatedAt
+  id                String   @id @default(uuid())
+  cookies           Json
+  isActive          Boolean  @default(true)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  linkedInAccountId String
 
   @@index([isActive])
   @@index([linkedInAccountId])
@@ -84,25 +67,21 @@ model LinkedInCookies {
 }
 
 model User {
-  id        String   @id @default(uuid())
-  email     String   @unique
-  password  String?
-  phone     String?
-  firstName String?
-  lastName  String?
-  role      UserRole @default(OPERATOR)
-
-  tenantId String
-  tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-
-  isVerified         Boolean   @default(false)
+  id                 String         @id @default(uuid())
+  email              String         @unique
+  password           String?
+  phone              String?
+  isVerified         Boolean        @default(false)
   signupToken        String?
   signupTokenExpires DateTime?
-
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  refreshTokens RefreshToken[]
+  createdAt          DateTime       @default(now())
+  updatedAt          DateTime       @updatedAt
+  firstName          String?
+  lastName           String?
+  tenantId           String
+  role               UserRole       @default(OPERATOR)
+  refreshTokens      RefreshToken[]
+  tenant             Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
 
   @@index([tenantId])
   @@index([email])
@@ -120,12 +99,11 @@ model Invoice {
 }
 
 model Admin {
-  id       String  @id @default(uuid())
-  email    String  @unique
-  password String
-  name     String?
-  role     String  @default("SUPER_ADMIN")
-
+  id        String   @id @default(uuid())
+  email     String   @unique
+  password  String
+  name      String?
+  role      String   @default("SUPER_ADMIN")
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 }
@@ -133,10 +111,10 @@ model Admin {
 model RefreshToken {
   id        String   @id @default(uuid())
   tokenHash String
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   userId    String
   expiresAt DateTime
   createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
   @@index([tokenHash])
@@ -146,161 +124,122 @@ model Payment {
   id              String   @id @default(uuid())
   stripeSessionId String   @unique
   email           String
-  amount          Int // amount in cents
-  status          String // COMPLETED, SUCCEEDED, FAILED, PENDING
-  metadata        Json? // store full Stripe response
+  amount          Int
+  status          String
+  metadata        Json?
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 }
 
-// ============================================================================
-// WEEK 1-2: LinkedIn Integration (Multi-Tenant)
-// ============================================================================
-
 model LinkedInAccount {
-  id           String  @id @default(uuid())
-  unipileId    String  @unique
-  unipileToken String? // Encrypted token (if needed)
-  profileName  String?
-  profileUrl   String?
-  avatarUrl    String?
-  accountType  String  @default("SALES_NAVIGATOR") // BASIC, PREMIUM, SALES_NAVIGATOR
-
-  tenantId String
-  tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-
-  isActive   Boolean   @default(true)
-  status     String    @default("OK") // OK, CREDENTIALS, ERROR
-  lastSyncAt DateTime?
-
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  prospects             Prospect[]
-  messages              Message[]
-  dailyUsage            DailyAccountUsage[]
-  connectionAutomations ConnectionAutomation[]
-  searchAutomations     SearchAutomation[]
+  id                    String                 @id @default(uuid())
+  unipileId             String                 @unique
+  profileName           String?
+  isActive              Boolean                @default(true)
+  createdAt             DateTime               @default(now())
+  updatedAt             DateTime               @updatedAt
+  accountType           String                 @default("SALES_NAVIGATOR")
+  avatarUrl             String?
+  lastSyncAt            DateTime?
+  profileUrl            String?
+  status                String                 @default("OK")
+  tenantId              String
+  unipileToken          String?
   aiChats               AIChat[]
   catchupAnniversaries  CatchupAnniversary[]
+  connectionAutomations ConnectionAutomation[]
+  dailyUsage            DailyAccountUsage[]
   keywordSearchCursors  KeywordSearchCursor[]
+  tenant                Tenant                 @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  LinkedInMessageQueue  LinkedInMessageQueue[]
+  messages              Message[]
+  prospects             Prospect[]
+  searchAutomations     SearchAutomation[]
 
   @@index([tenantId])
   @@index([unipileId])
 }
 
-// ============================================================================
-// WEEK 2: Prospect Management (Sales Navigator)
-// ============================================================================
-
 model Prospect {
-  id String @id @default(uuid())
+  id                        String                 @id @default(uuid())
+  linkedInUrl               String
+  linkedInId                String?
+  firstName                 String
+  lastName                  String
+  fullName                  String
+  headline                  String?
+  location                  String?
+  company                   String?
+  position                  String?
+  avatarUrl                 String?
+  profileSummary            String?
+  enrichedAt                DateTime?
+  status                    ProspectStatus         @default(IN_PIPELINE)
+  connectionSentAt          DateTime?
+  connectionAcceptedAt      DateTime?
+  lastMessageAt             DateTime?
+  repliedAt                 DateTime?
+  tenantId                  String
+  campaignId                String?
+  linkedInAccountId         String?
+  source                    String?
+  notes                     String?
+  createdAt                 DateTime               @default(now())
+  updatedAt                 DateTime               @updatedAt
+  painPoints                Json?
+  interests                 Json?
+  tags                      Json?
+  chatId                    String?
+  linkedinThread            Json?
+  lastMessageText           String?
+  messagesSentCount         Int                    @default(0)
+  messagesReceivedCount     Int                    @default(0)
+  totalMessageCount         Int                    @default(0)
+  hasReplied                Boolean                @default(false)
+  lastContactedByProspectAt DateTime?
+  nextFollowUpDate          DateTime?
+  attendeeId                String?
+  channel                   String                 @default("Linkedin")
+  emailVerified             String                 @default("Not yet")
+  getRequest                String                 @default("Null")
+  importFromUnipile         Boolean                @default(false)
+  isOpenProfile             Boolean                @default(false)
+  jobDescription            String?
+  salesNavId                String?
+  summary                   String?
+  attendeeProviderId        String?
+  adjustedMessage1          String?
+  adjustedMessage1Alt1      String?
+  adjustedMessage1Alt2      String?
+  adjustedMessage1Alt3      String?
+  adjustedMessage2          String?
+  adjustedMessage3          String?
+  firstMessageSentAt        DateTime?
+  messageVariation          String?                @default("A")
+  messagesGeneratedAt       DateTime?
+  secondMessageSentAt       DateTime?
+  sentFirstMessage          Boolean                @default(false)
+  sentSecondMessage         Boolean                @default(false)
+  sentThirdMessage          Boolean                @default(false)
+  thirdMessageSentAt        DateTime?
+  inmailGeneratedAt         DateTime?
+  inmailMessage             String?
+  inmailSent                Boolean                @default(false)
+  inmailSentAt              DateTime?
+  inmailSubject             String?
+  searchAutomationId        String?
+  connectionAutomationId    String?
+  aiChats                   AIChat[]
+  conversations             Conversation[]
+  LinkedInMessageQueue      LinkedInMessageQueue[]
+  messages                  Message[]
+  campaign                  Campaign?              @relation(fields: [campaignId], references: [id])
+  connectionAutomation      ConnectionAutomation?  @relation(fields: [connectionAutomationId], references: [id])
+  linkedInAccount           LinkedInAccount?       @relation(fields: [linkedInAccountId], references: [id])
+  searchAutomation          SearchAutomation?      @relation(fields: [searchAutomationId], references: [id])
+  tenant                    Tenant                 @relation(fields: [tenantId], references: [id], onDelete: Cascade)
 
-  // LinkedIn Profile Data
-  linkedInUrl String
-  linkedInId  String?
-  salesNavId          String?  // Sales Navigator specific ID (for duplicate checking)
-  attendeeId          String?  // Unique identifier for duplicate checking (Step 2)
-  attendeeProviderId  String?  // Alternative LinkedIn ID for messaging (Step 5)
-  firstName   String
-  lastName    String
-  fullName    String
-  headline    String?
-  location    String?
-  company     String?
-  position    String?
-  avatarUrl   String?
-  summary     String?  @db.Text // Profile summary from Sales Nav
-
-  // Step 2: Pipeline & Channel Tracking
-  channel         String  @default("Linkedin") // Channel source: "Linkedin"
-  isOpenProfile   Boolean @default(false)      // Open Profile status (free InMail)
-  getRequest      String  @default("Null")     // "Done" (if open profile) or "Null" (needs enrichment)
-  emailVerified   String  @default("Not yet")  // Email verification status
-  importFromUnipile Boolean @default(false)    // Whether imported from Unipile
-  jobDescription  String? @db.Text             // Job description from profile
-
-  // Enrichment Data (AI-generated)
-  profileSummary String? @db.Text
-  painPoints     Json? // Changed from String[] to Json
-  interests      Json? // Changed from String[] to Json
-  tags           Json? // Changed from String[] to Json
-
-  enrichedAt DateTime?
-
-  // Step 7: AI-Generated Message Storage
-  adjustedMessage1     String? @db.Text  // First message (main opener) - Message 1.1
-  adjustedMessage2     String? @db.Text  // Follow-up message (3-4 days) - Message 2
-  adjustedMessage3     String? @db.Text  // Final follow-up with CTA - Message 3
-  adjustedMessage1Alt1 String? @db.Text  // Alternative version 1.2
-  adjustedMessage1Alt2 String? @db.Text  // Alternative version 1.3
-  adjustedMessage1Alt3 String? @db.Text  // Alternative version 1.4
-  messageVariation     String? @default("A") // Tracks which prompt version (A, B, C)
-  messagesGeneratedAt  DateTime?         // When AI messages were generated
-  
-  // Step 7: Message Sending Tracking
-  sentFirstMessage     Boolean @default(false)
-  sentSecondMessage    Boolean @default(false)
-  sentThirdMessage     Boolean @default(false)
-  firstMessageSentAt   DateTime?
-  secondMessageSentAt  DateTime?
-  thirdMessageSentAt   DateTime?
-
-  // Step 9: InMail Fields (for Open Profile prospects)
-  inmailSubject        String?   @db.Text   // InMail subject line
-  inmailMessage        String?   @db.Text   // InMail message body
-  inmailSent           Boolean   @default(false)  // Whether InMail was sent
-  inmailSentAt         DateTime?            // When InMail was sent
-  inmailGeneratedAt    DateTime?            // When InMail content was generated
-
-  // Connection Status
-  status               ProspectStatus @default(IN_PIPELINE)
-  connectionSentAt     DateTime?
-  connectionAcceptedAt DateTime?
-  lastMessageAt        DateTime?
-  repliedAt            DateTime?
-
-  // LinkedIn Message Tracking (Step 1 Requirements)
-  chatId               String?        // LinkedIn's internal chat identifier
-  linkedinThread       Json?          // Full conversation history as JSON array
-  lastMessageText      String?        @db.Text // Most recent message text
-  messagesSentCount    Int            @default(0) // Counter of messages YOU sent
-  messagesReceivedCount Int           @default(0) // Counter of messages received FROM prospect
-  totalMessageCount    Int            @default(0) // Total messages in thread
-  hasReplied           Boolean        @default(false) // Boolean flag for replied status
-  lastContactedByProspectAt DateTime? // When prospect last contacted us
-  nextFollowUpDate     DateTime?      // Calculated follow-up date based on status
-
-  // Campaign Association
-  tenantId String
-  tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-
-  campaignId String?
-  campaign   Campaign? @relation(fields: [campaignId], references: [id])
-
-  linkedInAccountId String? // Made optional since scraper might not have account initially
-  linkedInAccount   LinkedInAccount? @relation(fields: [linkedInAccountId], references: [id])
-
-  // Search Automation Association (links prospect to its source automation)
-  searchAutomationId String?
-  searchAutomation   SearchAutomation? @relation(fields: [searchAutomationId], references: [id])
-
-  // Connection Automation Association (tracks which automation sent the connection request)
-  connectionAutomationId String?
-  connectionAutomation   ConnectionAutomation? @relation(fields: [connectionAutomationId], references: [id])
-
-  // Metadata
-  source String? // "SALES_NAVIGATOR" | "MANUAL" | "CSV_IMPORT" | "PLAYWRIGHT_SCRAPING" | "Sales Nav - Travel 1"
-  notes  String? @db.Text
-
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  messages      Message[]
-  conversations Conversation[]
-  aiChats       AIChat[]
-
-  @@unique([tenantId, linkedInUrl]) // Add this to prevent duplicates
+  @@unique([tenantId, linkedInUrl])
   @@index([tenantId])
   @@index([campaignId])
   @@index([status])
@@ -322,242 +261,421 @@ model Prospect {
   @@index([inmailGeneratedAt])
 }
 
-// ============================================================================
-// WEEK 2-3: Campaign Management
-// ============================================================================
-
 model Campaign {
-  id          String  @id @default(uuid())
-  name        String
-  description String? @db.Text
-
-  tenantId String
-  tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-
-  status CampaignStatus @default(DRAFT)
-
-  // Connection Settings
-  dailyConnectionLimit Int @default(15)
-  connectionDelayMin   Int @default(180) // 3 min in seconds
-  connectionDelayMax   Int @default(300) // 5 min in seconds
-
-  // Message Settings
-  messageSequenceEnabled Boolean @default(true)
-  message1DelayDays      Int     @default(0)
-  message2DelayDays      Int     @default(3)
-  message3DelayDays      Int     @default(7)
-
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  prospects         Prospect[]
-  messageTemplates  MessageTemplate[]
-  searchAutomations SearchAutomation[]
+  id                     String             @id @default(uuid())
+  name                   String
+  description            String?
+  tenantId               String
+  status                 CampaignStatus     @default(DRAFT)
+  dailyConnectionLimit   Int                @default(15)
+  connectionDelayMin     Int                @default(180)
+  connectionDelayMax     Int                @default(300)
+  messageSequenceEnabled Boolean            @default(true)
+  message1DelayDays      Int                @default(0)
+  message2DelayDays      Int                @default(3)
+  message3DelayDays      Int                @default(7)
+  createdAt              DateTime           @default(now())
+  updatedAt              DateTime           @updatedAt
+  tenant                 Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  messageTemplates       MessageTemplate[]
+  prospects              Prospect[]
+  searchAutomations      SearchAutomation[]
 
   @@index([tenantId])
   @@index([status])
 }
 
-// ============================================================================
-// Search Automation
-// ============================================================================
-
 model SearchAutomation {
-  id          String  @id @default(uuid())
-  name        String
-  description String? @db.Text
-
-  tenantId String
-  tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-
-  // LinkedIn Account used for this automation
-  linkedInAccountId String?
-  linkedInAccount   LinkedInAccount? @relation(fields: [linkedInAccountId], references: [id])
-
-  // Search Criteria
-  keywords     String?
-  location     String?
-  industry     String?
-  company_size String?
-  jobTitles    String? // Job titles filter
-  limit        Int     @default(25)
-
-  // Automation Settings
-  enabled             Boolean @default(false)
-  scheduleInterval    String  @default("DAILY") // HOURLY, DAILY, WEEKLY
-  autoSendInvitations Boolean @default(false)
-  invitationMessage   String? @db.Text
-
-  // Automation Duration
-  startDate DateTime?
-  endDate   DateTime?
-
-  // Campaign Association
-  campaignId String?
-  campaign   Campaign? @relation(fields: [campaignId], references: [id])
-
-  // Stats
+  id                  String                       @id @default(uuid())
+  name                String
+  description         String?
+  tenantId            String
+  keywords            String?
+  location            String?
+  industry            String?
+  company_size        String?
+  limit               Int                          @default(25)
+  enabled             Boolean                      @default(false)
+  scheduleInterval    String                       @default("DAILY")
+  autoSendInvitations Boolean                      @default(false)
+  invitationMessage   String?
+  campaignId          String?
   lastRunAt           DateTime?
   nextRunAt           DateTime?
-  totalRuns           Int       @default(0)
-  totalProspectsFound Int       @default(0)
-
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  totalRuns           Int                          @default(0)
+  totalProspectsFound Int                          @default(0)
+  createdAt           DateTime                     @default(now())
+  updatedAt           DateTime                     @updatedAt
+  endDate             DateTime?
+  jobTitles           String?
+  linkedInAccountId   String?
+  startDate           DateTime?
+  prospects           Prospect[]
+  scrapingCursor      ScrapingCursor?
+  campaign            Campaign?                    @relation(fields: [campaignId], references: [id])
+  linkedInAccount     LinkedInAccount?             @relation(fields: [linkedInAccountId], references: [id])
+  tenant              Tenant                       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  dailyStats          SearchAutomationDailyStats[]
 
   @@index([tenantId])
   @@index([linkedInAccountId])
   @@index([enabled])
   @@index([campaignId])
-
-  // Relations
-  scrapingCursor ScrapingCursor?
-  prospects      Prospect[]
-  dailyStats     SearchAutomationDailyStats[]
 }
 
-// ============================================================================
-// Search Automation Daily Stats (Track daily activity per automation)
-// ============================================================================
-
 model SearchAutomationDailyStats {
-  id String @id @default(uuid())
+  id                  String           @id @default(uuid())
+  searchAutomationId  String
+  date                DateTime         @db.Date
+  prospectsScraped    Int              @default(0)
+  duplicatesSkipped   Int              @default(0)
+  openProfilesFound   Int              @default(0)
+  connectionsSent     Int              @default(0)
+  connectionsAccepted Int              @default(0)
+  connectionsFailed   Int              @default(0)
+  firstMessagesSent   Int              @default(0)
+  secondMessagesSent  Int              @default(0)
+  thirdMessagesSent   Int              @default(0)
+  inmailsSent         Int              @default(0)
+  inmailsReplied      Int              @default(0)
+  repliesReceived     Int              @default(0)
+  createdAt           DateTime         @default(now())
+  updatedAt           DateTime         @updatedAt
+  searchAutomation    SearchAutomation @relation(fields: [searchAutomationId], references: [id], onDelete: Cascade)
 
-  // Link to SearchAutomation
-  searchAutomationId String
-  searchAutomation   SearchAutomation @relation(fields: [searchAutomationId], references: [id], onDelete: Cascade)
-
-  // Date for this stats record (one record per day per automation)
-  date DateTime @db.Date
-
-  // Daily Scraping Stats
-  prospectsScraped     Int @default(0) // New prospects scraped this day
-  duplicatesSkipped    Int @default(0) // Duplicates found this day
-  openProfilesFound    Int @default(0) // Open profiles found this day
-
-  // Daily Connection Stats
-  connectionsSent      Int @default(0) // Connection requests sent this day
-  connectionsAccepted  Int @default(0) // Connections accepted this day
-  connectionsFailed    Int @default(0) // Failed connection attempts
-
-  // Daily Message Stats
-  firstMessagesSent    Int @default(0) // First messages sent this day
-  secondMessagesSent   Int @default(0) // Follow-up messages sent this day
-  thirdMessagesSent    Int @default(0) // Final follow-up messages sent this day
-
-  // Daily InMail Stats (for Open Profiles)
-  inmailsSent          Int @default(0) // InMails sent this day
-  inmailsReplied       Int @default(0) // InMails that got replies
-
-  // Daily Reply Stats
-  repliesReceived      Int @default(0) // Total replies received this day
-
-  // Timestamps
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  // Unique constraint: one record per automation per day
   @@unique([searchAutomationId, date])
   @@index([searchAutomationId])
   @@index([date])
 }
 
-// ============================================================================
-// Scraping Cursor (Step 2: Bookmark/Pagination Tracking)
-// ============================================================================
-
 model ScrapingCursor {
-  id String @id @default(uuid())
-
-  // Link to SearchAutomation
+  id                 String           @id @default(uuid())
   searchAutomationId String           @unique
+  cursor             String?
+  salesNavSearchUrl  String?
+  currentPage        Int              @default(0)
+  totalPages         Int?
+  itemsPerPage       Int              @default(10)
+  totalItemsFound    Int              @default(0)
+  isComplete         Boolean          @default(false)
+  lastCursorValue    String?
+  errorMessage       String?
+  dailyLimit         Int              @default(100)
+  scrapedToday       Int              @default(0)
+  lastResetDate      DateTime         @default(now())
+  lastScrapedAt      DateTime?
+  nextScheduledAt    DateTime?
+  createdAt          DateTime         @default(now())
+  updatedAt          DateTime         @updatedAt
   searchAutomation   SearchAutomation @relation(fields: [searchAutomationId], references: [id], onDelete: Cascade)
-
-  // Cursor State
-  cursor           String?   // The actual pagination cursor from Unipile API
-  salesNavSearchUrl String?  @db.Text // The Sales Nav search URL being scraped
-  
-  // Pagination Tracking
-  currentPage      Int       @default(0)  // Current page number
-  totalPages       Int?                   // Total pages if known
-  itemsPerPage     Int       @default(10) // Items fetched per request (default 10 as per Step 2)
-  totalItemsFound  Int       @default(0)  // Total items found so far
-  
-  // Status
-  isComplete       Boolean   @default(false) // True when cursor returns empty
-  lastCursorValue  String?   // Last cursor value (for debugging)
-  errorMessage     String?   @db.Text        // Last error if any
-
-  // Daily Limit Tracking
-  dailyLimit       Int       @default(100)   // Max prospects to scrape per day
-  scrapedToday     Int       @default(0)     // Prospects scraped today
-  lastResetDate    DateTime  @default(now()) // When daily count was last reset
-
-  // Timestamps
-  lastScrapedAt    DateTime?
-  nextScheduledAt  DateTime?
-  createdAt        DateTime  @default(now())
-  updatedAt        DateTime  @updatedAt
 
   @@index([searchAutomationId])
   @@index([isComplete])
   @@index([nextScheduledAt])
 }
 
-// ============================================================================
-// Connection Automation (Connection Request Automation)
-// ============================================================================
-
 model ConnectionAutomation {
-  id String @id @default(uuid())
-
-  tenantId String
-  tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-
-  linkedInAccountId String
-  linkedInAccount   LinkedInAccount @relation(fields: [linkedInAccountId], references: [id], onDelete: Cascade)
-
-  // Automation Settings
-  status         AutomationStatus @default(RUNNING)
-  startDate      DateTime
-  endDate        DateTime
-  requestsPerDay Int              @default(15)
-
-  // Search Filters
-  locations  String?
-  industries String?
-  keywords   String?
-  jobTitles  String?
-
-  // Invitation Message
-  invitationMessage String? @db.Text
-
-  // Welcome Message Settings (for newly accepted connections)
-  sendWelcomeMessage    Boolean @default(false) // Enable/disable welcome messages
-  welcomeMessagePrompt  String? @db.Text // Custom AI prompt for welcome messages
-  useBrowserForWelcome  Boolean @default(true) // Use browser automation for first message
-  welcomeMessageDelay   Int     @default(60) // Delay in seconds before sending welcome message
-
-  // Statistics
-  totalRequests    Int @default(0)
-  sentRequests     Int @default(0)
-  acceptedRequests Int @default(0)
-  pendingRequests  Int @default(0)
-  welcomeMessagesSent Int @default(0) // Track welcome messages sent
-  searchOffset     Int @default(0) // Track position in LinkedIn search results for pagination
-
-  // Relations
-  prospects Prospect[]
-
-  // Timestamps
-  stoppedAt DateTime?
-  createdAt DateTime  @default(now())
-  updatedAt DateTime  @updatedAt
+  id                   String           @id @default(uuid())
+  tenantId             String
+  linkedInAccountId    String
+  status               AutomationStatus @default(RUNNING)
+  startDate            DateTime
+  endDate              DateTime
+  requestsPerDay       Int              @default(15)
+  locations            String?
+  industries           String?
+  keywords             String?
+  jobTitles            String?
+  totalRequests        Int              @default(0)
+  sentRequests         Int              @default(0)
+  acceptedRequests     Int              @default(0)
+  pendingRequests      Int              @default(0)
+  stoppedAt            DateTime?
+  createdAt            DateTime         @default(now())
+  updatedAt            DateTime         @updatedAt
+  invitationMessage    String?
+  sendWelcomeMessage   Boolean          @default(false)
+  useBrowserForWelcome Boolean          @default(true)
+  welcomeMessageDelay  Int              @default(60)
+  welcomeMessagePrompt String?
+  welcomeMessagesSent  Int              @default(0)
+  searchOffset         Int              @default(0)
+  linkedInAccount      LinkedInAccount  @relation(fields: [linkedInAccountId], references: [id], onDelete: Cascade)
+  tenant               Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  prospects            Prospect[]
 
   @@index([tenantId])
   @@index([linkedInAccountId])
   @@index([status])
   @@index([createdAt])
+}
+
+model MessageTemplate {
+  id         String    @id @default(uuid())
+  campaignId String
+  sequence   Int
+  subject    String?
+  body       String
+  tone       String    @default("PROFESSIONAL")
+  useAI      Boolean   @default(true)
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+  messages   Message[]
+  campaign   Campaign  @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+
+  @@unique([campaignId, sequence])
+  @@index([campaignId])
+}
+
+model Subscription {
+  id        String             @id @default(uuid())
+  tenantId  String             @unique
+  plan      SubscriptionPlan
+  price     Int
+  currency  String             @default("USD")
+  status    SubscriptionStatus @default(ACTIVE)
+  startedAt DateTime           @default(now())
+  expiresAt DateTime?
+  createdAt DateTime           @default(now())
+  updatedAt DateTime           @updatedAt
+  tenant    Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+}
+
+model Message {
+  id                String           @id @default(uuid())
+  prospectId        String
+  linkedInAccountId String
+  templateId        String?
+  conversationId    String?
+  subject           String?
+  body              String
+  sequence          Int
+  status            MessageStatus    @default(PENDING)
+  scheduledFor      DateTime
+  sentAt            DateTime?
+  deliveredAt       DateTime?
+  readAt            DateTime?
+  errorMessage      String?
+  unipileMessageId  String?          @unique
+  createdAt         DateTime         @default(now())
+  updatedAt         DateTime         @updatedAt
+  conversation      Conversation?    @relation(fields: [conversationId], references: [id])
+  linkedInAccount   LinkedInAccount  @relation(fields: [linkedInAccountId], references: [id])
+  prospect          Prospect         @relation(fields: [prospectId], references: [id], onDelete: Cascade)
+  template          MessageTemplate? @relation(fields: [templateId], references: [id])
+
+  @@index([prospectId])
+  @@index([linkedInAccountId])
+  @@index([status])
+  @@index([scheduledFor])
+}
+
+model Conversation {
+  id                String             @id @default(uuid())
+  prospectId        String
+  unipileThreadId   String             @unique
+  status            ConversationStatus @default(ACTIVE)
+  lastMessageAt     DateTime
+  prospectRepliedAt DateTime?
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+  prospect          Prospect           @relation(fields: [prospectId], references: [id], onDelete: Cascade)
+  messages          Message[]
+
+  @@index([prospectId])
+  @@index([status])
+}
+
+model AIChat {
+  id                   String          @id @default(uuid())
+  prospectId           String
+  tenantId             String
+  linkedInAccountId    String
+  initialPrompt        String          @default("Hi, how are you doing?")
+  followUpDays         Json            @default("[3, 5, 7]")
+  status               AIChatStatus    @default(ACTIVE)
+  initialMessageSentAt DateTime?
+  lastFollowUpSentAt   DateTime?
+  nextFollowUpDate     DateTime?
+  prospectRepliedAt    DateTime?
+  closedAt             DateTime?
+  meetingLinkSentAt    DateTime?
+  meetingLink          String?
+  totalMessagesSent    Int             @default(0)
+  followUpSequence     Int             @default(0)
+  createdAt            DateTime        @default(now())
+  updatedAt            DateTime        @updatedAt
+  linkedInAccount      LinkedInAccount @relation(fields: [linkedInAccountId], references: [id])
+  prospect             Prospect        @relation(fields: [prospectId], references: [id], onDelete: Cascade)
+  tenant               Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([prospectId])
+  @@index([tenantId])
+  @@index([status])
+  @@index([nextFollowUpDate])
+  @@index([linkedInAccountId])
+}
+
+model WebhookEvent {
+  id           String    @id @default(uuid())
+  type         String
+  payload      Json
+  processed    Boolean   @default(false)
+  createdAt    DateTime  @default(now())
+  errorMessage String?
+  processedAt  DateTime?
+  source       String
+
+  @@index([type])
+  @@index([processed])
+  @@index([source])
+}
+
+model UsageLog {
+  id           String   @id @default(uuid())
+  tenantId     String
+  resourceType String
+  count        Int      @default(1)
+  month        String
+  createdAt    DateTime @default(now())
+  tenant       Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, resourceType, month])
+  @@index([tenantId, month])
+}
+
+model DailyAccountUsage {
+  id                    String          @id @default(uuid())
+  linkedInAccountId     String
+  date                  DateTime        @default(now())
+  connectionsSent       Int             @default(0)
+  inMailsSent           Int             @default(0)
+  messagesSent          Int             @default(0)
+  createdAt             DateTime        @default(now())
+  updatedAt             DateTime        @updatedAt
+  dailyLimit            Int             @default(35)
+  hourlyConnectionsSent Int             @default(0)
+  hourlyLimit           Int             @default(15)
+  lastHourlyResetAt     DateTime        @default(now())
+  postsLikedToday       Int             @default(0)
+  linkedInAccount       LinkedInAccount @relation(fields: [linkedInAccountId], references: [id], onDelete: Cascade)
+
+  @@unique([linkedInAccountId, date])
+  @@index([linkedInAccountId, date])
+}
+
+model AuditLog {
+  id        String   @id @default(uuid())
+  userId    String?
+  tenantId  String?
+  action    String
+  resource  String?
+  metadata  Json?
+  ipAddress String?
+  userAgent String?
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@index([tenantId])
+  @@index([action])
+}
+
+model CatchupAnniversary {
+  id                String           @id @default(uuid())
+  linkedInUrl       String?
+  linkedInId        String?
+  firstName         String
+  lastName          String
+  fullName          String
+  headline          String?
+  location          String?
+  company           String?
+  position          String?
+  avatarUrl         String?
+  sector            String?
+  anniversaryDate   DateTime
+  anniversaryType   String?
+  years             Int?
+  connectionStatus  String?
+  isConnected       Boolean          @default(false)
+  wishedAt          DateTime?
+  wishMessage       String?
+  wishStatus        String?          @default("PENDING")
+  tenantId          String
+  linkedInAccountId String?
+  source            String?
+  notes             String?
+  createdAt         DateTime         @default(now())
+  updatedAt         DateTime         @updatedAt
+  linkedInAccount   LinkedInAccount? @relation(fields: [linkedInAccountId], references: [id])
+  tenant            Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, linkedInId, anniversaryDate])
+  @@index([tenantId])
+  @@index([linkedInAccountId])
+  @@index([anniversaryDate])
+  @@index([sector])
+  @@index([isConnected])
+  @@index([wishStatus])
+}
+
+model KeywordSearchCursor {
+  id                String          @id @default(uuid())
+  tenantId          String
+  linkedInAccountId String
+  keywordsHash      String
+  keywords          String
+  salesNavUrl       String?
+  cursor            String?
+  lastCursorValue   String?
+  currentPage       Int             @default(0)
+  itemsPerPage      Int             @default(10)
+  totalItemsFound   Int             @default(0)
+  isComplete        Boolean         @default(false)
+  errorMessage      String?
+  lastScrapedAt     DateTime?
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @default(now()) @updatedAt
+  linkedInAccount   LinkedInAccount @relation(fields: [linkedInAccountId], references: [id], onDelete: Cascade)
+  tenant            Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, linkedInAccountId, keywordsHash])
+  @@index([tenantId])
+  @@index([linkedInAccountId])
+  @@index([keywordsHash])
+  @@index([isComplete])
+}
+
+model LinkedInMessageQueue {
+  id                String             @id
+  prospectId        String
+  linkedInAccountId String
+  messageSequence   Int
+  messageText       String
+  scheduledFor      DateTime
+  status            MessageQueueStatus @default(READY)
+  sentAt            DateTime?
+  deliveredAt       DateTime?
+  errorMessage      String?
+  unipileMessageId  String?
+  unipileChatId     String?
+  retryCount        Int                @default(0)
+  maxRetries        Int                @default(3)
+  lastRetryAt       DateTime?
+  tenantId          String
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime
+  LinkedInAccount   LinkedInAccount    @relation(fields: [linkedInAccountId], references: [id], onDelete: Cascade)
+  Prospect          Prospect           @relation(fields: [prospectId], references: [id], onDelete: Cascade)
+  Tenant            Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([prospectId, messageSequence])
+  @@index([linkedInAccountId])
+  @@index([messageSequence])
+  @@index([prospectId])
+  @@index([scheduledFor])
+  @@index([status])
+  @@index([tenantId])
 }
 
 enum AutomationStatus {
@@ -567,264 +685,11 @@ enum AutomationStatus {
   STOPPED
 }
 
-// ============================================================================
-// WEEK 3: Message Templates (AI-generated) working
-// ============================================================================
-
-model MessageTemplate {
-  id String @id @default(uuid())
-
-  campaignId String
-  campaign   Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
-
-  sequence Int // 1, 2, 3
-  subject  String?
-  body     String  @db.Text
-
-  // AI Prompt Settings
-  tone  String  @default("PROFESSIONAL") // CASUAL, PROFESSIONAL, FRIENDLY
-  useAI Boolean @default(true)
-
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  messages Message[]
-
-  @@unique([campaignId, sequence])
-  @@index([campaignId])
-}
-
-// ============================================================================
-// WEEK 3: Messages (sent/scheduled)
-// ============================================================================
-
-model Subscription {
-  id String @id @default(uuid())
-
-  tenantId String @unique
-  tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-
-  plan     SubscriptionPlan
-  price    Int
-  currency String           @default("USD")
-
-  status    SubscriptionStatus @default(ACTIVE)
-  startedAt DateTime           @default(now())
-  expiresAt DateTime?
-
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-}
-
-model Message {
-  id String @id @default(uuid())
-
-  prospectId String
-  prospect   Prospect @relation(fields: [prospectId], references: [id], onDelete: Cascade)
-
-  linkedInAccountId String
-  linkedInAccount   LinkedInAccount @relation(fields: [linkedInAccountId], references: [id])
-
-  templateId String?
-  template   MessageTemplate? @relation(fields: [templateId], references: [id])
-
-  conversationId String?
-  conversation   Conversation? @relation(fields: [conversationId], references: [id])
-
-  // Message Content
-  subject  String?
-  body     String  @db.Text
-  sequence Int // 1, 2, 3
-
-  // Status
-  status       MessageStatus @default(PENDING)
-  scheduledFor DateTime
-  sentAt       DateTime?
-  deliveredAt  DateTime?
-  readAt       DateTime?
-  errorMessage String?
-
-  // Unipile Reference
-  unipileMessageId String? @unique
-
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  @@index([prospectId])
-  @@index([linkedInAccountId])
-  @@index([status])
-  @@index([scheduledFor])
-}
-
-// ============================================================================
-// WEEK 3: Conversations (thread tracking)
-// ============================================================================
-
-model Conversation {
-  id String @id @default(uuid())
-
-  prospectId String
-  prospect   Prospect @relation(fields: [prospectId], references: [id], onDelete: Cascade)
-
-  unipileThreadId String @unique
-
-  status            ConversationStatus @default(ACTIVE)
-  lastMessageAt     DateTime
-  prospectRepliedAt DateTime?
-
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  messages Message[]
-
-  @@index([prospectId])
-  @@index([status])
-}
-
-// ============================================================================
-// AI Chat System (for automated follow-ups)
-// ============================================================================
-
 enum AIChatStatus {
-  ACTIVE // Chat is active, waiting for replies
-  CLOSED // Chat closed (meeting link sent)
-  PAUSED // Chat paused by user
+  ACTIVE
+  CLOSED
+  PAUSED
 }
-
-model AIChat {
-  id String @id @default(uuid())
-
-  prospectId String
-  prospect   Prospect @relation(fields: [prospectId], references: [id], onDelete: Cascade)
-
-  tenantId String
-  tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-
-  linkedInAccountId String
-  linkedInAccount   LinkedInAccount @relation(fields: [linkedInAccountId], references: [id])
-
-  // Chat Configuration
-  initialPrompt String @default("Hi, how are you doing?") @db.Text
-  followUpDays  Json   @default("[3, 5, 7]") // Array of days for follow-ups: [3, 5, 7]
-
-  // Status
-  status               AIChatStatus @default(ACTIVE)
-  initialMessageSentAt DateTime?
-  lastFollowUpSentAt   DateTime?
-  nextFollowUpDate     DateTime?
-  prospectRepliedAt    DateTime?
-  closedAt             DateTime? // When meeting link was sent
-
-  // Meeting Link (closes chat)
-  meetingLinkSentAt DateTime?
-  meetingLink       String?   @db.Text
-
-  // Message tracking
-  totalMessagesSent Int @default(0)
-  followUpSequence  Int @default(0) // Which follow-up we're on (0 = initial, 1 = first follow-up, etc.)
-
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  @@index([prospectId])
-  @@index([tenantId])
-  @@index([status])
-  @@index([nextFollowUpDate])
-  @@index([linkedInAccountId])
-}
-
-// Add relation to Prospect model
-// (Need to add AIChat[] to Prospect model)
-
-model WebhookEvent {
-  id           String    @id @default(uuid())
-  source       String // "UNIPILE" | "STRIPE"
-  type         String // "message.received", "charge.succeeded", "account.status"
-  payload      Json
-  processed    Boolean   @default(false)
-  processedAt  DateTime?
-  errorMessage String?
-
-  createdAt DateTime @default(now())
-
-  @@index([type])
-  @@index([processed])
-  @@index([source])
-}
-
-// ============================================================================
-// WEEK 5: Usage Tracking
-// ============================================================================
-
-model UsageLog {
-  id String @id @default(uuid())
-
-  tenantId String
-  tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-
-  resourceType String // "CONNECTION", "MESSAGE", "API_CALL", "AI_REQUEST"
-  count        Int    @default(1)
-  month        String // "2025-01"
-
-  createdAt DateTime @default(now())
-
-  @@unique([tenantId, resourceType, month])
-  @@index([tenantId, month])
-}
-
-// ============================================================================
-// Daily Usage Tracking per LinkedIn Account
-// ============================================================================
-
-model DailyAccountUsage {
-  id String @id @default(uuid())
-
-  linkedInAccountId String
-  linkedInAccount   LinkedInAccount @relation(fields: [linkedInAccountId], references: [id], onDelete: Cascade)
-
-  date            DateTime @default(now())
-  connectionsSent Int      @default(0)
-  inMailsSent     Int      @default(0)
-  messagesSent    Int      @default(0)
-  
-  // Step 4: Hourly limit tracking for connection requests
-  hourlyConnectionsSent Int      @default(0)       // Connections sent in current hour
-  lastHourlyResetAt     DateTime @default(now())   // When hourly count was last reset
-  hourlyLimit           Int      @default(15)      // Random 13-15 per hour
-  dailyLimit            Int      @default(35)      // Random 30-35 per day
-  postsLikedToday       Int      @default(0)       // Posts liked today (for Step 4D)
-
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  @@unique([linkedInAccountId, date])
-  @@index([linkedInAccountId, date])
-}
-
-// ============================================================================
-// WEEK 5: Audit Logs
-// ============================================================================
-
-model AuditLog {
-  id        String  @id @default(uuid())
-  userId    String?
-  tenantId  String?
-  action    String // "USER_LOGIN", "PROSPECT_CREATED", "MESSAGE_SENT"
-  resource  String? // "User:123", "Prospect:456"
-  metadata  Json?
-  ipAddress String?
-  userAgent String?
-
-  createdAt DateTime @default(now())
-
-  @@index([userId])
-  @@index([tenantId])
-  @@index([action])
-}
-
-// ============================================================================
-// Enums
-// ============================================================================
 
 enum UserRole {
   OWNER
@@ -841,26 +706,9 @@ enum SubscriptionStatus {
 }
 
 enum ProspectStatus {
-  // Step 2: Initial pipeline statuses
-  IN_PIPELINE         // Default status for new prospects from Sales Nav scraping
-  OPEN_PROFILE        // Open Profile prospects (can receive free InMail)
-  
-  // Step 4: Connection request queue status
-  REQUEST_IN_QUEUE    // Queued for connection request (Step 4)
-  CONNECTION_REQUEST_FAILED // Connection request failed (Step 4)
-  
-  // Step 9: InMail workflow statuses (for Open Profile prospects)
-  INMAIL_READY_TO_REVIEW  // InMail generated, awaiting review
-  READY_TO_SEND_INMAIL    // InMail approved, ready to send
-  INMAIL_SENT             // InMail sent, awaiting response
-  INMAIL_FOLLOW_UP        // No reply after 7 days, needs follow-up
-  
-  // Legacy/existing statuses
   SCRAPED
   ENRICHED
   CONNECTION_PENDING
-  ACCEPTED_REQUEST    // Connection accepted but no message yet
-  READY_TO_SEND       // Step 7: AI messages generated, ready to send first message
   CONNECTED
   MESSAGE_1_SENT
   MESSAGE_2_SENT
@@ -868,12 +716,21 @@ enum ProspectStatus {
   REPLIED
   NOT_INTERESTED
   BOUNCED
-  // New status types for funnel tracking
-  QUALIFICATION       // In qualification stage - follow up in 2 days
-  LTFU                // Long-term follow-up - follow up in 35 days
-  HOT_LEAD            // Hot lead - follow up in 1 day
-  DQ                  // Disqualified
-  REVIEW              // Needs manual review
+  ACCEPTED_REQUEST
+  QUALIFICATION
+  LTFU
+  HOT_LEAD
+  DQ
+  REVIEW
+  IN_PIPELINE
+  OPEN_PROFILE
+  REQUEST_IN_QUEUE
+  CONNECTION_REQUEST_FAILED
+  READY_TO_SEND
+  INMAIL_READY_TO_REVIEW
+  READY_TO_SEND_INMAIL
+  INMAIL_SENT
+  INMAIL_FOLLOW_UP
 }
 
 enum CampaignStatus {
@@ -907,107 +764,11 @@ enum SubscriptionPlan {
   ENTERPRISE
 }
 
-// ============================================================================
-// Catchup & Anniversary Management
-// ============================================================================
-
-model CatchupAnniversary {
-  id String @id @default(uuid())
-
-  // LinkedIn Profile Data
-  linkedInUrl String?
-  linkedInId  String?
-  firstName   String
-  lastName    String
-  fullName    String
-  headline    String?
-  location    String?
-  company     String?
-  position    String?
-  avatarUrl   String?
-  sector      String? // Industry/sector for categorization
-
-  // Anniversary Information
-  anniversaryDate DateTime // The anniversary date (work anniversary, birthday, etc.)
-  anniversaryType String?  // "WORK_ANNIVERSARY", "BIRTHDAY", etc.
-  years          Int?     // Number of years (for work anniversaries)
-
-  // Connection Status
-  connectionStatus String? // "CONNECTED", "NOT_CONNECTED", "PENDING"
-  isConnected      Boolean @default(false)
-
-  // Wish Status
-  wishedAt    DateTime? // When the user sent a wish
-  wishMessage String?   @db.Text // The message sent
-  wishStatus  String?  @default("PENDING") // "PENDING", "SENT", "FAILED"
-
-  // Tenant & Account Association
-  tenantId String
-  tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-
-  linkedInAccountId String?
-  linkedInAccount   LinkedInAccount? @relation(fields: [linkedInAccountId], references: [id])
-
-  // Metadata
-  source String? // "LINKEDIN_CATCHUP", "MANUAL"
-  notes  String? @db.Text
-
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  @@index([tenantId])
-  @@index([linkedInAccountId])
-  @@index([anniversaryDate])
-  @@index([sector])
-  @@index([isConnected])
-  @@index([wishStatus])
-  @@unique([tenantId, linkedInId, anniversaryDate]) // Prevent duplicates
-}
-
-// ============================================================================
-// Keyword Search Cursor (Step 2: Manual Search Pagination Tracking)
-// ============================================================================
-// Tracks pagination cursor for manual "scrape more" searches from the UI
-// Unlike ScrapingCursor (tied to SearchAutomation), this tracks by keywords
-
-model KeywordSearchCursor {
-  id String @id @default(uuid())
-
-  // Tenant association
-  tenantId String
-  tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-
-  // LinkedIn Account
-  linkedInAccountId String
-  linkedInAccount   LinkedInAccount @relation(fields: [linkedInAccountId], references: [id], onDelete: Cascade)
-
-  // Search Criteria (hashed keywords for lookup)
-  keywordsHash    String  // SHA256 hash of keywords for quick lookup
-  keywords        String  @db.Text // Original keywords for reference
-  salesNavUrl     String? @db.Text // The Sales Nav URL being scraped
-
-  // Cursor State (from Unipile API)
-  cursor          String?  @db.Text // The actual pagination cursor from Unipile API
-  lastCursorValue String?  @db.Text // Previous cursor value (for debugging)
-
-  // Pagination Tracking
-  currentPage     Int @default(0)   // Current page number
-  itemsPerPage    Int @default(10)  // Items fetched per request (default 10 as per Step 2)
-  totalItemsFound Int @default(0)   // Total items found so far
-
-  // Status
-  isComplete    Boolean  @default(false) // True when cursor returns empty (no more results)
-  errorMessage  String?  @db.Text        // Last error if any
-
-  // Timestamps
-  lastScrapedAt DateTime?
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
-
-  // Unique constraint: one cursor per tenant + account + keywords combination
-  @@unique([tenantId, linkedInAccountId, keywordsHash])
-  @@index([tenantId])
-  @@index([linkedInAccountId])
-  @@index([keywordsHash])
-  @@index([isComplete])
+enum MessageQueueStatus {
+  READY
+  SENDING
+  SENT
+  FAILED
+  CANCELLED
+  SKIPPED
 }
