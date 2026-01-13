@@ -343,6 +343,10 @@ async function analyzeProfile(prospect: any): Promise<{
   summary: string;
   painPoints: string[];
   interests: string[];
+  tone?: string;
+  worldview?: string;
+  brilliance?: string;
+  soulHook?: string;
 } | null> {
   try {
     const profileData = {

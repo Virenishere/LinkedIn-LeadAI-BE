@@ -56,7 +56,7 @@ class LinkedInSalesNavigatorScraper {
               console.warn('⚠️  chromium-headless-shell not available, trying regular chromium...');
               try {
                 // Force use of regular chromium by specifying executable path
-                const chromiumPath = chromium.executablePath('chromium');
+                const chromiumPath = chromium.executablePath();
                 if (chromiumPath) {
                   this.browser = await chromium.launch({
                     executablePath: chromiumPath,
