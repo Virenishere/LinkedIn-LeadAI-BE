@@ -90,4 +90,22 @@ router.get('/welcome-messages/settings', welcomeMessageController.getWelcomeMess
  */
 router.patch('/welcome-messages/settings', welcomeMessageController.updateWelcomeMessageSettings);
 
+/**
+ * POST /api/v1/automations/welcome-messages/trigger
+ * Manually trigger welcome message processing for accepted connections
+ */
+router.post('/welcome-messages/trigger', welcomeMessageController.triggerWelcomeMessageProcessing);
+
+/**
+ * GET /api/v1/automations/welcome-messages/pending
+ * Get prospects pending welcome messages
+ */
+router.get('/welcome-messages/pending', welcomeMessageController.getPendingWelcomeMessages);
+
+/**
+ * GET /api/v1/automations/welcome-messages/stats/:automationId
+ * Get welcome message stats for an automation
+ */
+router.get('/welcome-messages/stats/:automationId', welcomeMessageController.getWelcomeMessageStatsHandler);
+
 export default router;

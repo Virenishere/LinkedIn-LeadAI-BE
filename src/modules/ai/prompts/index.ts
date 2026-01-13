@@ -20,3 +20,11 @@ export {
   CALENDAR_LINK,
   type Step7ProspectData,
 } from './step7-messages.js';
+
+// Welcome message for accepted connections
+export {
+  welcomeMessagePrompt,
+  WELCOME_MESSAGE_SYSTEM_PROMPT,
+  DEFAULT_WELCOME_PROMPT,
+  type WelcomeMessageProspectData,
+} from './welcome-message.js';

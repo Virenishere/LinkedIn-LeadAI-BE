@@ -116,6 +116,23 @@ app.get('/api/v1/test', (req, res) => {
   });
 });
 
+// DEV ONLY: Trigger connection sync without authentication
+app.post('/api/v1/dev/trigger-sync', async (req, res) => {
+  if (process.env.NODE_ENV === 'production') {
+    return res.status(403).json({ error: 'Not available in production' });
+  }
+  
+  try {
+    const { triggerConnectionSync } = await import('./crons/sync-accepted-connections.js');
+    console.log('[DEV] Manually triggering connection sync...');
+    const result = await triggerConnectionSync();
+    res.json(result);
+  } catch (error: any) {
+    console.error('[DEV] Sync error:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
 app.use('/api/v1', routes);
 
 app.use(errorHandler);

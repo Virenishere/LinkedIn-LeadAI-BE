@@ -31,5 +31,12 @@ router.get('/stats', connectionController.getConnectionStats);
  */
 router.get('/status', connectionController.getConnectionStatus);
 
+/**
+ * POST /api/v1/connections/sync
+ * Manually trigger sync of accepted connections from LinkedIn
+ * Uses /users/relations endpoint to detect all accepted connections
+ */
+router.post('/sync', connectionController.syncAcceptedConnections);
+
 export default router;
 

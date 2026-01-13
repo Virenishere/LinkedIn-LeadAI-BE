@@ -372,11 +372,14 @@ class ConnectionService {
    * This method checks Unipile periodically to find newly accepted connections and updates their status.
    * 
    * How It Works:
-   * 1. Get Connection List - Calls Unipile API: GET /api/v1/users/chats
-   * 2. Filter for Connections - Only keeps records where Type = "USER" and has attendee_id
-   * 3. Match Against Database - Search by attendee_id, Sales Nav ID, or LinkedIn URL
-   * 4. Update Status - Set status to "ACCEPTED_REQUEST" and save IDs
-   * 5. Trigger Enrichment - Prospects will be picked up by enrichment flow
+   * 1. Get Relations List - Calls Unipile API: GET /api/v1/users/relations
+   * 2. Match Against Database - Search by member_id (LinkedIn URN), public_identifier (username), or LinkedIn URL
+   * 3. Update Status - Set status to "ACCEPTED_REQUEST" and save connection timestamp
+   * 4. Trigger Enrichment - Prospects will be picked up by enrichment flow
+   * 
+   * NOTE: Uses /users/relations endpoint instead of /users/chats because:
+   * - Chats only returns connections with message history
+   * - Relations returns ALL connections including newly accepted ones without messages
    */
   async syncAcceptedConnections(tenantId: string, linkedInAccountId: string) {
     if (!unipileConfig.enabled) {
@@ -402,120 +405,107 @@ class ConnectionService {
     try {
       console.log(`[Step 5] 🔄 Starting connection sync for account: ${linkedInAccount.profileName || linkedInAccountId}`);
 
-      // Step 1: Get connection list from Unipile using GET /api/v1/users/chats
-      const chatsResult = await linkedinService.getChats({
-        tenantId,
-        accountId: linkedInAccount.unipileId,
-        limit: 100,
-      });
+      // Step 1: Get ALL connections from Unipile using GET /api/v1/users/relations
+      // This endpoint returns actual connections, not just chats
+      let allConnections: any[] = [];
+      let cursor: string | null = null;
+      let page = 1;
+      const MAX_PAGES = 10; // Limit to prevent infinite loops
 
-      if (!chatsResult.success || !chatsResult.available) {
-        console.log(`[Step 5] ⚠️ Chats endpoint not available: ${chatsResult.message}`);
-        return {
-          success: false,
-          message: chatsResult.message || 'Chats endpoint not available',
-          totalConnections: 0,
-          updatedProspects: 0,
-        };
-      }
+      do {
+        console.log(`[Step 5] 📥 Fetching relations page ${page}...`);
+        const relationsResult = await linkedinService.getRelations({
+          tenantId,
+          accountId: linkedInAccount.unipileId,
+          limit: 100,
+          cursor: cursor || undefined,
+        });
 
-      const allChats = chatsResult.items || [];
-      console.log(`[Step 5] 📥 Fetched ${allChats.length} chats from Unipile`);
+        if (!relationsResult.success || !relationsResult.available) {
+          console.log(`[Step 5] ⚠️ Relations endpoint not available: ${relationsResult.message}`);
+          return {
+            success: false,
+            message: relationsResult.message || 'Relations endpoint not available',
+            totalConnections: 0,
+            updatedProspects: 0,
+          };
+        }
 
-      // Step 2: Filter for connections - Only keep records where:
-      // - Type = "USER" (not groups or pages)
-      // - Has an attendee_id
-      const userConnections = allChats.filter((chat: any) => {
-        const chatType = (chat.type || '').toUpperCase();
-        const hasAttendeeId = !!(chat.attendee_id || chat.attendees?.[0]?.attendee_id);
-        
-        // Filter for USER type and must have attendee_id
-        return chatType === 'USER' && hasAttendeeId;
-      });
+        const items = relationsResult.items || [];
+        console.log(`[Step 5] 📥 Got ${items.length} connections on page ${page}`);
+        allConnections = [...allConnections, ...items];
+        cursor = relationsResult.cursor || null;
+        page++;
 
-      console.log(`[Step 5] 🔍 Filtered to ${userConnections.length} USER connections with attendee_id`);
+        // Safety limit to prevent infinite loops
+        if (page > MAX_PAGES) {
+          console.log(`[Step 5] ⚠️ Stopping at page ${MAX_PAGES} to avoid rate limits`);
+          break;
+        }
+      } while (cursor);
+
+      console.log(`[Step 5] 📥 Fetched ${allConnections.length} total connections from Unipile`);
 
       let updatedCount = 0;
       let skippedCount = 0;
       let notFoundCount = 0;
 
-      // Step 3: Loop through each connection
-      for (const connection of userConnections) {
-        // Extract all possible identifiers
-        const chatId = connection.id || connection.chat_id;
-        const attendeeId = connection.attendee_id || connection.attendees?.[0]?.attendee_id;
-        const attendeeProviderId = connection.attendee_provider_id || connection.attendees?.[0]?.attendee_provider_id;
-        const profileUrl = connection.attendee_profile_url || connection.attendees?.[0]?.attendee_profile_url;
-        const attendeeName = connection.attendee_name || connection.attendees?.[0]?.attendee_name;
+      // Step 2: Loop through each connection and match against database
+      for (const connection of allConnections) {
+        // Extract identifiers from the relation object
+        const memberId = connection.member_id;  // LinkedIn URN like ACoAAAxxx
+        const publicIdentifier = connection.public_identifier; // LinkedIn username
+        const firstName = connection.first_name;
+        const lastName = connection.last_name;
+        const fullName = `${firstName || ''} ${lastName || ''}`.trim();
+        const connectedAt = connection.created_at ? new Date(connection.created_at) : new Date();
         
-        // Extract Sales Nav ID from profile URL if present
-        let salesNavId: string | null = null;
-        if (profileUrl?.includes('/sales/lead/')) {
-          const match = profileUrl.match(/\/sales\/lead\/([^\/\?]+)/);
-          salesNavId = match ? match[1] : null;
-        }
+        // Build search URL patterns
+        const linkedInUrlPattern = publicIdentifier ? `/in/${publicIdentifier}` : null;
 
-        // Extract LinkedIn ID from URL
-        let linkedInIdFromUrl: string | null = null;
-        if (profileUrl?.includes('/in/')) {
-          const match = profileUrl.match(/\/in\/([^\/\?]+)/);
-          linkedInIdFromUrl = match ? match[1] : null;
-        }
-
-        // Step 3a: Check database - Search for matching record by multiple criteria
+        // Step 2a: Check database - Search for matching prospect by multiple criteria
         const prospect = await prisma.prospect.findFirst({
           where: {
             tenantId,
             linkedInAccountId,
             OR: [
-              // Match by attendee_id
-              ...(attendeeId ? [{ attendeeId }] : []),
-              // Match by attendee_provider_id
-              ...(attendeeProviderId ? [{ attendeeProviderId }] : []),
-              ...(attendeeProviderId ? [{ linkedInId: attendeeProviderId }] : []),
-              // Match by Sales Nav ID
-              ...(salesNavId ? [{ salesNavId }] : []),
-              // Match by LinkedIn URL
-              ...(profileUrl ? [{ linkedInUrl: profileUrl }] : []),
-              // Match by extracted LinkedIn ID
-              ...(linkedInIdFromUrl ? [{ linkedInId: linkedInIdFromUrl }] : []),
-              // Match by LinkedIn URL containing the extracted ID
-              ...(linkedInIdFromUrl ? [{ linkedInUrl: { contains: linkedInIdFromUrl } }] : []),
+              // Match by member_id (most reliable - the LinkedIn URN)
+              ...(memberId ? [{ linkedInId: memberId }] : []),
+              ...(memberId ? [{ attendeeProviderId: memberId }] : []),
+              // Match by public_identifier (LinkedIn username) in URL
+              ...(linkedInUrlPattern ? [{ linkedInUrl: { contains: linkedInUrlPattern } }] : []),
+              // Match by public_identifier directly
+              ...(publicIdentifier ? [{ linkedInId: publicIdentifier }] : []),
             ],
           },
         });
 
-        // Step 3c: If NOT in database - Skip (they're not in your pipeline)
+        // Step 2b: If NOT in database - Skip (they're not in your pipeline)
         if (!prospect) {
           notFoundCount++;
           continue;
         }
 
         // Skip if already processed (not in pending status)
-        if (prospect.status !== 'CONNECTION_PENDING' && prospect.status !== 'SCRAPED' && prospect.status !== 'ENRICHED' && prospect.status !== 'IN_PIPELINE' && prospect.status !== 'REQUEST_IN_QUEUE') {
+        const pendingStatuses = ['CONNECTION_PENDING', 'SCRAPED', 'ENRICHED', 'IN_PIPELINE', 'REQUEST_IN_QUEUE'];
+        if (!pendingStatuses.includes(prospect.status)) {
           skippedCount++;
           continue;
         }
 
-        // Step 3b: If Found in Database - Update
+        // Step 2c: If Found in Database - Update to ACCEPTED_REQUEST
         await prisma.prospect.update({
           where: { id: prospect.id },
           data: {
             // Update Status = "Accepted request"
             status: 'ACCEPTED_REQUEST' as ProspectStatus,
-            connectionAcceptedAt: new Date(),
+            // Use the actual connection timestamp from LinkedIn
+            connectionAcceptedAt: connectedAt,
             
-            // Save IDs:
-            // - attendee_id
-            ...(attendeeId && { attendeeId }),
-            // - attendee_provider_id
-            ...(attendeeProviderId && { attendeeProviderId }),
-            // - Chat ID (for sending messages later)
-            ...(chatId && { chatId }),
-            // - LinkedIn ID if we extracted it
-            ...(linkedInIdFromUrl && !prospect.linkedInId && { linkedInId: linkedInIdFromUrl }),
-            // - Sales Nav ID if we extracted it
-            ...(salesNavId && !prospect.salesNavId && { salesNavId }),
+            // Save LinkedIn identifiers:
+            ...(memberId && !prospect.linkedInId && { linkedInId: memberId }),
+            ...(memberId && { attendeeProviderId: memberId }),
+            ...(publicIdentifier && !prospect.linkedInId && { linkedInId: publicIdentifier }),
             
             // Set enrichment flag
             getRequest: 'Enriched after accepted',
@@ -530,16 +520,15 @@ class ConnectionService {
         }
 
         updatedCount++;
-        console.log(`[Step 5] ✅ Updated ${prospect.fullName || attendeeName} to ACCEPTED_REQUEST`, {
-          attendeeId,
-          attendeeProviderId,
-          chatId,
+        console.log(`[Step 5] ✅ Updated ${prospect.fullName || fullName} to ACCEPTED_REQUEST`, {
+          memberId,
+          publicIdentifier,
+          connectedAt: connectedAt.toISOString(),
         });
       }
 
       console.log(`[Step 5] 📊 Sync complete:`, {
-        totalChats: allChats.length,
-        userConnections: userConnections.length,
+        totalConnectionsFetched: allConnections.length,
         updated: updatedCount,
         skipped: skippedCount,
         notFound: notFoundCount,
@@ -547,7 +536,7 @@ class ConnectionService {
 
       return {
         success: true,
-        totalConnections: userConnections.length,
+        totalConnections: allConnections.length,
         updatedProspects: updatedCount,
         skippedProspects: skippedCount,
         notFoundProspects: notFoundCount,

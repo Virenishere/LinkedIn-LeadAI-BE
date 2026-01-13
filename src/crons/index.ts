@@ -48,6 +48,12 @@ import {
   processFollowUpInmail,
   getFollowUpStats,
 } from './process-inmail-followup.js';
+import {
+  startAcceptedConnectionMessageCron,
+  triggerAcceptedConnectionMessageProcessing,
+  getProspectsPendingWelcomeMessage,
+  getWelcomeMessageStats,
+} from './process-accepted-connection-messages.js';
 
 export function startAllCronJobs() {
   console.log('🕐 Starting all cron jobs...');
@@ -69,6 +75,9 @@ export function startAllCronJobs() {
   startInmailGenerationCron(); // Step 9A: InMail Generation (runs at 9:30 AM and 6:00 PM)
   startInmailSendingCron(); // Step 9B: InMail Sending (runs every 2 hours during business hours)
   startInmailFollowUpCron(); // Step 9C: InMail Follow-up (runs daily at 10:00 AM)
+
+  // Welcome Message for Accepted Connections (runs every 15 minutes)
+  startAcceptedConnectionMessageCron(); // Analyzes profile + sends welcome message to newly accepted connections
 
   console.log('✅ All cron jobs started');
 }
@@ -114,4 +123,9 @@ export {
   assignDailyFlows,
   getTodayFlowStatus,
   getFlowAssignmentHistory,
+  // Welcome Message for Accepted Connections exports
+  startAcceptedConnectionMessageCron,
+  triggerAcceptedConnectionMessageProcessing,
+  getProspectsPendingWelcomeMessage,
+  getWelcomeMessageStats,
 };

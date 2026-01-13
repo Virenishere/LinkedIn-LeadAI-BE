@@ -898,6 +898,143 @@ class LinkedInService {
   }
 
   /**
+   * 🔗 Get LinkedIn Relations/Connections (NEW: Better than chats for detecting accepted connections)
+   * Uses Unipile endpoint: GET /api/v1/users/relations
+   * Returns ALL actual connections with their connection timestamp
+   * 
+   * This is much better than getChats for detecting accepted connections because:
+   * - Returns connections even if no messages have been exchanged
+   * - Includes created_at timestamp showing when connection was accepted
+   * - Returns member_id which can be matched against our prospect database
+   */
+  async getRelations(data: {
+    tenantId: string;
+    accountId?: string;
+    cursor?: string;
+    limit?: number;
+  }): Promise<{
+    success: boolean;
+    items: Array<{
+      connection_urn: string;
+      created_at: number;        // Timestamp when connection was accepted
+      first_name: string;
+      last_name: string;
+      member_id: string;         // LinkedIn URN (ACoAAA...)
+      member_urn: string;        // Full URN (urn:li:fsd_profile:ACoAAA...)
+      occupation?: string;
+      profile_picture_url?: string;
+      public_identifier?: string; // LinkedIn username
+      [key: string]: any;
+    }>;
+    cursor?: string | null;
+    total: number;
+    available: boolean;
+    message?: string;
+  }> {
+    // Resolve account
+    let account: any = null;
+    if (data.accountId) {
+      const looksLikeUuid = /^[0-9a-fA-F-]{36}$/.test(data.accountId);
+      account = await prisma.linkedInAccount.findFirst({
+        where: {
+          tenantId: data.tenantId,
+          isActive: true,
+          ...(looksLikeUuid ? { id: data.accountId } : { unipileId: data.accountId }),
+        },
+        orderBy: { lastSyncAt: 'desc' },
+      });
+    }
+
+    if (!account) {
+      account = await prisma.linkedInAccount.findFirst({
+        where: {
+          tenantId: data.tenantId,
+          isActive: true,
+          status: 'OK',
+        },
+        orderBy: { lastSyncAt: 'desc' },
+      });
+    }
+
+    if (!account?.unipileId) {
+      throw new Error('No active LinkedIn account found');
+    }
+
+    let apiUrl = unipileConfig.dsn;
+    if (!apiUrl.startsWith('http')) {
+      apiUrl = `https://${apiUrl}`;
+    }
+    apiUrl = apiUrl.replace(/\/$/, '');
+
+    const headers = {
+      'X-API-KEY': unipileConfig.accessToken,
+      Accept: 'application/json',
+    };
+
+    const params: any = {
+      account_id: account.unipileId,
+      limit: Math.min(Math.max(data.limit || 100, 1), 100),
+    };
+
+    if (data.cursor) {
+      params.cursor = data.cursor;
+    }
+
+    try {
+      console.log('[getRelations] 🔗 Fetching connections from Unipile:', {
+        accountId: account.unipileId,
+        params,
+      });
+
+      const response = await axios.get(`${apiUrl}/api/v1/users/relations`, {
+        headers,
+        params,
+        timeout: 30000,
+      });
+
+      const items = response.data?.items || response.data?.data || response.data || [];
+
+      console.log('[getRelations] ✅ Success:', {
+        count: Array.isArray(items) ? items.length : 0,
+        cursor: response.data?.cursor || null,
+      });
+
+      return {
+        success: true,
+        items: Array.isArray(items) ? items : [],
+        cursor: response.data?.cursor || null,
+        total: Array.isArray(items) ? items.length : 0,
+        available: true,
+      };
+    } catch (error: any) {
+      console.error('[getRelations] Error:', {
+        status: error.response?.status,
+        data: error.response?.data,
+        message: error.message,
+      });
+
+      // Graceful handling
+      if (error.response?.status === 404 || error.response?.status === 422) {
+        return {
+          success: false,
+          items: [],
+          cursor: null,
+          total: 0,
+          available: false,
+          message: 'Relations endpoint not available.',
+        };
+      }
+
+      throw new Error(
+        error.response?.data?.message ||
+          error.response?.data?.detail ||
+          error.message ||
+          'Failed to fetch LinkedIn relations',
+      );
+    }
+  }
+
+  /**
    * 👤 Get LinkedIn User Profile by Provider ID (Step 3)
    * Uses Unipile endpoint: GET /api/v1/users/{provider_id}
    * Returns the attendee_id needed for sending messages
