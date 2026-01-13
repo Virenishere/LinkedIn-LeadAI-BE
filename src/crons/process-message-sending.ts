@@ -4,6 +4,7 @@ import { linkedinService } from '../modules/linkedin/linkedin.service.js';
 import { followUpCalculatorService } from '../modules/webhooks/followup-calculator.service.js';
 import { LINKEDIN_LIMITS, getLimitsForAccount } from '../config/linkedin-limits.js';
 import type { ProspectStatus } from '../types/prisma.js';
+import { updateDailyStats } from '../modules/linkedin/linkedin-scraping.controller.js';
 
 /**
  * Step 8: Sending Messages - The "Message Dispatcher"
@@ -242,7 +243,7 @@ async function findProspectsForFirstMessage(tenantId?: string): Promise<any[]> {
  * Send first message to a prospect
  */
 async function sendFirstMessage(prospect: any): Promise<{ success: boolean; error?: string }> {
-  const { id, fullName, linkedInUrl, adjustedMessage1, linkedInAccount, tenantId } = prospect;
+  const { id, fullName, linkedInUrl, adjustedMessage1, linkedInAccount, tenantId, searchAutomationId } = prospect;
   const attendeeId = prospect.attendeeId || prospect.attendeeProviderId || prospect.linkedInId;
   
   console.log(`[Step 8] 📤 Sending first message to ${fullName || linkedInUrl}`);
@@ -287,6 +288,13 @@ async function sendFirstMessage(prospect: any): Promise<{ success: boolean; erro
     // Increment daily message count
     if (linkedInAccount?.id) {
       await incrementMessageCount(linkedInAccount.id);
+    }
+
+    // Track daily stats for SearchAutomation
+    if (searchAutomationId) {
+      await updateDailyStats(searchAutomationId, {
+        firstMessagesSent: 1,
+      });
     }
     
     console.log(`[Step 8] ✅ First message sent to ${fullName}, next follow-up: ${nextFollowUpDate.toISOString()}`);
@@ -352,7 +360,7 @@ async function findProspectsForSecondMessage(tenantId?: string): Promise<any[]> 
  * Send second message (follow-up) to a prospect
  */
 async function sendSecondMessage(prospect: any): Promise<{ success: boolean; error?: string }> {
-  const { id, fullName, linkedInUrl, adjustedMessage2, linkedInAccount, tenantId } = prospect;
+  const { id, fullName, linkedInUrl, adjustedMessage2, linkedInAccount, tenantId, searchAutomationId } = prospect;
   const attendeeId = prospect.attendeeId || prospect.attendeeProviderId || prospect.linkedInId;
   
   console.log(`[Step 8] 📤 Sending second message (follow-up) to ${fullName || linkedInUrl}`);
@@ -397,6 +405,13 @@ async function sendSecondMessage(prospect: any): Promise<{ success: boolean; err
     // Increment daily message count
     if (linkedInAccount?.id) {
       await incrementMessageCount(linkedInAccount.id);
+    }
+
+    // Track daily stats for SearchAutomation
+    if (searchAutomationId) {
+      await updateDailyStats(searchAutomationId, {
+        secondMessagesSent: 1,
+      });
     }
     
     console.log(`[Step 8] ✅ Second message sent to ${fullName}, next follow-up: ${nextFollowUpDate.toISOString()}`);
@@ -458,7 +473,7 @@ async function findProspectsForThirdMessage(tenantId?: string): Promise<any[]> {
  * Send third message (final follow-up) to a prospect
  */
 async function sendThirdMessage(prospect: any): Promise<{ success: boolean; error?: string }> {
-  const { id, fullName, linkedInUrl, adjustedMessage3, linkedInAccount, tenantId } = prospect;
+  const { id, fullName, linkedInUrl, adjustedMessage3, linkedInAccount, tenantId, searchAutomationId } = prospect;
   const attendeeId = prospect.attendeeId || prospect.attendeeProviderId || prospect.linkedInId;
   
   console.log(`[Step 8] 📤 Sending third message (final follow-up) to ${fullName || linkedInUrl}`);
@@ -503,6 +518,13 @@ async function sendThirdMessage(prospect: any): Promise<{ success: boolean; erro
     // Increment daily message count
     if (linkedInAccount?.id) {
       await incrementMessageCount(linkedInAccount.id);
+    }
+
+    // Track daily stats for SearchAutomation
+    if (searchAutomationId) {
+      await updateDailyStats(searchAutomationId, {
+        thirdMessagesSent: 1,
+      });
     }
     
     console.log(`[Step 8] ✅ Third (final) message sent to ${fullName}, LTFU in: ${nextFollowUpDate.toISOString()}`);

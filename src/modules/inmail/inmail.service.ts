@@ -12,6 +12,7 @@
 import { prisma } from '../../db/prisma/client.js';
 import { openai, aiConfig } from '../../config/openai.js';
 import { unipileConfig } from '../../config/unipile.js';
+import { updateDailyStats } from '../linkedin/linkedin-scraping.controller.js';
 import axios from 'axios';
 import type { ProspectStatus, Prisma } from '../../generated/prisma/index.js';
 import {
@@ -376,6 +377,13 @@ class InmailService {
           linkedInAccountId: linkedInAccount.id,
         },
       });
+
+      // Track daily stats for SearchAutomation
+      if (prospect.searchAutomationId) {
+        await updateDailyStats(prospect.searchAutomationId, {
+          inmailsSent: 1,
+        });
+      }
 
       // Update daily usage
       const today = new Date();

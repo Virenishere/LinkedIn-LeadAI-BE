@@ -4,6 +4,7 @@ import { automationService } from '../modules/automation/automation.service.js';
 import { linkedinService } from '../modules/linkedin/linkedin.service.js';
 import { postEngagementService } from '../modules/linkedin/post-engagement.service.js';
 import { connectionService } from '../modules/connections/connection.service.js';
+import { updateDailyStats } from '../modules/linkedin/linkedin-scraping.controller.js';
 
 /**
  * Step 4: Sending Connection Requests - The "Introducer"
@@ -416,6 +417,13 @@ async function processSingleConnectionRequest(
       sentRequests: 1,
       pendingRequests: 1,
     });
+
+    // Track daily stats for the SearchAutomation
+    if (prospect.searchAutomationId) {
+      await updateDailyStats(prospect.searchAutomationId, {
+        connectionsSent: 1,
+      });
+    }
     
     console.log(`[Cron] ✅ Connection request sent successfully to ${prospect.fullName || prospect.linkedInUrl}`);
     
@@ -458,6 +466,13 @@ async function processSingleConnectionRequest(
       await automationService.updateAutomationStats(automation.id, {
         acceptedRequests: 1,
       });
+
+      // Track daily stats - already connected counts as accepted
+      if (prospect.searchAutomationId) {
+        await updateDailyStats(prospect.searchAutomationId, {
+          connectionsAccepted: 1,
+        });
+      }
       
       return { success: true };
     }
@@ -471,6 +486,13 @@ async function processSingleConnectionRequest(
         status: 'CONNECTION_REQUEST_FAILED',
       },
     });
+
+    // Track daily stats - connection failed
+    if (prospect.searchAutomationId) {
+      await updateDailyStats(prospect.searchAutomationId, {
+        connectionsFailed: 1,
+      });
+    }
     
     return { success: false, error: error.message || error.detail };
   }

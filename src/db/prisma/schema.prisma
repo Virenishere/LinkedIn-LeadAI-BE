@@ -47,6 +47,7 @@ model Tenant {
   connectionAutomations ConnectionAutomation[]
   aiChats               AIChat[]
   catchupAnniversaries  CatchupAnniversary[]
+  keywordSearchCursors  KeywordSearchCursor[]
 
   @@index([slug])
   @@index([ownerId])
@@ -179,8 +180,10 @@ model LinkedInAccount {
   messages              Message[]
   dailyUsage            DailyAccountUsage[]
   connectionAutomations ConnectionAutomation[]
+  searchAutomations     SearchAutomation[]
   aiChats               AIChat[]
   catchupAnniversaries  CatchupAnniversary[]
+  keywordSearchCursors  KeywordSearchCursor[]
 
   @@index([tenantId])
   @@index([unipileId])
@@ -278,6 +281,10 @@ model Prospect {
   linkedInAccountId String? // Made optional since scraper might not have account initially
   linkedInAccount   LinkedInAccount? @relation(fields: [linkedInAccountId], references: [id])
 
+  // Search Automation Association (links prospect to its source automation)
+  searchAutomationId String?
+  searchAutomation   SearchAutomation? @relation(fields: [searchAutomationId], references: [id])
+
   // Metadata
   source String? // "SALES_NAVIGATOR" | "MANUAL" | "CSV_IMPORT" | "PLAYWRIGHT_SCRAPING" | "Sales Nav - Travel 1"
   notes  String? @db.Text
@@ -294,6 +301,7 @@ model Prospect {
   @@index([campaignId])
   @@index([status])
   @@index([linkedInAccountId])
+  @@index([searchAutomationId])
   @@index([chatId])
   @@index([nextFollowUpDate])
   @@index([hasReplied])
@@ -357,11 +365,16 @@ model SearchAutomation {
   tenantId String
   tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
 
+  // LinkedIn Account used for this automation
+  linkedInAccountId String?
+  linkedInAccount   LinkedInAccount? @relation(fields: [linkedInAccountId], references: [id])
+
   // Search Criteria
   keywords     String?
   location     String?
   industry     String?
   company_size String?
+  jobTitles    String? // Job titles filter
   limit        Int     @default(25)
 
   // Automation Settings
@@ -369,6 +382,10 @@ model SearchAutomation {
   scheduleInterval    String  @default("DAILY") // HOURLY, DAILY, WEEKLY
   autoSendInvitations Boolean @default(false)
   invitationMessage   String? @db.Text
+
+  // Automation Duration
+  startDate DateTime?
+  endDate   DateTime?
 
   // Campaign Association
   campaignId String?
@@ -384,11 +401,60 @@ model SearchAutomation {
   updatedAt DateTime @updatedAt
 
   @@index([tenantId])
+  @@index([linkedInAccountId])
   @@index([enabled])
   @@index([campaignId])
 
-  // Relation to cursor
+  // Relations
   scrapingCursor ScrapingCursor?
+  prospects      Prospect[]
+  dailyStats     SearchAutomationDailyStats[]
+}
+
+// ============================================================================
+// Search Automation Daily Stats (Track daily activity per automation)
+// ============================================================================
+
+model SearchAutomationDailyStats {
+  id String @id @default(uuid())
+
+  // Link to SearchAutomation
+  searchAutomationId String
+  searchAutomation   SearchAutomation @relation(fields: [searchAutomationId], references: [id], onDelete: Cascade)
+
+  // Date for this stats record (one record per day per automation)
+  date DateTime @db.Date
+
+  // Daily Scraping Stats
+  prospectsScraped     Int @default(0) // New prospects scraped this day
+  duplicatesSkipped    Int @default(0) // Duplicates found this day
+  openProfilesFound    Int @default(0) // Open profiles found this day
+
+  // Daily Connection Stats
+  connectionsSent      Int @default(0) // Connection requests sent this day
+  connectionsAccepted  Int @default(0) // Connections accepted this day
+  connectionsFailed    Int @default(0) // Failed connection attempts
+
+  // Daily Message Stats
+  firstMessagesSent    Int @default(0) // First messages sent this day
+  secondMessagesSent   Int @default(0) // Follow-up messages sent this day
+  thirdMessagesSent    Int @default(0) // Final follow-up messages sent this day
+
+  // Daily InMail Stats (for Open Profiles)
+  inmailsSent          Int @default(0) // InMails sent this day
+  inmailsReplied       Int @default(0) // InMails that got replies
+
+  // Daily Reply Stats
+  repliesReceived      Int @default(0) // Total replies received this day
+
+  // Timestamps
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Unique constraint: one record per automation per day
+  @@unique([searchAutomationId, date])
+  @@index([searchAutomationId])
+  @@index([date])
 }
 
 // ============================================================================
@@ -888,4 +954,52 @@ model CatchupAnniversary {
   @@index([isConnected])
   @@index([wishStatus])
   @@unique([tenantId, linkedInId, anniversaryDate]) // Prevent duplicates
+}
+
+// ============================================================================
+// Keyword Search Cursor (Step 2: Manual Search Pagination Tracking)
+// ============================================================================
+// Tracks pagination cursor for manual "scrape more" searches from the UI
+// Unlike ScrapingCursor (tied to SearchAutomation), this tracks by keywords
+
+model KeywordSearchCursor {
+  id String @id @default(uuid())
+
+  // Tenant association
+  tenantId String
+  tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  // LinkedIn Account
+  linkedInAccountId String
+  linkedInAccount   LinkedInAccount @relation(fields: [linkedInAccountId], references: [id], onDelete: Cascade)
+
+  // Search Criteria (hashed keywords for lookup)
+  keywordsHash    String  // SHA256 hash of keywords for quick lookup
+  keywords        String  @db.Text // Original keywords for reference
+  salesNavUrl     String? @db.Text // The Sales Nav URL being scraped
+
+  // Cursor State (from Unipile API)
+  cursor          String?  @db.Text // The actual pagination cursor from Unipile API
+  lastCursorValue String?  @db.Text // Previous cursor value (for debugging)
+
+  // Pagination Tracking
+  currentPage     Int @default(0)   // Current page number
+  itemsPerPage    Int @default(10)  // Items fetched per request (default 10 as per Step 2)
+  totalItemsFound Int @default(0)   // Total items found so far
+
+  // Status
+  isComplete    Boolean  @default(false) // True when cursor returns empty (no more results)
+  errorMessage  String?  @db.Text        // Last error if any
+
+  // Timestamps
+  lastScrapedAt DateTime?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // Unique constraint: one cursor per tenant + account + keywords combination
+  @@unique([tenantId, linkedInAccountId, keywordsHash])
+  @@index([tenantId])
+  @@index([linkedInAccountId])
+  @@index([keywordsHash])
+  @@index([isComplete])
 }

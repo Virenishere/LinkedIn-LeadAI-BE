@@ -124,6 +124,7 @@ class LinkedInSalesNavigatorScraper {
       const startTime = Date.now();
       let loginDetected = false;
 
+<<<<<<< HEAD
       while (Date.now() - startTime < maxWaitTime) {
         // Check context cookies directly (more reliable than document.cookie)
         const cookies = await this.context!.cookies();
@@ -234,6 +235,25 @@ class LinkedInSalesNavigatorScraper {
       await this.close();
       throw error;
     }
+=======
+    const cookies = await this.context!.cookies();
+
+    await prisma.linkedInCookies.updateMany({
+      where: { linkedInAccountId: accountId },
+      data: { isActive: false },
+    });
+
+    await prisma.linkedInCookies.create({
+      data: {
+        linkedInAccountId: accountId,
+        cookies: JSON.parse(JSON.stringify(cookies)) as Prisma.InputJsonValue,
+      },
+    });
+
+    await page.close();
+    await this.close();
+    return true;
+>>>>>>> 030a69513f52de70eb78a8b6f7018225474d04f6
   }
 
   /* ================= SCRAPE ================= */

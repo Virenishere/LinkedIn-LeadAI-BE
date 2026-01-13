@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { authMiddleware } from "../../middlewares/auth.middleware.js";
 import { adminPanelController } from "./admin-panel.controller.js";
+import { automationMonitorController } from "./automation-monitor.controller.js";
 
 const router = Router();
 
@@ -92,6 +93,50 @@ router.post(
   "/users/:userId/signup-link",
   authMiddleware(true),
   (req, res) => adminPanelController.resendSignupLinkForUser(req, res)
+);
+
+// ============================================================================
+// AUTOMATION MONITOR ROUTES
+// ============================================================================
+
+/**
+ * GET /api/v1/admin/automation/overview
+ * Get comprehensive automation status for all 12 steps (Admin only)
+ */
+router.get(
+  "/automation/overview",
+  authMiddleware(true),
+  (req, res) => automationMonitorController.getOverview(req, res)
+);
+
+/**
+ * GET /api/v1/admin/automation/step/:stepNumber
+ * Get detailed status for a specific step (Admin only)
+ */
+router.get(
+  "/automation/step/:stepNumber",
+  authMiddleware(true),
+  (req, res) => automationMonitorController.getStepDetails(req, res)
+);
+
+/**
+ * GET /api/v1/admin/automation/funnel
+ * Get funnel analytics (Admin only)
+ */
+router.get(
+  "/automation/funnel",
+  authMiddleware(true),
+  (req, res) => automationMonitorController.getFunnelAnalytics(req, res)
+);
+
+/**
+ * POST /api/v1/admin/automation/trigger/:jobName
+ * Manually trigger a cron job (Admin only)
+ */
+router.post(
+  "/automation/trigger/:jobName",
+  authMiddleware(true),
+  (req, res) => automationMonitorController.triggerCronJob(req, res)
 );
 
 export default router;
