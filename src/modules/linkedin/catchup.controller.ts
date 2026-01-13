@@ -23,6 +23,7 @@ export class CatchupController {
         return res.status(400).json({
           success: false,
           message: 'accountId is required',
+          help: 'Provide the LinkedIn account ID from GET /api/v1/unipile/linkedin/accounts',
         });
       }
 
@@ -39,14 +40,74 @@ export class CatchupController {
         });
 
         if (!linkedInAccount) {
+          // Check if there are any accounts for this tenant
+          const anyAccounts = await prisma.linkedInAccount.findMany({
+            where: { tenantId: user.tenantId },
+            select: { id: true, profileName: true, unipileId: true },
+          });
+
           return res.status(404).json({
             success: false,
             message: `LinkedIn account not found for ID: ${accountId}`,
+            help: anyAccounts.length > 0
+              ? {
+                  message: 'Available accounts for your tenant:',
+                  accounts: anyAccounts.map((a) => ({
+                    id: a.id,
+                    profileName: a.profileName,
+                    unipileId: a.unipileId,
+                  })),
+                  setupEndpoint: 'POST /api/v1/unipile/linkedin/sales/setup',
+                }
+              : {
+                  message: 'No LinkedIn accounts found. Please connect a LinkedIn account first.',
+                },
           });
         }
 
         resolvedAccountId = linkedInAccount.id;
+      } else {
+        // Verify the account exists and belongs to this tenant
+        const account = await prisma.linkedInAccount.findFirst({
+          where: {
+            id: resolvedAccountId,
+            tenantId: user.tenantId,
+          },
+        });
+
+        if (!account) {
+          return res.status(404).json({
+            success: false,
+            message: `LinkedIn account not found or does not belong to your tenant`,
+            accountId: resolvedAccountId,
+          });
+        }
       }
+
+      // Check for cookies before attempting scrape
+      const cookieCheck = await prisma.linkedInCookies.findFirst({
+        where: { linkedInAccountId: resolvedAccountId, isActive: true },
+        select: { id: true, createdAt: true },
+      });
+
+      if (!cookieCheck) {
+        return res.status(400).json({
+          success: false,
+          message: 'No active LinkedIn cookies found for this account',
+          accountId: resolvedAccountId,
+          setupRequired: true,
+          setupEndpoint: 'POST /api/v1/unipile/linkedin/sales/setup',
+          setupInstructions: {
+            step1: 'Call POST /api/v1/unipile/linkedin/sales/setup with your accountId',
+            step2: 'A browser window will open',
+            step3: 'Log into LinkedIn manually',
+            step4: 'Wait for cookies to be saved',
+            step5: 'Then try scraping again',
+          },
+        });
+      }
+
+      console.log(`✅ Cookies found for account ${resolvedAccountId}, proceeding with scrape...`);
 
       const anniversaries = await catchupScraper.scrapeCatchup({
         tenantId: user.tenantId,

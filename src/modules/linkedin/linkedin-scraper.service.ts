@@ -18,11 +18,76 @@ class LinkedInSalesNavigatorScraper {
   private async init(accountId: string, headed = false) {
     if (this.browser) return;
 
-    this.browser = await chromium.launch({
-      headless: !headed,
-      slowMo: headed ? 80 : 0,
-      args: ['--no-sandbox', '--disable-setuid-sandbox'],
-    });
+    try {
+      this.browser = await chromium.launch({
+        headless: !headed,
+        slowMo: headed ? 80 : 0,
+        args: ['--no-sandbox', '--disable-setuid-sandbox'],
+      });
+    } catch (error: any) {
+      if (error.message?.includes('Executable doesn\'t exist') || error.message?.includes('chromium_headless_shell')) {
+        console.error('❌ Playwright browser installation error:', error.message);
+        console.log('📦 Attempting to install browsers at runtime...');
+        
+        // Try to install browsers at runtime
+        try {
+          const { execSync } = await import('child_process');
+          console.log('🔧 Running: npx playwright install chromium chromium-headless-shell');
+          execSync('npx playwright install chromium chromium-headless-shell', {
+            stdio: 'inherit',
+            timeout: 300000, // 5 minutes
+            env: {
+              ...process.env,
+              PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '0',
+            },
+          });
+          console.log('✅ Browsers installed! Retrying launch...');
+          
+          // Retry launching - try headless shell first, then fallback to regular chromium
+          try {
+            this.browser = await chromium.launch({
+              headless: !headed,
+              slowMo: headed ? 80 : 0,
+              args: ['--no-sandbox', '--disable-setuid-sandbox'],
+            });
+          } catch (retryError: any) {
+            // If headless shell still fails, try forcing regular chromium
+            if (retryError.message?.includes('chromium_headless_shell') && !headed) {
+              console.warn('⚠️  chromium-headless-shell not available, trying regular chromium...');
+              try {
+                // Force use of regular chromium by specifying executable path
+                const chromiumPath = chromium.executablePath('chromium');
+                if (chromiumPath) {
+                  this.browser = await chromium.launch({
+                    executablePath: chromiumPath,
+                    headless: true,
+                    args: ['--no-sandbox', '--disable-setuid-sandbox'],
+                  });
+                  console.log('✅ Using regular chromium as fallback');
+                } else {
+                  throw retryError;
+                }
+              } catch (fallbackError) {
+                throw retryError; // Throw original error
+              }
+            } else {
+              throw retryError;
+            }
+          }
+        } catch (installError: any) {
+          const helpfulMessage = 
+            'Playwright browsers are not installed and runtime installation failed.\n' +
+            'Error: ' + installError.message + '\n' +
+            'Please ensure the build script runs: npm run playwright:install\n' +
+            'Or manually run: npx playwright install chromium chromium-headless-shell';
+          
+          console.error('❌ Runtime browser installation failed:', installError.message);
+          throw new Error(helpfulMessage);
+        }
+      } else {
+        throw error;
+      }
+    }
 
     this.context = await this.browser.newContext({
       viewport: { width: 1280, height: 800 },
@@ -44,58 +109,38 @@ class LinkedInSalesNavigatorScraper {
 
   /* ================= SETUP ================= */
   async setupSession(accountId: string): Promise<boolean> {
-    await this.init(accountId, true);
+    try {
+      await this.init(accountId, true);
 
-    const page = await this.context!.newPage();
-    await page.goto('https://www.linkedin.com/login', {
-      waitUntil: 'domcontentloaded',
-    });
+      const page = await this.context!.newPage();
+      await page.goto('https://www.linkedin.com/login', {
+        waitUntil: 'domcontentloaded',
+      });
 
-    await page.waitForURL('**/feed/**', { timeout: 5 * 60 * 1000 });
-    await page.goto('https://www.linkedin.com/sales/search/people');
-    await page.waitForTimeout(15000);
+      // Wait for login with polling for li_at cookie
+      console.log('⏳ Waiting for login...');
+      const maxWaitTime = 5 * 60 * 1000; // 5 minutes
+      const checkInterval = 2000; // Check every 2 seconds
+      const startTime = Date.now();
+      let loginDetected = false;
 
-    const cookies = await this.context!.cookies();
-
-    await prisma.linkedInCookies.updateMany({
-      where: { linkedInAccountId: accountId },
-      data: { isActive: false },
-    });
-
-    await prisma.linkedInCookies.create({
-      data: { linkedInAccountId: accountId, cookies },
-    });
-
-<<<<<<< HEAD
-          // Check context cookies directly (more reliable than document.cookie)
-          const cookies = await this.context!.cookies();
-          const hasLiAt = cookies.some((cookie) => cookie.name === 'li_at');
-
-          if (hasLiAt) {
-            console.log('✅ Login detected (li_at cookie found)');
-            loginDetected = true;
-            break;
-          }
-
-          await page.waitForTimeout(checkInterval);
-        }
-
-        if (!loginDetected) {
-          console.error('❌ Login timeout - li_at cookie not found');
-          throw new Error('Login timeout: Could not detect li_at cookie. Please try again.');
-        }
-      } catch (error: any) {
-        if (error.message.includes('Login timeout')) {
-          throw error;
-        }
-        // If it's a different error, check one more time
+      while (Date.now() - startTime < maxWaitTime) {
+        // Check context cookies directly (more reliable than document.cookie)
         const cookies = await this.context!.cookies();
         const hasLiAt = cookies.some((cookie) => cookie.name === 'li_at');
-        if (!hasLiAt) {
-          console.error('❌ Login timeout - li_at cookie not found');
-          throw new Error('Login timeout: Could not detect li_at cookie. Please try again.');
+
+        if (hasLiAt) {
+          console.log('✅ Login detected (li_at cookie found)');
+          loginDetected = true;
+          break;
         }
-        console.log('✅ Login detected (li_at cookie found after error)');
+
+        await page.waitForTimeout(checkInterval);
+      }
+
+      if (!loginDetected) {
+        console.error('❌ Login timeout - li_at cookie not found');
+        throw new Error('Login timeout: Could not detect li_at cookie. Please try again.');
       }
 
       // Navigate to Sales Navigator
@@ -122,20 +167,20 @@ class LinkedInSalesNavigatorScraper {
       console.log(`🍪 Captured ${cookies.length} cookies`);
 
       // Deactivate old cookies
-      console.log(`🔄 Deactivating old cookies for accountId: ${linkedInAccountId}`);
+      console.log(`🔄 Deactivating old cookies for accountId: ${accountId}`);
       const deactivated = await prisma.linkedInCookies.updateMany({
-        where: { linkedInAccountId },
+        where: { linkedInAccountId: accountId },
         data: { isActive: false },
       });
       console.log(`✅ Deactivated ${deactivated.count} old cookie records`);
 
       // Save new cookies
-      console.log(`💾 Saving cookies for accountId: ${linkedInAccountId}`);
+      console.log(`💾 Saving cookies for accountId: ${accountId}`);
       // Convert Playwright Cookie[] to JSON-compatible format
       const cookiesJson = JSON.parse(JSON.stringify(cookies)) as Prisma.InputJsonValue;
       const savedCookie = await prisma.linkedInCookies.create({
         data: {
-          linkedInAccountId,
+          linkedInAccountId: accountId,
           cookies: cookiesJson,
           isActive: true,
         },
@@ -146,20 +191,20 @@ class LinkedInSalesNavigatorScraper {
       await new Promise((resolve) => setTimeout(resolve, 500));
 
       const verifyCookie = await prisma.linkedInCookies.findFirst({
-        where: { linkedInAccountId, isActive: true },
+        where: { linkedInAccountId: accountId, isActive: true },
         orderBy: { createdAt: 'desc' },
       });
 
       if (verifyCookie) {
-        console.log(`✅ Cookies saved and verified for accountId: ${linkedInAccountId}`);
+        console.log(`✅ Cookies saved and verified for accountId: ${accountId}`);
         console.log(`📝 Cookie record ID: ${verifyCookie.id}, Created: ${verifyCookie.createdAt}`);
       } else {
         console.error(
-          `❌ Cookies saved but verification failed for accountId: ${linkedInAccountId}`,
+          `❌ Cookies saved but verification failed for accountId: ${accountId}`,
         );
         // Try to find any cookies with this accountId (even inactive)
         const anyCookie = await prisma.linkedInCookies.findFirst({
-          where: { linkedInAccountId },
+          where: { linkedInAccountId: accountId },
           orderBy: { createdAt: 'desc' },
         });
         if (anyCookie) {
@@ -171,16 +216,24 @@ class LinkedInSalesNavigatorScraper {
       await this.close();
 
       return true;
-    } catch (error) {
-      console.error('❌ Setup session error:', error);
+    } catch (error: any) {
+      if (error.message?.includes('Login timeout')) {
+        console.error('❌ Setup session error:', error);
+        await this.close();
+        throw error;
+      }
+      // If it's a different error, check one more time
+      const cookies = await this.context!.cookies();
+      const hasLiAt = cookies.some((cookie) => cookie.name === 'li_at');
+      if (!hasLiAt) {
+        console.error('❌ Login timeout - li_at cookie not found');
+        await this.close();
+        throw new Error('Login timeout: Could not detect li_at cookie. Please try again.');
+      }
+      console.log('✅ Login detected (li_at cookie found after error)');
       await this.close();
       throw error;
     }
-=======
-    await page.close();
-    await this.close();
-    return true;
->>>>>>> 30e5faec5e03a11069b1f98bf77604f64410d3ba
   }
 
   /* ================= SCRAPE ================= */

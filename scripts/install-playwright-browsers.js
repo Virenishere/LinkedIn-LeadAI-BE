@@ -32,9 +32,9 @@ try {
   });
   console.log('✅ Playwright Chromium installed successfully!');
   
-  // Also explicitly install chromium-headless-shell if needed
+  // Also explicitly install chromium-headless-shell (required for headless mode)
   try {
-    console.log('📦 Installing chromium-headless-shell...');
+    console.log('📦 Installing chromium-headless-shell (required for headless mode)...');
     execSync('npx playwright install chromium-headless-shell', {
       stdio: 'inherit',
       env: env,
@@ -43,7 +43,20 @@ try {
     });
     console.log('✅ Chromium headless shell installed!');
   } catch (shellError) {
-    console.warn('⚠️  chromium-headless-shell installation failed (may already be included):', shellError.message);
+    console.warn('⚠️  chromium-headless-shell installation failed, trying alternative method...');
+    // Try installing with system dependencies
+    try {
+      execSync('npx playwright install chromium-headless-shell --with-deps', {
+        stdio: 'inherit',
+        env: env,
+        cwd: process.cwd(),
+        timeout: 300000,
+      });
+      console.log('✅ Chromium headless shell installed with deps!');
+    } catch (shellError2) {
+      console.error('❌ Failed to install chromium-headless-shell:', shellError2.message);
+      console.error('⚠️  This may cause issues in headless mode. Regular chromium will be used as fallback.');
+    }
   }
 } catch (error) {
   console.warn('⚠️  Failed to install with --with-deps, trying without...');
@@ -57,8 +70,9 @@ try {
     });
     console.log('✅ Playwright Chromium installed (without system deps)!');
     
-    // Try headless shell separately
+    // Try headless shell separately (required for headless mode)
     try {
+      console.log('📦 Installing chromium-headless-shell (fallback method)...');
       execSync('npx playwright install chromium-headless-shell', {
         stdio: 'inherit',
         env: env,
@@ -67,15 +81,38 @@ try {
       });
       console.log('✅ Chromium headless shell installed!');
     } catch (shellError) {
-      console.warn('⚠️  chromium-headless-shell installation failed:', shellError.message);
+      console.warn('⚠️  chromium-headless-shell installation failed, trying with deps...');
+      try {
+        execSync('npx playwright install chromium-headless-shell --with-deps', {
+          stdio: 'inherit',
+          env: env,
+          cwd: process.cwd(),
+          timeout: 300000,
+        });
+        console.log('✅ Chromium headless shell installed with deps!');
+      } catch (shellError2) {
+        console.error('❌ Failed to install chromium-headless-shell:', shellError2.message);
+        console.error('⚠️  This may cause issues in headless mode.');
+      }
     }
   } catch (fallbackError) {
     console.error('❌ Failed to install Playwright browsers:');
     console.error(fallbackError.message);
-    console.log('\nℹ️  This might be okay if browsers are already installed.');
-    console.log('ℹ️  The app will try to use existing browsers or fail gracefully.');
-    // Don't exit with error - let the app handle it
-    process.exit(0);
+    
+    // Check if we're being called from build script (not postinstall)
+    const isBuild = process.env.npm_lifecycle_event === 'build' || 
+                    process.env.npm_lifecycle_event === 'playwright:install' ||
+                    process.argv.includes('--build');
+    
+    if (isBuild) {
+      console.error('\n❌ Browser installation failed during build. This will cause runtime errors.');
+      console.error('Please check the build logs and ensure Playwright can install browsers.');
+      process.exit(1); // Fail the build
+    } else {
+      console.log('\nℹ️  This might be okay if browsers are already installed.');
+      console.log('ℹ️  The app will try to use existing browsers or install at runtime.');
+      process.exit(0); // Don't fail postinstall
+    }
   }
 }
 
