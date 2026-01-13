@@ -12,42 +12,59 @@ import type { ProspectStatus } from '../types/prisma.js';
 import { updateDailyStats } from '../modules/linkedin/linkedin-scraping.controller.js';
 
 /**
- * Process Accepted Connection Messages
+ * Soul Scan Auto-Message System
  * 
- * This cron job handles the complete workflow for newly accepted connections:
+ * Automatically sends personalized, soulful welcome messages to NEWLY accepted connections.
  * 
- * 1. FIND newly accepted connections from automations with welcome messages enabled
- * 2. ANALYZE their profile using AI (if not already analyzed)
- * 3. GENERATE a personalized welcome message using:
- *    - Their profile data (headline, company, position, etc.)
- *    - AI profile analysis (pain points, interests, summary)
- *    - Custom prompt template from the automation (or default prompt)
- * 4. SEND the message via Unipile API
- * 5. UPDATE status and tracking fields
+ * IMPORTANT: Only processes connections accepted AFTER the cutoff date.
+ * Previous connections are NOT processed automatically.
+ * 
+ * For each new connection, the system:
+ * 1. FINDS accepted connections that haven't received a message yet (after cutoff date)
+ * 2. SOUL SCANS their profile (analyzes tone, worldview, brilliance, essence)
+ * 3. GENERATES a poetic, pitch-free message that creates emotional resonance
+ * 4. SENDS the message via LinkedIn API
+ * 5. UPDATES status and tracking
+ * 
+ * The Soul Scan message is designed to:
+ * - Mirror their communication style
+ * - Reflect their brilliance, not their résumé
+ * - Create emotional gravity without selling
+ * - Make them feel deeply seen and understood
  * 
  * Schedule: Every 15 minutes
  */
 
 // Configuration
-const BATCH_SIZE = 5; // Process up to 5 prospects per run
-const DELAY_BETWEEN_PROSPECTS_MS = 5000; // 5 seconds between processing each prospect
+const BATCH_SIZE = 5; // Process up to 5 prospects per run (for safety)
+const DELAY_BETWEEN_PROSPECTS_MS = 8000; // 8 seconds between processing each prospect (human-like)
 const DELAY_BEFORE_MESSAGE_MS = 3000; // 3 seconds before sending message
 const MAX_RETRIES = 3;
+
+/**
+ * SOUL SCAN CUTOFF DATE
+ * 
+ * Only connections accepted AFTER this date will receive automatic Soul Scan messages.
+ * This prevents sending messages to previously accepted connections when the feature is enabled.
+ * 
+ * Set to: January 13, 2026 at 16:00 UTC (now)
+ */
+const SOUL_SCAN_CUTOFF_DATE = new Date('2026-01-13T16:00:00.000Z');
 
 // Track if already running
 let isProcessing = false;
 
 /**
- * Start the accepted connection message cron job
+ * Start the Soul Scan auto-message cron job
  */
 export function startAcceptedConnectionMessageCron() {
   // Run every 15 minutes
   cron.schedule('*/15 * * * *', async () => {
-    console.log('[Welcome Message Cron] 🎉 Starting accepted connection message processing...');
+    console.log('[Soul Scan] 🔮 Starting Soul Scan message processing...');
     await runAcceptedConnectionMessageProcessing();
   });
 
-  console.log('✅ Accepted Connection Welcome Message cron job started (runs every 15 minutes)');
+  console.log('✅ Soul Scan Auto-Message cron started (runs every 15 minutes)');
 }
 
 /**
@@ -72,7 +89,7 @@ export async function runAcceptedConnectionMessageProcessing(): Promise<{
 
   // Prevent concurrent runs
   if (isProcessing) {
-    console.log('[Welcome Message Cron] ⚠️ Already processing, skipping this run');
+    console.log('[Soul Scan] ⚠️ Already processing, skipping this run');
     return results;
   }
 
@@ -81,43 +98,50 @@ export async function runAcceptedConnectionMessageProcessing(): Promise<{
   try {
     // Check if AI is available
     if (!aiConfig.enabled || !openai) {
-      console.log('[Welcome Message Cron] ⚠️ AI features not available. Skipping.');
+      console.log('[Soul Scan] ⚠️ AI features not available. Skipping.');
       results.errors.push('AI features not configured');
       isProcessing = false;
       return results;
     }
 
-    // Find prospects to process
+    // Find newly accepted connections to process
     const prospectsToProcess = await findProspectsForWelcomeMessage();
 
     if (prospectsToProcess.length === 0) {
-      console.log('[Welcome Message Cron] ✅ No prospects need welcome messages');
+      console.log('[Soul Scan] ✅ No new connections need Soul Scan messages');
       isProcessing = false;
       return results;
     }
 
-    console.log(`[Welcome Message Cron] 📋 Found ${prospectsToProcess.length} prospects to process`);
+    console.log(`[Soul Scan] 🔮 Found ${prospectsToProcess.length} new connections to Soul Scan`);
 
-    // Process each prospect
+    // Process each new connection
     for (const prospect of prospectsToProcess) {
       results.processed++;
 
       try {
-        console.log(`[Welcome Message Cron] 🔄 Processing ${prospect.fullName}...`);
+        console.log(`[Soul Scan] 🔄 Processing ${prospect.fullName}...`);
 
-        // Step 1: Analyze profile if not already analyzed
+        // Step 1: Soul Scan - Analyze profile if not already analyzed
         if (!prospect.profileSummary) {
-          console.log(`[Welcome Message Cron] 🧠 Analyzing profile for ${prospect.fullName}...`);
+          console.log(`[Soul Scan] 🧠 Performing Soul Scan for ${prospect.fullName}...`);
           const analysis = await analyzeProfile(prospect);
           
           if (analysis) {
             results.analyzed++;
             
-            // Update prospect with analysis
+            // Build comprehensive profile summary including Soul Scan insights
+            let fullSummary = analysis.summary;
+            if (analysis.tone) fullSummary += `\n\nTone: ${analysis.tone}`;
+            if (analysis.worldview) fullSummary += `\n\nWorldview: ${analysis.worldview}`;
+            if (analysis.brilliance) fullSummary += `\n\nBrilliance: ${analysis.brilliance}`;
+            if (analysis.soulHook) fullSummary += `\n\nSoul Hook: ${analysis.soulHook}`;
+            
+            // Update prospect with Soul Scan analysis
             await prisma.prospect.update({
               where: { id: prospect.id },
               data: {
-                profileSummary: analysis.summary,
+                profileSummary: fullSummary,
                 painPoints: analysis.painPoints,
                 interests: analysis.interests,
                 enrichedAt: new Date(),
@@ -125,41 +149,43 @@ export async function runAcceptedConnectionMessageProcessing(): Promise<{
             });
 
             // Refresh prospect data
-            prospect.profileSummary = analysis.summary;
+            prospect.profileSummary = fullSummary;
             prospect.painPoints = analysis.painPoints;
             prospect.interests = analysis.interests;
 
-            console.log(`[Welcome Message Cron] ✅ Profile analyzed for ${prospect.fullName}`);
+            console.log(`[Soul Scan] ✅ Soul Scan complete for ${prospect.fullName}`);
+            if (analysis.tone) console.log(`   Tone: ${analysis.tone}`);
+            if (analysis.soulHook) console.log(`   Soul Hook: "${analysis.soulHook}"`);
           } else {
-            console.log(`[Welcome Message Cron] ⚠️ Profile analysis failed for ${prospect.fullName}, continuing anyway`);
+            console.log(`[Soul Scan] ⚠️ Soul Scan failed for ${prospect.fullName}, continuing anyway`);
           }
 
           await delay(DELAY_BETWEEN_PROSPECTS_MS);
         }
 
-        // Step 2: Generate welcome message
-        console.log(`[Welcome Message Cron] ✍️ Generating welcome message for ${prospect.fullName}...`);
+        // Step 2: Generate Soul Scan message
+        console.log(`[Soul Scan] ✍️ Crafting soulful message for ${prospect.fullName}...`);
         
         const customPrompt = prospect.connectionAutomation?.welcomeMessagePrompt || undefined;
         const message = await generateWelcomeMessage(prospect, customPrompt);
 
         if (!message) {
-          console.log(`[Welcome Message Cron] ❌ Failed to generate message for ${prospect.fullName}`);
+          console.log(`[Soul Scan] ❌ Failed to craft message for ${prospect.fullName}`);
           results.failed++;
           results.errors.push(`${prospect.fullName}: Failed to generate message`);
           continue;
         }
 
         results.messagesGenerated++;
-        console.log(`[Welcome Message Cron] ✅ Message generated for ${prospect.fullName} (${message.length} chars)`);
+        console.log(`[Soul Scan] ✅ Message crafted for ${prospect.fullName} (${message.length} chars)`);
 
-        // Step 3: Wait configured delay before sending
-        const messageDelay = prospect.connectionAutomation?.welcomeMessageDelay || 60;
-        console.log(`[Welcome Message Cron] ⏳ Waiting ${messageDelay}s before sending...`);
+        // Step 3: Wait before sending (human-like timing)
+        const messageDelay = prospect.connectionAutomation?.welcomeMessageDelay || 30;
+        console.log(`[Soul Scan] ⏳ Waiting ${messageDelay}s before sending...`);
         await delay(Math.min(messageDelay * 1000, 300000)); // Max 5 min delay
 
-        // Step 4: Send the message
-        console.log(`[Welcome Message Cron] 📤 Sending welcome message to ${prospect.fullName}...`);
+        // Step 4: Send the Soul Scan message
+        console.log(`[Soul Scan] 📤 Sending to ${prospect.fullName}...`);
         
         const sendResult = await sendWelcomeMessage(prospect, message);
 
@@ -197,18 +223,31 @@ export async function runAcceptedConnectionMessageProcessing(): Promise<{
             });
           }
 
-          console.log(`[Welcome Message Cron] ✅ Welcome message sent to ${prospect.fullName}`);
+          console.log(`[Soul Scan] ✅ Message sent to ${prospect.fullName} 💫`);
         } else {
           results.failed++;
           results.errors.push(`${prospect.fullName}: ${sendResult.error}`);
-          console.log(`[Welcome Message Cron] ❌ Failed to send to ${prospect.fullName}: ${sendResult.error}`);
+          
+          // If they're not actually connected, mark them so we don't retry forever
+          if (sendResult.notConnected) {
+            console.log(`[Soul Scan] ⚠️ ${prospect.fullName} is NOT actually connected - marking as CONNECTION_PENDING`);
+            await prisma.prospect.update({
+              where: { id: prospect.id },
+              data: {
+                status: 'CONNECTION_PENDING' as ProspectStatus, // Revert to pending - connection was a false positive
+                getRequest: 'Not actually connected - sync false positive',
+              },
+            });
+          }
+          
+          console.log(`[Soul Scan] ❌ Failed to send to ${prospect.fullName}: ${sendResult.error}`);
         }
 
-        // Delay before processing next prospect
+        // Delay before processing next connection
         await delay(DELAY_BETWEEN_PROSPECTS_MS);
 
       } catch (error: any) {
-        console.error(`[Welcome Message Cron] ❌ Error processing ${prospect.fullName}:`, error.message);
+        console.error(`[Soul Scan] ❌ Error processing ${prospect.fullName}:`, error.message);
         results.failed++;
         results.errors.push(`${prospect.fullName}: ${error.message}`);
         await delay(DELAY_BETWEEN_PROSPECTS_MS);
@@ -216,10 +255,10 @@ export async function runAcceptedConnectionMessageProcessing(): Promise<{
     }
 
     // Log summary
-    console.log(`[Welcome Message Cron] 📊 Processing complete:`, {
+    console.log(`[Soul Scan] 📊 Run complete:`, {
       processed: results.processed,
-      analyzed: results.analyzed,
-      messagesGenerated: results.messagesGenerated,
+      soulScanned: results.analyzed,
+      messagesCrafted: results.messagesGenerated,
       messagesSent: results.messagesSent,
       failed: results.failed,
     });
@@ -227,7 +266,7 @@ export async function runAcceptedConnectionMessageProcessing(): Promise<{
     return results;
 
   } catch (error: any) {
-    console.error('[Welcome Message Cron] ❌ Job failed:', error.message);
+    console.error('[Soul Scan] ❌ Job failed:', error.message);
     results.errors.push(`Job failed: ${error.message}`);
     return results;
   } finally {
@@ -236,47 +275,32 @@ export async function runAcceptedConnectionMessageProcessing(): Promise<{
 }
 
 /**
- * Find prospects that are ready for welcome messages
+ * Find prospects that are ready for Soul Scan welcome messages
  * 
  * Criteria:
  * - Status = "ACCEPTED_REQUEST" (connection just accepted)
+ * - connectionAcceptedAt >= SOUL_SCAN_CUTOFF_DATE (only NEW connections)
  * - Has attendee_id or linkedInId (can send messages)
- * - Connected to an automation with sendWelcomeMessage = true
  * - sentFirstMessage = false (haven't sent message yet)
  * - hasReplied = false (they haven't contacted us)
+ * - Has a linked LinkedIn account that's active
+ * 
+ * NOTE: Only processes connections accepted AFTER the cutoff date.
+ * Previously accepted connections are NOT processed automatically.
  */
 async function findProspectsForWelcomeMessage(): Promise<any[]> {
-  // First, get all automations with welcome messages enabled
-  const automationsWithWelcome = await prisma.connectionAutomation.findMany({
-    where: {
-      sendWelcomeMessage: true,
-      status: 'RUNNING',
-    },
-    select: {
-      id: true,
-      welcomeMessagePrompt: true,
-      welcomeMessageDelay: true,
-      useBrowserForWelcome: true,
-      tenantId: true,
-      linkedInAccountId: true,
-    },
-  });
-
-  if (automationsWithWelcome.length === 0) {
-    return [];
-  }
-
-  const automationIds = automationsWithWelcome.map(a => a.id);
-
-  // Find prospects from these automations that need welcome messages
+  // Find ONLY NEW accepted prospects (after cutoff date) that need welcome messages
   const prospects = await prisma.prospect.findMany({
     where: {
       status: 'ACCEPTED_REQUEST',
-      connectionAutomationId: {
-        in: automationIds,
-      },
       sentFirstMessage: false,
       hasReplied: false,
+      // IMPORTANT: Only process connections accepted AFTER the cutoff date
+      connectionAcceptedAt: {
+        gte: SOUL_SCAN_CUTOFF_DATE,
+      },
+      // Must have a linked LinkedIn account
+      linkedInAccountId: { not: null },
       // Must have a way to message them
       OR: [
         { attendeeId: { not: null } },
@@ -286,7 +310,12 @@ async function findProspectsForWelcomeMessage(): Promise<any[]> {
       ],
     },
     include: {
-      linkedInAccount: true,
+      linkedInAccount: {
+        where: {
+          isActive: true,
+          status: 'OK',
+        },
+      },
       connectionAutomation: {
         select: {
           id: true,
@@ -303,7 +332,8 @@ async function findProspectsForWelcomeMessage(): Promise<any[]> {
     take: BATCH_SIZE,
   });
 
-  return prospects;
+  // Filter to only those with active LinkedIn accounts
+  return prospects.filter(p => p.linkedInAccount !== null);
 }
 
 /**
@@ -355,35 +385,58 @@ async function analyzeProfile(prospect: any): Promise<{
     return parseProfileAnalysis(content);
 
   } catch (error: any) {
-    console.error(`[Welcome Message Cron] Profile analysis error:`, error.message);
+    console.error(`[Soul Scan] Profile analysis error:`, error.message);
     return null;
   }
 }
 
 /**
- * Parse profile analysis from AI response
+ * Parse Soul Scan profile analysis from AI response
+ * Extracts tone, worldview, brilliance, and soul hook in addition to standard fields
  */
 function parseProfileAnalysis(content: string): {
   summary: string;
   painPoints: string[];
   interests: string[];
+  tone?: string;
+  worldview?: string;
+  brilliance?: string;
+  soulHook?: string;
 } {
   const lines = content.split('\n').filter((line) => line.trim());
 
   let summary = '';
+  let tone = '';
+  let worldview = '';
+  let brilliance = '';
+  let soulHook = '';
   const painPoints: string[] = [];
   const interests: string[] = [];
   let currentSection = '';
 
   for (const line of lines) {
     const trimmed = line.trim();
+    const lowerTrimmed = trimmed.toLowerCase();
 
-    if (trimmed.toLowerCase().includes('summary:')) {
+    // Detect section headers
+    if (lowerTrimmed.includes('summary:')) {
       currentSection = 'summary';
-      summary = trimmed.split(':')[1]?.trim() || '';
-    } else if (trimmed.toLowerCase().includes('pain point')) {
+      summary = trimmed.split(':').slice(1).join(':').trim() || '';
+    } else if (lowerTrimmed.includes('tone:')) {
+      currentSection = 'tone';
+      tone = trimmed.split(':').slice(1).join(':').trim() || '';
+    } else if (lowerTrimmed.includes('worldview:')) {
+      currentSection = 'worldview';
+      worldview = trimmed.split(':').slice(1).join(':').trim() || '';
+    } else if (lowerTrimmed.includes('brilliance:')) {
+      currentSection = 'brilliance';
+      brilliance = trimmed.split(':').slice(1).join(':').trim() || '';
+    } else if (lowerTrimmed.includes('soul hook:')) {
+      currentSection = 'soulHook';
+      soulHook = trimmed.split(':').slice(1).join(':').trim() || '';
+    } else if (lowerTrimmed.includes('pain point')) {
       currentSection = 'painPoints';
-    } else if (trimmed.toLowerCase().includes('interest')) {
+    } else if (lowerTrimmed.includes('interest')) {
       currentSection = 'interests';
     } else if (trimmed.startsWith('-') || trimmed.match(/^\d+\./)) {
       const item = trimmed.replace(/^[-\d.]\s*/, '').trim();
@@ -392,19 +445,32 @@ function parseProfileAnalysis(content: string): {
       } else if (currentSection === 'interests' && item) {
         interests.push(item);
       }
-    } else if (currentSection === 'summary' && trimmed) {
+    } else if (currentSection === 'summary' && trimmed && !trimmed.includes(':')) {
       summary += ' ' + trimmed;
+    } else if (currentSection === 'tone' && trimmed && !trimmed.includes(':')) {
+      tone += ' ' + trimmed;
+    } else if (currentSection === 'worldview' && trimmed && !trimmed.includes(':')) {
+      worldview += ' ' + trimmed;
+    } else if (currentSection === 'brilliance' && trimmed && !trimmed.includes(':')) {
+      brilliance += ' ' + trimmed;
+    } else if (currentSection === 'soulHook' && trimmed && !trimmed.includes(':')) {
+      soulHook += ' ' + trimmed;
     }
   }
 
+  // Fallback if no summary found
   if (!summary && lines.length > 0) {
     summary = lines.slice(0, 2).join(' ');
   }
 
   return {
-    summary: summary.trim() || 'Professional with relevant industry experience',
-    painPoints: painPoints.length > 0 ? painPoints : ['Business growth challenges'],
-    interests: interests.length > 0 ? interests : ['Professional development'],
+    summary: summary.trim() || 'A thoughtful professional with unique perspective',
+    painPoints: painPoints.length > 0 ? painPoints : ['Growth and scaling challenges'],
+    interests: interests.length > 0 ? interests : ['Making meaningful impact'],
+    tone: tone.trim() || undefined,
+    worldview: worldview.trim() || undefined,
+    brilliance: brilliance.trim() || undefined,
+    soulHook: soulHook.trim() || undefined,
   };
 }
 
@@ -461,7 +527,7 @@ async function generateWelcomeMessage(prospect: any, customPrompt?: string): Pro
 
     } catch (error: any) {
       lastError = error;
-      console.warn(`[Welcome Message Cron] Message generation attempt ${attempt} failed:`, error.message);
+      console.warn(`[Soul Scan] Message crafting attempt ${attempt} failed:`, error.message);
 
       if (attempt < MAX_RETRIES) {
         await delay(1000 * attempt);
@@ -469,7 +535,7 @@ async function generateWelcomeMessage(prospect: any, customPrompt?: string): Pro
     }
   }
 
-  console.error(`[Welcome Message Cron] Failed after ${MAX_RETRIES} attempts:`, lastError?.message);
+  console.error(`[Soul Scan] Failed after ${MAX_RETRIES} attempts:`, lastError?.message);
   return null;
 }
 
@@ -479,7 +545,7 @@ async function generateWelcomeMessage(prospect: any, customPrompt?: string): Pro
 async function sendWelcomeMessage(
   prospect: any,
   message: string
-): Promise<{ success: boolean; error?: string }> {
+): Promise<{ success: boolean; error?: string; notConnected?: boolean }> {
   try {
     const attendeeId = prospect.attendeeId || prospect.attendeeProviderId || prospect.linkedInId;
     
@@ -501,7 +567,17 @@ async function sendWelcomeMessage(
     return { success: true };
 
   } catch (error: any) {
-    return { success: false, error: error.message };
+    // Check if this is a "not connected" error - mark specially so we don't retry forever
+    const errorMessage = error.message || '';
+    const isNotConnected = errorMessage.includes('not to be first degree') || 
+                           errorMessage.includes('no_connection_with_recipient') ||
+                           errorMessage.includes('422');
+    
+    return { 
+      success: false, 
+      error: error.message,
+      notConnected: isNotConnected,
+    };
   }
 }
 
@@ -521,18 +597,18 @@ export async function triggerAcceptedConnectionMessageProcessing(): Promise<{
   };
 }> {
   try {
-    console.log('[Welcome Message] 🚀 Manual trigger started');
+    console.log('[Soul Scan] 🚀 Manual Soul Scan triggered');
     const results = await runAcceptedConnectionMessageProcessing();
 
     return {
       success: true,
-      message: `Processing complete: ${results.messagesSent} messages sent, ${results.failed} failed out of ${results.processed} processed`,
+      message: `Soul Scan complete: ${results.messagesSent} soulful messages sent, ${results.failed} failed out of ${results.processed} connections processed`,
       results,
     };
   } catch (error: any) {
     return {
       success: false,
-      message: `Processing failed: ${error.message}`,
+      message: `Soul Scan failed: ${error.message}`,
     };
   }
 }

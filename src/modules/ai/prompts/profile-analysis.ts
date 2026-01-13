@@ -1,13 +1,12 @@
 /**
- * Profile Analysis Prompt Template
- * Step 6: AI Profile Analysis for personalized outreach
+ * Profile Analysis Prompt Template - "Soul Scan" Version
  * 
- * Generates AI prompts for analyzing LinkedIn profiles to understand:
- * - What they do
- * - What they care about
- * - Their communication style
- * - Potential pain points
- * - How to personalize outreach
+ * Generates AI prompts for deeply analyzing LinkedIn profiles to understand:
+ * - Their TONE and VOICE (how they communicate)
+ * - Their WORLDVIEW (what they believe in)
+ * - Their ESSENCE (what makes them brilliant beyond their job title)
+ * - Their professional context
+ * - Personalization hooks for soulful outreach
  */
 
 interface ProfileData {
@@ -18,8 +17,8 @@ interface ProfileData {
   location?: string | undefined;
   company?: string | undefined;
   position?: string | undefined;
-  summary?: string | undefined;        // Step 6: Profile summary from Sales Nav
-  jobDescription?: string | undefined; // Step 6: Job description from profile
+  summary?: string | undefined;        // Profile summary from Sales Nav
+  jobDescription?: string | undefined; // Job description from profile
 }
 
 export function profileAnalysisPrompt(profile: ProfileData): string {
@@ -30,62 +29,68 @@ Company: ${profile.company || 'Not specified'}
 Headline: ${profile.headline || 'Not specified'}
 Location: ${profile.location || 'Not specified'}`;
 
-  // Add summary if available (Step 6 enhancement)
+  // Add summary if available
   if (profile.summary) {
     profileSection += `\nProfile Summary: ${profile.summary}`;
   }
 
-  // Add job description if available (Step 6 enhancement)
+  // Add job description if available
   if (profile.jobDescription) {
     profileSection += `\nJob Description: ${profile.jobDescription}`;
   }
 
-  return `Analyze this LinkedIn profile and provide detailed insights for personalized outreach:
+  return `You are performing a "Soul Scan" — a deep reading of this person's LinkedIn presence to understand not just what they DO, but who they ARE.
 
 ${profileSection}
 
-Based on this profile, please provide:
+Based on this profile, decode the following:
 
-1. **Professional Summary** (2-3 sentences)
-   - What they do and their expertise
-   - Their career focus and current role
+1. **TONE & VOICE** (How they communicate)
+   - Are they formal/casual, poetic/precise, witty/serious?
+   - What energy do they project? (e.g., confident, humble, visionary, pragmatic)
+   - How might they like to be addressed?
 
-2. **Potential Pain Points** (3-5 points)
-   - Business challenges they might face in their role
-   - Industry-specific problems they likely deal with
-   - Common frustrations for someone in their position
+2. **WORLDVIEW & VALUES** (What they believe in)
+   - What seems to matter most to them beyond work?
+   - What principles or beliefs might drive them?
+   - What kind of impact do they seem to want to make?
 
-3. **Professional Interests & Goals** (3-5 points)
-   - What they likely care about professionally
-   - Skills or areas they might want to develop
-   - Business outcomes they're trying to achieve
+3. **THEIR BRILLIANCE** (What makes them special - NOT just their job)
+   - What unique perspective or gift do they bring?
+   - What about them is quietly impressive?
+   - What would make them feel truly *seen*?
 
-4. **Communication Style Hints**
-   - Based on their headline and summary, suggest the best tone to use
-   - Any personalization hooks for outreach (specific achievements, projects, interests)
+4. **EMOTIONAL HOOKS** (How to connect deeply)
+   - What might they be secretly proud of?
+   - What challenges might resonate with them?
+   - What kind of recognition would light them up?
+
+5. **PERSONALIZATION GEMS**
+   - Specific phrases from their profile worth mirroring
+   - Interests that could spark genuine conversation
+   - Metaphors or references that would resonate
 
 Format your response as:
 
-Summary: [Your 2-3 sentence professional summary]
+Summary: [2-3 sentences capturing their ESSENCE, not just their job]
+
+Tone: [1 word tone label] - [Brief description of how they communicate]
+
+Worldview: [What they seem to believe in and value]
+
+Brilliance: [What makes them special beyond their title]
 
 Pain Points:
-- [Pain point 1 - be specific to their role/industry]
-- [Pain point 2]
-- [Pain point 3]
-- [Pain point 4 - optional]
-- [Pain point 5 - optional]
+- [Challenge they likely face - be specific]
+- [Something that might frustrate them]
+- [Growth area they might care about]
 
 Interests:
-- [Interest/Goal 1]
-- [Interest/Goal 2]
-- [Interest/Goal 3]
-- [Interest/Goal 4 - optional]
-- [Interest/Goal 5 - optional]
+- [What genuinely excites them]
+- [What they might want to be known for]
+- [What conversations would light them up]
 
-Personalization Hooks:
-- [Specific detail to reference in outreach]
-- [Common ground or talking point]
-- [Achievement or project to mention]`;
+Soul Hook: [One line that would make them feel deeply understood]`;
 }
 
 /**

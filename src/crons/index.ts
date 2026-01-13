@@ -76,10 +76,11 @@ export function startAllCronJobs() {
   startInmailSendingCron(); // Step 9B: InMail Sending (runs every 2 hours during business hours)
   startInmailFollowUpCron(); // Step 9C: InMail Follow-up (runs daily at 10:00 AM)
 
-  // Welcome Message for Accepted Connections (runs every 15 minutes)
-  startAcceptedConnectionMessageCron(); // Analyzes profile + sends welcome message to newly accepted connections
+  // Soul Scan Welcome Messages - ENABLED for NEW connections only (after cutoff date)
+  startAcceptedConnectionMessageCron(); // Analyzes profile + sends Soul Scan message to newly accepted connections
 
   console.log('✅ All cron jobs started');
+  console.log('🔮 Soul Scan Auto-Message is ENABLED for NEW connections only (after Jan 13, 2026 16:00 UTC)');
 }
 
 export { 

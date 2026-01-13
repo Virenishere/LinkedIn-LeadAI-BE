@@ -3400,7 +3400,11 @@ class LinkedInService {
 
   /**
    * Send a message to a connected user (prospect) via LinkedIn
-   * This method first tries to find or create a conversation, then sends the message
+   * This method first tries to create a chat, then sends the message
+   * 
+   * Uses the Unipile API flow:
+   * 1. POST /api/v1/chats - Create or get existing chat
+   * 2. POST /api/v1/messages - Send message to that chat
    */
   async sendMessageToConnectedUser(data: {
     tenantId: string;
@@ -3421,36 +3425,113 @@ class LinkedInService {
     }
     apiUrl = apiUrl.replace(/\/$/, '');
 
-    // First, try to start a new conversation or send message to existing one
-    // Unipile's start_or_send endpoint handles both cases
-    const fullUrl = `${apiUrl}/api/v1/linkedin/message/start_or_send`;
+    const headers = {
+      'X-API-KEY': unipileConfig.accessToken,
+      'Content-Type': 'application/json',
+    };
 
-    try {
-      const response = await axios.post(
-        fullUrl,
-        {
-          account_id: account.unipileId,
-          attendee_provider_id: data.linkedinProfileId,
-          text: data.message,
-        },
-        {
-          headers: {
-            'X-API-KEY': unipileConfig.accessToken,
-            'Content-Type': 'application/json',
+    console.log(`[sendMessageToConnectedUser] 📤 Attempting to message ${data.linkedinProfileId}...`);
+
+    // Try multiple endpoint strategies using correct Unipile API endpoints
+    const strategies = [
+      // Strategy 1: Use /api/v1/linkedin/message (proven working endpoint)
+      async () => {
+        console.log(`[sendMessageToConnectedUser] Trying: POST /api/v1/linkedin/message with attendee_provider_id...`);
+        
+        const response = await axios.post(
+          `${apiUrl}/api/v1/linkedin/message`,
+          {
+            account_id: account.unipileId,
+            attendee_provider_id: data.linkedinProfileId,
+            text: data.message,
           },
-        },
-      );
+          { headers, timeout: 30000 }
+        );
+        
+        return {
+          conversationId: response.data?.conversation_id || response.data?.chat_id,
+          messageId: response.data?.message_id || response.data?.id,
+        };
+      },
+      
+      // Strategy 2: Create chat first, then send message
+      async () => {
+        console.log(`[sendMessageToConnectedUser] Trying: Create chat then send via /linkedin/message...`);
+        
+        // Step 1: Create or get existing chat
+        const chatResponse = await axios.post(
+          `${apiUrl}/api/v1/chats`,
+          {
+            account_id: account.unipileId,
+            attendees_ids: [data.linkedinProfileId],
+          },
+          { headers, timeout: 30000 }
+        );
+        
+        const chatId = chatResponse.data?.chat_id || chatResponse.data?.id;
+        if (!chatId) {
+          throw new Error('No chat_id returned from /chats endpoint');
+        }
+        
+        console.log(`[sendMessageToConnectedUser] Chat created/found: ${chatId}`);
+        
+        // Step 2: Send message using linkedin/message endpoint
+        const messageResponse = await axios.post(
+          `${apiUrl}/api/v1/linkedin/message`,
+          {
+            account_id: account.unipileId,
+            conversation_id: chatId,
+            text: data.message,
+          },
+          { headers, timeout: 30000 }
+        );
+        
+        return {
+          conversationId: chatId,
+          messageId: messageResponse.data?.message_id || messageResponse.data?.id,
+        };
+      },
+      
+      // Strategy 3: Use /api/v1/chats with text parameter (some APIs support this)
+      async () => {
+        console.log(`[sendMessageToConnectedUser] Trying: Create chat with initial message...`);
+        
+        const response = await axios.post(
+          `${apiUrl}/api/v1/chats`,
+          {
+            account_id: account.unipileId,
+            attendees_ids: [data.linkedinProfileId],
+            text: data.message, // Include message in chat creation
+          },
+          { headers, timeout: 30000 }
+        );
+        
+        return {
+          conversationId: response.data?.chat_id || response.data?.id,
+          messageId: response.data?.message_id || response.data?.message?.id,
+        };
+      },
+    ];
 
-      console.log(`[sendMessageToConnectedUser] ✅ Message sent to ${data.linkedinProfileId}`);
-      return {
-        success: true,
-        conversationId: response.data?.conversation_id,
-        messageId: response.data?.message_id,
-      };
-    } catch (error: any) {
-      console.error(`[sendMessageToConnectedUser] ❌ Failed to send message:`, error.response?.data || error.message);
-      throw new Error(error.response?.data?.message || `Failed to send message: ${error.message}`);
+    let lastError: any = null;
+    
+    for (let i = 0; i < strategies.length; i++) {
+      try {
+        const result = await strategies[i]();
+        console.log(`[sendMessageToConnectedUser] ✅ Message sent successfully (strategy ${i + 1})`);
+        return {
+          success: true,
+          ...result,
+        };
+      } catch (error: any) {
+        lastError = error;
+        console.warn(`[sendMessageToConnectedUser] Strategy ${i + 1} failed:`, error.response?.data?.message || error.message);
+      }
     }
+
+    // All strategies failed
+    console.error(`[sendMessageToConnectedUser] ❌ All strategies failed. Last error:`, lastError?.response?.data || lastError?.message);
+    throw new Error(lastError?.response?.data?.message || `Failed to send message: ${lastError?.message}`);
   }
 }
 
