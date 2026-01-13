@@ -263,14 +263,17 @@ export class CatchupScraper {
 
         const updateType = obj.updateMetadata?.updateType || obj.updateType;
         const typeStr = String(obj.$type || '').toLowerCase();
-        const isAnniversary =
+        const isCelebration =
           updateType === 'CONNECTION_ANNIVERSARY' ||
+          updateType === 'MEMBER_BIRTHDAY' ||
           typeStr.includes('anniversary') ||
+          typeStr.includes('birthday') ||
           obj.anniversaryDate ||
           obj.anniversaryYears ||
-          obj.years;
+          obj.years ||
+          obj.birthday;
 
-        if (!isAnniversary) return;
+        if (!isCelebration) return;
 
         const actor = obj.actor || obj.miniProfile || obj.entity || obj;
 
@@ -292,6 +295,32 @@ export class CatchupScraper {
           actor.geoLocationName ||
           obj.secondarySubtitle?.text ||
           '';
+
+        // Determine the type based on update metadata or text content
+        let anniversaryType: string = 'WORK_ANNIVERSARY';
+        const headlineText = String(headline || '').toLowerCase();
+        const objText = JSON.stringify(obj).toLowerCase();
+        
+        if (
+          updateType === 'MEMBER_BIRTHDAY' ||
+          typeStr.includes('birthday') ||
+          obj.birthday ||
+          headlineText.includes('birthday') ||
+          headlineText.includes('happy birthday') ||
+          objText.includes('"birthday"') ||
+          (headlineText.includes('celebrate') && headlineText.includes('today'))
+        ) {
+          anniversaryType = 'BIRTHDAY';
+        } else if (
+          updateType === 'CONNECTION_ANNIVERSARY' ||
+          typeStr.includes('anniversary') ||
+          obj.anniversaryYears ||
+          headlineText.includes('work anniversary') ||
+          headlineText.includes('completed') && headlineText.includes('year') ||
+          headlineText.includes('anniversary') && headlineText.includes('at')
+        ) {
+          anniversaryType = 'WORK_ANNIVERSARY';
+        }
 
         let years: number | undefined;
         if (obj.years || obj.anniversaryYears) {
@@ -365,13 +394,13 @@ export class CatchupScraper {
             null,
           sector,
           anniversaryDate: finalDate,
-          anniversaryType: 'WORK_ANNIVERSARY',
+          anniversaryType,
           years,
           isConnected,
         });
 
         console.log(
-          `✅ [API] Found anniversary: ${fullName}${years ? ` - ${years} years` : ''}`,
+          `✅ [API] Found ${anniversaryType === 'BIRTHDAY' ? 'birthday' : 'work anniversary'}: ${fullName}${years ? ` - ${years} years` : ''}`,
         );
       };
 
@@ -569,14 +598,35 @@ export class CatchupScraper {
                 const text = await card.evaluate((el) => (el as HTMLElement).innerText || el.textContent || '');
                 if (!text) continue;
                 
-                // Look for anniversary indicators
-                const isAnniversary = 
-                  text.toLowerCase().includes('anniversary') ||
-                  text.toLowerCase().includes('celebrating') ||
-                  text.toLowerCase().includes('work anniversary') ||
-                  (text.toLowerCase().includes('year') && text.toLowerCase().includes('at'));
+                // Look for celebration/anniversary/birthday indicators
+                const lowerText = text.toLowerCase();
+                const isCelebration = 
+                  lowerText.includes('anniversary') ||
+                  lowerText.includes('celebrating') ||
+                  lowerText.includes('work anniversary') ||
+                  lowerText.includes('birthday') ||
+                  lowerText.includes('celebrate') ||
+                  (lowerText.includes('year') && lowerText.includes('at')) ||
+                  lowerText.includes('completed') ||
+                  lowerText.includes('happy birthday');
                 
-                if (isAnniversary) {
+                if (isCelebration) {
+                  // Determine the type based on keywords
+                  let anniversaryType: string = 'WORK_ANNIVERSARY';
+                  if (
+                    lowerText.includes('birthday') ||
+                    lowerText.includes('happy birthday') ||
+                    lowerText.includes("celebrate") && lowerText.includes("birthday")
+                  ) {
+                    anniversaryType = 'BIRTHDAY';
+                  } else if (
+                    lowerText.includes('work anniversary') ||
+                    lowerText.includes('completed') && lowerText.includes('year') ||
+                    lowerText.includes('anniversary') && lowerText.includes('at')
+                  ) {
+                    anniversaryType = 'WORK_ANNIVERSARY';
+                  }
+                  
                   // Try to extract name (usually at the beginning)
                   const nameMatch = text.match(/([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)/);
                   const yearMatch = text.match(/(\d+)(?:st|nd|rd|th)?\s*(?:year|yr|anniversary)/i);
@@ -626,12 +676,12 @@ export class CatchupScraper {
                         avatarUrl: null,
                         sector: null,
                         anniversaryDate: normalizeToDay(new Date()), // best-effort (DOM doesn't provide a real date)
-                        anniversaryType: 'WORK_ANNIVERSARY',
+                        anniversaryType,
                         years,
                         isConnected: true,
                       });
                       domAnniversaries++;
-                      console.log(`✅ Found DOM anniversary: ${fullName} - ${years ? years + ' years' : ''}`);
+                      console.log(`✅ Found DOM ${anniversaryType === 'BIRTHDAY' ? 'birthday' : 'work anniversary'}: ${fullName}${years ? ` - ${years} years` : ''}`);
                     }
                   }
                 }
@@ -684,6 +734,24 @@ export class CatchupScraper {
             console.log(`🧩 Fallback DOM scan found ${fallback.length} candidate nodes`);
             for (const item of fallback) {
               const text = item.text || '';
+              const lowerText = text.toLowerCase();
+              
+              // Determine type
+              let anniversaryType: string = 'WORK_ANNIVERSARY';
+              if (
+                lowerText.includes('birthday') ||
+                lowerText.includes('happy birthday') ||
+                (lowerText.includes("celebrate") && lowerText.includes("birthday"))
+              ) {
+                anniversaryType = 'BIRTHDAY';
+              } else if (
+                lowerText.includes('work anniversary') ||
+                (lowerText.includes('completed') && lowerText.includes('year')) ||
+                (lowerText.includes('anniversary') && lowerText.includes('at'))
+              ) {
+                anniversaryType = 'WORK_ANNIVERSARY';
+              }
+              
               const nameMatch = text.match(/([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)/);
               const yearMatch = text.match(/(\d+)(?:st|nd|rd|th)?\s*(?:year|yr|anniversary)/i);
               const companyMatch = text.match(/at\s+([A-Z][^•\n]+)/);
@@ -719,12 +787,12 @@ export class CatchupScraper {
                 avatarUrl: null,
                 sector: null,
                 anniversaryDate: normalizeToDay(new Date()),
-                anniversaryType: 'WORK_ANNIVERSARY',
+                anniversaryType,
                 years,
                 isConnected: true,
               });
               domAnniversaries++;
-              console.log(`✅ [Fallback DOM] Found: ${fullName}${years ? ` - ${years} years` : ''}`);
+              console.log(`✅ [Fallback DOM] Found ${anniversaryType === 'BIRTHDAY' ? 'birthday' : 'work anniversary'}: ${fullName}${years ? ` - ${years} years` : ''}`);
             }
           }
         } catch (e) {
