@@ -5,9 +5,17 @@ import { catchupScraper } from './catchup-scraper.service.js';
 import { linkedinService } from './linkedin.service.js';
 
 export class CatchupController {
+  private setNoCache(res: Response) {
+    // Prevent browser/proxy caching (avoids confusing 304s during debugging)
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+  }
+
   /* ================= SCRAPE CATCHUP ================= */
   async scrapeCatchup(req: AuthRequest, res: Response) {
     try {
+      this.setNoCache(res);
       const user = req.user;
 
       if (!user || !user.tenantId) {
@@ -131,6 +139,7 @@ export class CatchupController {
   /* ================= GET ANNIVERSARIES ================= */
   async getAnniversaries(req: AuthRequest, res: Response) {
     try {
+      this.setNoCache(res);
       const user = req.user;
 
       if (!user || !user.tenantId) {
@@ -140,11 +149,32 @@ export class CatchupController {
         });
       }
 
-      const { sector, upcoming, limit, offset } = req.query;
+      const { sector, upcoming, limit, offset, accountId } = req.query;
 
       const where: any = {
         tenantId: user.tenantId,
       };
+
+      // Optional: filter by LinkedIn account (useful when multiple accounts are connected)
+      if (accountId) {
+        const accountIdStr = String(accountId);
+        const isUUID =
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+            accountIdStr,
+          );
+
+        const linkedInAccount = await prisma.linkedInAccount.findFirst({
+          where: {
+            tenantId: user.tenantId,
+            OR: isUUID ? [{ id: accountIdStr }] : [{ unipileId: accountIdStr }, { id: accountIdStr }],
+          },
+          select: { id: true },
+        });
+
+        if (linkedInAccount?.id) {
+          where.linkedInAccountId = linkedInAccount.id;
+        }
+      }
 
       // Filter by sector if provided
       if (sector && sector !== 'all') {
@@ -171,8 +201,12 @@ export class CatchupController {
       });
 
       // Get unique sectors for filtering
+      const sectorsWhere: any = { tenantId: user.tenantId };
+      if (where.linkedInAccountId) {
+        sectorsWhere.linkedInAccountId = where.linkedInAccountId;
+      }
       const sectors = await prisma.catchupAnniversary.findMany({
-        where: { tenantId: user.tenantId },
+        where: sectorsWhere,
         select: { sector: true },
         distinct: ['sector'],
       });
@@ -307,6 +341,7 @@ export class CatchupController {
   /* ================= GET STATS ================= */
   async getStats(req: AuthRequest, res: Response) {
     try {
+      this.setNoCache(res);
       const user = req.user;
 
       if (!user || !user.tenantId) {
@@ -316,17 +351,41 @@ export class CatchupController {
         });
       }
 
+      const { accountId } = req.query;
+
+      const baseWhere: any = { tenantId: user.tenantId };
+
+      if (accountId) {
+        const accountIdStr = String(accountId);
+        const isUUID =
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+            accountIdStr,
+          );
+
+        const linkedInAccount = await prisma.linkedInAccount.findFirst({
+          where: {
+            tenantId: user.tenantId,
+            OR: isUUID ? [{ id: accountIdStr }] : [{ unipileId: accountIdStr }, { id: accountIdStr }],
+          },
+          select: { id: true },
+        });
+
+        if (linkedInAccount?.id) {
+          baseWhere.linkedInAccountId = linkedInAccount.id;
+        }
+      }
+
       const today = new Date();
       const nextMonth = new Date();
       nextMonth.setDate(today.getDate() + 30);
 
       const [total, upcoming, wished, bySector] = await Promise.all([
         prisma.catchupAnniversary.count({
-          where: { tenantId: user.tenantId },
+          where: baseWhere,
         }),
         prisma.catchupAnniversary.count({
           where: {
-            tenantId: user.tenantId,
+            ...baseWhere,
             anniversaryDate: {
               gte: today,
               lte: nextMonth,
@@ -335,13 +394,13 @@ export class CatchupController {
         }),
         prisma.catchupAnniversary.count({
           where: {
-            tenantId: user.tenantId,
+            ...baseWhere,
             wishStatus: 'SENT',
           },
         }),
         prisma.catchupAnniversary.groupBy({
           by: ['sector'],
-          where: { tenantId: user.tenantId },
+          where: baseWhere,
           _count: true,
         }),
       ]);

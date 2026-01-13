@@ -27,21 +27,20 @@ interface AnniversaryData {
 export class CatchupScraper {
   private browser: Browser | null = null;
   private context: BrowserContext | null = null;
+  private currentAccountId: string | null = null;
 
   /* ================= INIT ================= */
   private async init(accountId: string, headed = false) {
+    // Reuse browser only for the same LinkedIn account; otherwise recreate so cookies are correct.
     if (this.browser) {
       try {
-        if (this.browser.isConnected()) {
+        if (this.browser.isConnected() && this.currentAccountId === accountId) {
           return;
-        } else {
-          this.browser = null;
-          this.context = null;
         }
       } catch (error) {
-        this.browser = null;
-        this.context = null;
+        // ignore
       }
+      await this.close();
     }
 
     console.log('🚀 Initializing browser for catchup scraping...');
@@ -132,26 +131,66 @@ export class CatchupScraper {
     if (cookieRow?.cookies) {
       const cookies = Array.isArray(cookieRow.cookies) ? cookieRow.cookies : [];
       console.log(`🍪 Loading ${cookies.length} existing cookies`);
-      
+
       // Validate cookies before adding
       const validCookies = cookies.filter((c: any) => c && c.name && c.value);
       console.log(`✅ Found ${validCookies.length} valid cookies out of ${cookies.length}`);
-      
+
+      // Normalize cookies to ensure Playwright can apply them reliably
+      const normalizedCookies = validCookies.map((cookie: any) => {
+        const sameSite =
+          cookie.sameSite === 'Strict' || cookie.sameSite === 'Lax' || cookie.sameSite === 'None'
+            ? cookie.sameSite
+            : 'None';
+
+        return {
+          name: cookie.name,
+          value: cookie.value,
+          domain: cookie.domain || '.linkedin.com',
+          path: cookie.path || '/',
+          expires: typeof cookie.expires === 'number' ? cookie.expires : -1,
+          httpOnly: cookie.httpOnly || false,
+          secure: cookie.secure !== undefined ? cookie.secure : true,
+          sameSite,
+        };
+      });
+
       // Check for critical cookies
-      const hasLiAt = validCookies.some((c: any) => c.name === 'li_at');
-      const hasJSESSIONID = validCookies.some((c: any) => c.name === 'JSESSIONID');
+      const hasLiAt = normalizedCookies.some((c: any) => c.name === 'li_at');
+      const hasJSESSIONID = normalizedCookies.some((c: any) => c.name === 'JSESSIONID');
       console.log(`🍪 Cookie validation: li_at=${hasLiAt}, JSESSIONID=${hasJSESSIONID}`);
-      
+
       if (!hasLiAt) {
         console.warn('⚠️ WARNING: li_at cookie not found! Login may fail.');
       }
-      
-      await this.context.addCookies(validCookies as any[]);
+
+      // Establish LinkedIn domain context before setting cookies
+      const tempPage = await this.context.newPage();
+      try {
+        await tempPage.goto('https://www.linkedin.com', {
+          waitUntil: 'domcontentloaded',
+          timeout: 15000,
+        });
+        await tempPage.waitForTimeout(1000);
+      } catch (err) {
+        console.warn('⚠️ Could not pre-navigate to LinkedIn.com, continuing anyway...');
+      } finally {
+        await tempPage.close().catch(() => {});
+      }
+
+      await this.context.addCookies(normalizedCookies as any[]);
       console.log('✅ Cookies loaded into browser context');
-      
-      // Verify cookies were added
+
+      // Verify cookies were added (especially li_at)
       const contextCookies = await this.context.cookies();
-      console.log(`✅ Verified: ${contextCookies.length} cookies in browser context`);
+      const hasLiAtInContext = contextCookies.some((c) => c.name === 'li_at');
+      console.log(`✅ Verified: ${contextCookies.length} cookies in browser context (li_at=${hasLiAtInContext})`);
+
+      if (!hasLiAtInContext) {
+        throw new Error('Failed to load li_at cookie into browser context. Please run setup session again.');
+      }
+
+      this.currentAccountId = accountId;
     } else {
       throw new Error(`No existing cookies found for accountId: ${accountId}. Please run setup session first.`);
     }
@@ -208,13 +247,197 @@ export class CatchupScraper {
 
       const anniversaries: AnniversaryData[] = [];
 
+      const normalizeToDay = (d: Date) => {
+        const nd = new Date(d);
+        nd.setHours(0, 0, 0, 0);
+        return nd;
+      };
+
+      // Set up API response interceptor ASAP (so we catch initial page-load calls too)
+      console.log('🔍 Setting up API response interceptor (pre-navigation)...');
+      let apiResponseCount = 0;
+      let anniversaryApiCount = 0;
+
+      const maybeAddAnniversaryFromObject = (obj: any) => {
+        if (!obj || typeof obj !== 'object') return;
+
+        const updateType = obj.updateMetadata?.updateType || obj.updateType;
+        const typeStr = String(obj.$type || '').toLowerCase();
+        const isAnniversary =
+          updateType === 'CONNECTION_ANNIVERSARY' ||
+          typeStr.includes('anniversary') ||
+          obj.anniversaryDate ||
+          obj.anniversaryYears ||
+          obj.years;
+
+        if (!isAnniversary) return;
+
+        const actor = obj.actor || obj.miniProfile || obj.entity || obj;
+
+        const firstName = actor.firstName || actor.localizedFirstName || '';
+        const lastName = actor.lastName || actor.localizedLastName || '';
+        const fullName = `${firstName} ${lastName}`.trim() || actor.name || '';
+        if (!fullName || fullName === 'Unknown') return;
+
+        const headline =
+          obj.headline ||
+          actor.headline ||
+          actor.localizedHeadline ||
+          actor.title?.text ||
+          obj.primarySubtitle?.text ||
+          '';
+        const location =
+          obj.location ||
+          actor.locationName ||
+          actor.geoLocationName ||
+          obj.secondarySubtitle?.text ||
+          '';
+
+        let years: number | undefined;
+        if (obj.years || obj.anniversaryYears) {
+          years = obj.years || obj.anniversaryYears;
+        } else if (typeof headline === 'string') {
+          const yearMatch = headline.match(/(\d+)(?:st|nd|rd|th)?\s*(?:year|yr|anniversary)/i);
+          if (yearMatch) years = parseInt(yearMatch[1]);
+        }
+
+        let anniversaryDate: Date | null = null;
+        if (obj.anniversaryDate) {
+          anniversaryDate = new Date(obj.anniversaryDate);
+        } else if (obj.created?.time) {
+          anniversaryDate = new Date(obj.created.time);
+        } else if (obj.timestamp) {
+          anniversaryDate = new Date(obj.timestamp);
+        } else if (obj.createdAt) {
+          anniversaryDate = new Date(obj.createdAt);
+        }
+        const finalDate = normalizeToDay(anniversaryDate || new Date());
+
+        const publicIdentifier =
+          actor.publicIdentifier ||
+          actor.username ||
+          actor.entityUrn?.split(':').pop()?.split(',')[0];
+        const linkedInId = actor.id || actor.entityUrn?.split(':').pop();
+        const linkedInUrl = publicIdentifier
+          ? `https://www.linkedin.com/in/${publicIdentifier}`
+          : linkedInId
+            ? `https://www.linkedin.com/in/${linkedInId}`
+            : undefined;
+
+        const sector = obj.industry || actor.industry || null;
+        let company: string | null = null;
+        if (typeof headline === 'string') {
+          const atMatch = headline.match(/\bat\s+([^,|•]+)/i);
+          if (atMatch) company = atMatch[1].trim();
+        }
+        const position =
+          typeof headline === 'string'
+            ? headline.split(' at ')[0]?.split(' | ')[0]?.trim() || null
+            : null;
+
+        const isConnected =
+          obj.connectionStatus === 'CONNECTED' ||
+          actor.connectionStatus === 'CONNECTED' ||
+          obj.isConnected === true ||
+          actor.isConnected === true;
+
+        const existing = anniversaries.find(
+          (a) =>
+            (a.linkedInId && a.linkedInId === (linkedInId || publicIdentifier)) ||
+            (a.fullName === fullName && a.anniversaryDate.toDateString() === finalDate.toDateString()),
+        );
+        if (existing) return;
+
+        anniversaries.push({
+          linkedInId: linkedInId || publicIdentifier,
+          linkedInUrl,
+          firstName: firstName || fullName.split(' ')[0] || '',
+          lastName: lastName || fullName.split(' ').slice(1).join(' ') || '',
+          fullName,
+          headline: headline || null,
+          location: location || null,
+          company,
+          position,
+          avatarUrl:
+            actor.profilePicture?.displayImage ||
+            actor.profileImage ||
+            actor.profilePicture?.displayImageUrl ||
+            null,
+          sector,
+          anniversaryDate: finalDate,
+          anniversaryType: 'WORK_ANNIVERSARY',
+          years,
+          isConnected,
+        });
+
+        console.log(
+          `✅ [API] Found anniversary: ${fullName}${years ? ` - ${years} years` : ''}`,
+        );
+      };
+
+      page.on('response', async (res) => {
+        const url = res.url();
+        apiResponseCount++;
+
+        const isRelevant =
+          url.includes('/voyager/api/') ||
+          url.includes('/graphql') ||
+          url.includes('/feed/') ||
+          url.includes('/network/') ||
+          url.includes('/catchup') ||
+          url.includes('/anniversary') ||
+          url.includes('/feedUpdates') ||
+          url.includes('/updates');
+
+        if (!isRelevant) return;
+        anniversaryApiCount++;
+
+        if (res.status() >= 400 && (url.includes('voyager') || url.includes('graphql'))) {
+          console.warn(`⚠️ LinkedIn API response ${res.status()} for ${url.substring(0, 120)}...`);
+        }
+
+        if (url.includes('catchup') || url.includes('anniversary') || url.includes('feedUpdates')) {
+          console.log(`📡 Relevant API call: ${url.substring(0, 120)}...`);
+        }
+
+        try {
+          const json = await res.json();
+
+          // Walk the JSON deeply (GraphQL/Voyager shapes vary a lot)
+          const visited = new Set<any>();
+          const walk = (node: any, depth = 0) => {
+            if (!node || typeof node !== 'object' || depth > 6) return;
+            if (visited.has(node)) return;
+            visited.add(node);
+
+            if (Array.isArray(node)) {
+              for (const item of node) walk(item, depth + 1);
+              return;
+            }
+
+            maybeAddAnniversaryFromObject(node);
+
+            for (const v of Object.values(node)) {
+              walk(v, depth + 1);
+            }
+          };
+
+          walk(json, 0);
+        } catch (err: any) {
+          const ct = res.headers()?.['content-type'] || '';
+          if (ct.includes('text/html') || ct.includes('text/plain')) {
+            console.warn(`⚠️ Non-JSON LinkedIn response for ${url.substring(0, 120)}... content-type=${ct}`);
+          }
+        }
+      });
+
       // Step 1: Navigate directly to LinkedIn catch-up/anniversary page
       const catchupUrl = 'https://www.linkedin.com/mynetwork/catch-up/all/';
       console.log(`📂 Navigating directly to catch-up/anniversary page: ${catchupUrl}`);
       
       try {
         await page.goto(catchupUrl, {
-          waitUntil: 'domcontentloaded',
+          waitUntil: 'networkidle',
           timeout: 60000, // Increased timeout to 60 seconds
         });
       } catch (error: any) {
@@ -307,175 +530,8 @@ export class CatchupScraper {
         throw new Error('Cookies expired or invalid. Please run setup session again.');
       }
       console.log('✅ Cookies verified: Still logged in');
-      
-      // Step 5: Set up API response interceptor BEFORE scrolling (to catch all responses)
-      console.log('🔍 Setting up API response interceptor...');
-      let apiResponseCount = 0;
-      let anniversaryApiCount = 0;
-      
-      // Set up the response interceptor BEFORE scrolling
-      page.on('response', async (res) => {
-        const url = res.url();
-        apiResponseCount++;
-        
-        // LinkedIn uses various API endpoints for feed and network data
-        if (
-          url.includes('/voyager/api/') ||
-          url.includes('/graphql') ||
-          url.includes('/feed/') ||
-          url.includes('/network/') ||
-          url.includes('/catchup') ||
-          url.includes('/anniversary') ||
-          url.includes('/feedUpdates') ||
-          url.includes('/updates')
-        ) {
-          anniversaryApiCount++;
-          
-          // Log interesting API calls
-          if (url.includes('catchup') || url.includes('anniversary') || url.includes('feedUpdates')) {
-            console.log(`📡 Found relevant API call: ${url.substring(0, 100)}...`);
-          }
-          try {
-            const json = await res.json();
-            
-            // Process the response data
-            const processAnniversaryData = (data: any, path = '') => {
-              if (!data || typeof data !== 'object') return;
-              
-              // Check for elements array
-              const elements = data?.elements || data?.data?.elements || data?.included || [];
-              
-              // Also check nested structures
-              if (data?.data) {
-                processAnniversaryData(data.data, path + '.data');
-              }
-              if (data?.included) {
-                processAnniversaryData({ elements: data.included }, path + '.included');
-              }
-              
-              for (const item of elements) {
-                if (!item || typeof item !== 'object') continue;
-                
-                // Look for anniversary-related data
-                const isAnniversary = 
-                  item.$type?.includes('anniversary') ||
-                  item.updateMetadata?.updateType === 'CONNECTION_ANNIVERSARY' ||
-                  item.updateType === 'CONNECTION_ANNIVERSARY' ||
-                  item.anniversaryDate ||
-                  item.anniversaryYears ||
-                  (item.actor && item.actor.entityUrn);
-                
-                if (isAnniversary || item.actor || item.miniProfile) {
-                  const actor = item.actor || item.miniProfile || item;
-                  
-                  // Extract name
-                  const firstName = actor.firstName || actor.localizedFirstName || '';
-                  const lastName = actor.lastName || actor.localizedLastName || '';
-                  const fullName = `${firstName} ${lastName}`.trim() || actor.name || '';
-                  
-                  if (!fullName || fullName === 'Unknown') continue;
-                  
-                  // Extract headline and location
-                  const headline = item.headline || actor.headline || actor.localizedHeadline || actor.title?.text || '';
-                  const location = item.location || actor.locationName || actor.geoLocationName || actor.secondarySubtitle?.text || '';
-                  
-                  // Extract anniversary date
-                  let anniversaryDate: Date | null = null;
-                  let anniversaryType = 'WORK_ANNIVERSARY';
-                  let years: number | undefined;
-
-                  // Try multiple date fields
-                  if (item.anniversaryDate) {
-                    anniversaryDate = new Date(item.anniversaryDate);
-                  } else if (item.created?.time) {
-                    anniversaryDate = new Date(item.created.time);
-                  } else if (item.timestamp) {
-                    anniversaryDate = new Date(item.timestamp);
-                  } else if (item.createdAt) {
-                    anniversaryDate = new Date(item.createdAt);
-                  }
-
-                  // Extract years
-                  if (item.years || item.anniversaryYears) {
-                    years = item.years || item.anniversaryYears;
-                  } else if (headline) {
-                    // Try to extract years from text like "3 years" or "3rd year"
-                    const yearMatch = headline.match(/(\d+)(?:st|nd|rd|th)?\s*(?:year|yr|anniversary)/i);
-                    if (yearMatch) {
-                      years = parseInt(yearMatch[1]);
-                    }
-                  }
-
-                  // Extract LinkedIn ID and URL
-                  const publicIdentifier = actor.publicIdentifier || actor.username || 
-                                         actor.entityUrn?.split(':').pop()?.split(',')[0];
-                  const linkedInId = actor.id || actor.entityUrn?.split(':').pop();
-                  const linkedInUrl = publicIdentifier
-                    ? `https://www.linkedin.com/in/${publicIdentifier}`
-                    : linkedInId
-                    ? `https://www.linkedin.com/in/${linkedInId}`
-                    : undefined;
-
-                  // Extract company/sector from headline
-                  let company = null;
-                  let sector = null;
-                  if (headline) {
-                    const atMatch = headline.match(/at\s+([^,|•]+)/i);
-                    if (atMatch) {
-                      company = atMatch[1].trim();
-                    }
-                  }
-                  sector = item.industry || actor.industry || null;
-
-                  // Extract position
-                  const position = headline?.split(' at ')[0]?.split(' | ')[0]?.trim() || null;
-
-                  // Check if connected
-                  const isConnected = item.connectionStatus === 'CONNECTED' || 
-                                     actor.connectionStatus === 'CONNECTED' ||
-                                     item.isConnected === true ||
-                                     actor.isConnected === true;
-
-                  // Only add if we have a valid date or can infer it
-                  if (anniversaryDate || years) {
-                    // If no date but we have years, use today's date (will be adjusted later)
-                    const finalDate = anniversaryDate || new Date();
-                    
-                    anniversaries.push({
-                      linkedInId: linkedInId || publicIdentifier,
-                      linkedInUrl,
-                      firstName: firstName || fullName.split(' ')[0] || '',
-                      lastName: lastName || fullName.split(' ').slice(1).join(' ') || '',
-                      fullName,
-                      headline,
-                      location,
-                      company,
-                      position,
-                      avatarUrl: actor.profilePicture?.displayImage || actor.profileImage || actor.profilePicture?.displayImageUrl || null,
-                      sector,
-                      anniversaryDate: finalDate,
-                      anniversaryType,
-                      years,
-                      isConnected,
-                    });
-                    
-                    console.log(`✅ Found anniversary: ${fullName} - ${years ? years + ' years' : 'date: ' + finalDate.toISOString()}`);
-                  }
-                }
-              }
-            };
-
-            processAnniversaryData(json);
-          } catch (err: any) {
-            // Silently ignore JSON parse errors for non-JSON responses
-            if (!err.message.includes('Unexpected token') && !err.message.includes('JSON')) {
-              // Only log non-JSON errors
-            }
-          }
-        }
-      });
-      
-      console.log(`📡 API interceptor set up. Will monitor API calls for anniversary data.`);
+      // Step 5: API interceptor is already active (pre-navigation)
+      console.log(`📡 API interceptor active. Responses so far: ${apiResponseCount}, relevant: ${anniversaryApiCount}`);
 
       // Step 6: Also scrape from DOM using Playwright selectors
       console.log('🔍 Attempting DOM-based scraping...');
@@ -483,6 +539,12 @@ export class CatchupScraper {
 
       // Try multiple selectors for anniversary/celebration cards
       const selectors = [
+        // Most common LinkedIn feed containers (works on catch-up page)
+        'div.feed-shared-update-v2',
+        'div[class*="feed-shared-update-v2"]',
+        'div[data-urn^="urn:li:activity:"]',
+        'li[data-urn^="urn:li:activity:"]',
+        'li[class*="feed-shared-update"]',
         'article[data-test-id*="anniversary"]',
         'article[class*="anniversary"]',
         'div[class*="anniversary"]',
@@ -504,7 +566,7 @@ export class CatchupScraper {
             
             for (const card of cards.slice(0, 30)) { // Limit to first 30
               try {
-                const text = await card.textContent();
+                const text = await card.evaluate((el) => (el as HTMLElement).innerText || el.textContent || '');
                 if (!text) continue;
                 
                 // Look for anniversary indicators
@@ -527,6 +589,12 @@ export class CatchupScraper {
                     const lastName = nameParts.slice(1).join(' ') || '';
                     const years = yearMatch ? parseInt(yearMatch[1]) : undefined;
                     const company = companyMatch ? companyMatch[1].trim() : null;
+                    const headline = text
+                      .split('\n')
+                      .map((s) => s.trim())
+                      .filter(Boolean)
+                      .slice(0, 3)
+                      .join(' • ');
                     
                     // Try to extract LinkedIn profile URL
                     let linkedInUrl: string | undefined;
@@ -551,13 +619,13 @@ export class CatchupScraper {
                         firstName,
                         lastName,
                         fullName,
-                        headline: text.split('\n')[0] || '',
+                        headline,
                         location: '',
                         company,
                         position: null,
                         avatarUrl: null,
                         sector: null,
-                        anniversaryDate: new Date(), // Will be updated with actual date
+                        anniversaryDate: normalizeToDay(new Date()), // best-effort (DOM doesn't provide a real date)
                         anniversaryType: 'WORK_ANNIVERSARY',
                         years,
                         isConnected: true,
@@ -574,6 +642,93 @@ export class CatchupScraper {
           }
         } catch (e) {
           // Selector not found, continue
+        }
+      }
+
+      // Fallback: if selectors missed everything, scan inside <main> for nodes that look like catch-up cards
+      if (anniversaries.length === 0) {
+        try {
+          const fallback = await page.evaluate(() => {
+            const main = document.querySelector('main') || document.body;
+            const nodes = Array.from(main.querySelectorAll('div, li'));
+
+            const results: Array<{ text: string; href?: string }> = [];
+
+            for (const node of nodes) {
+              const text = (node as HTMLElement).innerText || '';
+              if (!text) continue;
+
+              const lower = text.toLowerCase();
+              const looksLikeCatchup =
+                lower.includes('completed') ||
+                lower.includes('anniversary') ||
+                lower.includes('celebrate') ||
+                lower.includes('birthday');
+
+              if (!looksLikeCatchup) continue;
+
+              const link = (node as HTMLElement).querySelector('a[href*="/in/"]') as HTMLAnchorElement | null;
+              const href = link?.getAttribute('href') || undefined;
+
+              // Avoid collecting huge/irrelevant blocks
+              if (text.length < 20 || text.length > 800) continue;
+
+              results.push({ text, href: href || undefined });
+              if (results.length >= 25) break;
+            }
+
+            return results;
+          });
+
+          if (fallback?.length) {
+            console.log(`🧩 Fallback DOM scan found ${fallback.length} candidate nodes`);
+            for (const item of fallback) {
+              const text = item.text || '';
+              const nameMatch = text.match(/([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)/);
+              const yearMatch = text.match(/(\d+)(?:st|nd|rd|th)?\s*(?:year|yr|anniversary)/i);
+              const companyMatch = text.match(/at\s+([A-Z][^•\n]+)/);
+              if (!nameMatch) continue;
+
+              const fullName = nameMatch[1].trim();
+              const existing = anniversaries.find((a) => a.fullName === fullName);
+              if (existing) continue;
+
+              const nameParts = fullName.split(' ');
+              const firstName = nameParts[0] || '';
+              const lastName = nameParts.slice(1).join(' ') || '';
+              const years = yearMatch ? parseInt(yearMatch[1]) : undefined;
+              const company = companyMatch ? companyMatch[1].trim() : null;
+              const linkedInUrl = item.href
+                ? item.href.startsWith('http')
+                  ? item.href
+                  : `https://www.linkedin.com${item.href}`
+                : undefined;
+
+              anniversaries.push({
+                linkedInId: linkedInUrl?.includes('/in/')
+                  ? linkedInUrl.split('/in/')[1]?.split('/')[0]
+                  : undefined,
+                linkedInUrl,
+                firstName,
+                lastName,
+                fullName,
+                headline: text.split('\n')[0] || '',
+                location: '',
+                company,
+                position: null,
+                avatarUrl: null,
+                sector: null,
+                anniversaryDate: normalizeToDay(new Date()),
+                anniversaryType: 'WORK_ANNIVERSARY',
+                years,
+                isConnected: true,
+              });
+              domAnniversaries++;
+              console.log(`✅ [Fallback DOM] Found: ${fullName}${years ? ` - ${years} years` : ''}`);
+            }
+          }
+        } catch (e) {
+          console.warn('⚠️ Fallback DOM scan failed');
         }
       }
 
@@ -595,11 +750,11 @@ export class CatchupScraper {
       console.log(`📊 Anniversaries after wait: ${anniversaries.length}`);
 
       // Scroll to load more content
-      for (let i = 0; i < 3; i++) {
+      for (let i = 0; i < 10; i++) {
         await page.evaluate(() => {
           window.scrollBy(0, 1500);
         });
-        await page.waitForTimeout(3000);
+        await page.waitForTimeout(2000);
       }
 
       // Scroll back to top
@@ -619,6 +774,18 @@ export class CatchupScraper {
       );
 
       console.log(`✅ Total anniversaries collected: ${uniqueAnniversaries.length} (${anniversaries.length} before deduplication)`);
+
+      if (uniqueAnniversaries.length === 0) {
+        try {
+          const timestamp = Date.now();
+          const path = `debug-catchup-no-anniversaries-${timestamp}.png`;
+          await page.screenshot({ path, fullPage: true });
+          console.log(`📸 Screenshot saved: ${path}`);
+          console.log(`📍 URL at time of screenshot: ${page.url()}`);
+        } catch (e) {
+          console.warn('⚠️ Failed to capture debug screenshot for catchup page');
+        }
+      }
 
       // Store anniversaries in database
       await this.storeAnniversaries(tenantId, accountId, uniqueAnniversaries);
