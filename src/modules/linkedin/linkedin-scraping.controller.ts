@@ -1066,35 +1066,135 @@ class LinkedInScrapingController {
         },
       });
 
-      // Calculate totals from daily stats
-      const totals = automation.dailyStats.reduce(
+      // ============================================================
+      // Calculate ACTUAL totals from prospect data (complete historical data)
+      // This ensures we show accurate numbers even for pre-existing automations
+      // ============================================================
+      const [
+        connectionsSentCount,
+        connectionsAcceptedCount,
+        firstMessagesSentCount,
+        secondMessagesSentCount,
+        thirdMessagesSentCount,
+        inmailsSentCount,
+        repliesCount,
+        openProfilesCount,
+      ] = await Promise.all([
+        // Connections sent (has connectionSentAt)
+        prisma.prospect.count({
+          where: {
+            searchAutomationId: automationId,
+            tenantId: user.tenantId,
+            connectionSentAt: { not: null },
+          },
+        }),
+        // Connections accepted (status is CONNECTED, ACCEPTED_REQUEST, or has connectionAcceptedAt)
+        prisma.prospect.count({
+          where: {
+            searchAutomationId: automationId,
+            tenantId: user.tenantId,
+            OR: [
+              { status: 'CONNECTED' },
+              { status: 'ACCEPTED_REQUEST' },
+              { connectionAcceptedAt: { not: null } },
+            ],
+          },
+        }),
+        // First messages sent
+        prisma.prospect.count({
+          where: {
+            searchAutomationId: automationId,
+            tenantId: user.tenantId,
+            sentFirstMessage: true,
+          },
+        }),
+        // Second messages sent
+        prisma.prospect.count({
+          where: {
+            searchAutomationId: automationId,
+            tenantId: user.tenantId,
+            sentSecondMessage: true,
+          },
+        }),
+        // Third messages sent
+        prisma.prospect.count({
+          where: {
+            searchAutomationId: automationId,
+            tenantId: user.tenantId,
+            sentThirdMessage: true,
+          },
+        }),
+        // InMails sent
+        prisma.prospect.count({
+          where: {
+            searchAutomationId: automationId,
+            tenantId: user.tenantId,
+            inmailSent: true,
+          },
+        }),
+        // Replies received
+        prisma.prospect.count({
+          where: {
+            searchAutomationId: automationId,
+            tenantId: user.tenantId,
+            hasReplied: true,
+          },
+        }),
+        // Open profiles found
+        prisma.prospect.count({
+          where: {
+            searchAutomationId: automationId,
+            tenantId: user.tenantId,
+            isOpenProfile: true,
+          },
+        }),
+      ]);
+
+      // Actual totals from database (complete historical data)
+      const totals = {
+        totalProspectsScraped: automation._count.prospects,
+        totalOpenProfilesFound: openProfilesCount,
+        totalConnectionsSent: connectionsSentCount,
+        totalConnectionsAccepted: connectionsAcceptedCount,
+        totalConnectionsFailed: 0, // Can calculate if needed
+        totalFirstMessagesSent: firstMessagesSentCount,
+        totalSecondMessagesSent: secondMessagesSentCount,
+        totalThirdMessagesSent: thirdMessagesSentCount,
+        totalInmailsSent: inmailsSentCount,
+        totalInmailsReplied: 0, // Would need to track this separately
+        totalRepliesReceived: repliesCount,
+      };
+
+      // Daily stats breakdown (for new activity tracking)
+      // Note: This only contains data from when daily tracking was enabled
+      const dailyStatsTotals = automation.dailyStats.reduce(
         (acc, day) => ({
-          totalProspectsScraped: acc.totalProspectsScraped + day.prospectsScraped,
-          totalDuplicatesSkipped: acc.totalDuplicatesSkipped + day.duplicatesSkipped,
-          totalOpenProfilesFound: acc.totalOpenProfilesFound + day.openProfilesFound,
-          totalConnectionsSent: acc.totalConnectionsSent + day.connectionsSent,
-          totalConnectionsAccepted: acc.totalConnectionsAccepted + day.connectionsAccepted,
-          totalConnectionsFailed: acc.totalConnectionsFailed + day.connectionsFailed,
-          totalFirstMessagesSent: acc.totalFirstMessagesSent + day.firstMessagesSent,
-          totalSecondMessagesSent: acc.totalSecondMessagesSent + day.secondMessagesSent,
-          totalThirdMessagesSent: acc.totalThirdMessagesSent + day.thirdMessagesSent,
-          totalInmailsSent: acc.totalInmailsSent + day.inmailsSent,
-          totalInmailsReplied: acc.totalInmailsReplied + day.inmailsReplied,
-          totalRepliesReceived: acc.totalRepliesReceived + day.repliesReceived,
+          prospectsScraped: acc.prospectsScraped + day.prospectsScraped,
+          duplicatesSkipped: acc.duplicatesSkipped + day.duplicatesSkipped,
+          openProfilesFound: acc.openProfilesFound + day.openProfilesFound,
+          connectionsSent: acc.connectionsSent + day.connectionsSent,
+          connectionsAccepted: acc.connectionsAccepted + day.connectionsAccepted,
+          connectionsFailed: acc.connectionsFailed + day.connectionsFailed,
+          firstMessagesSent: acc.firstMessagesSent + day.firstMessagesSent,
+          secondMessagesSent: acc.secondMessagesSent + day.secondMessagesSent,
+          thirdMessagesSent: acc.thirdMessagesSent + day.thirdMessagesSent,
+          inmailsSent: acc.inmailsSent + day.inmailsSent,
+          inmailsReplied: acc.inmailsReplied + day.inmailsReplied,
+          repliesReceived: acc.repliesReceived + day.repliesReceived,
         }),
         {
-          totalProspectsScraped: 0,
-          totalDuplicatesSkipped: 0,
-          totalOpenProfilesFound: 0,
-          totalConnectionsSent: 0,
-          totalConnectionsAccepted: 0,
-          totalConnectionsFailed: 0,
-          totalFirstMessagesSent: 0,
-          totalSecondMessagesSent: 0,
-          totalThirdMessagesSent: 0,
-          totalInmailsSent: 0,
-          totalInmailsReplied: 0,
-          totalRepliesReceived: 0,
+          prospectsScraped: 0,
+          duplicatesSkipped: 0,
+          openProfilesFound: 0,
+          connectionsSent: 0,
+          connectionsAccepted: 0,
+          connectionsFailed: 0,
+          firstMessagesSent: 0,
+          secondMessagesSent: 0,
+          thirdMessagesSent: 0,
+          inmailsSent: 0,
+          inmailsReplied: 0,
+          repliesReceived: 0,
         }
       );
 
@@ -1164,9 +1264,16 @@ class LinkedInScrapingController {
               return acc;
             }, {} as Record<string, number>),
           },
+          // Actual totals from database (complete historical data)
           totals,
+          // Daily breakdown totals (only from when daily tracking was enabled)
+          dailyStatsTotals,
           dailyBreakdown,
           daysTracked: automation.dailyStats.length,
+          // Note for frontend
+          note: automation.dailyStats.length === 0 
+            ? 'Daily tracking just started. Totals show complete historical data, daily breakdown will populate as new activity occurs.'
+            : undefined,
         },
       });
     } catch (err: any) {

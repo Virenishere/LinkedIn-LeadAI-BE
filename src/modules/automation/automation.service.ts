@@ -153,31 +153,32 @@ class AutomationService {
         return;
       }
 
-      // Check daily limit - get today's sent count
+      // Check automation-specific daily limit - count how many THIS automation sent today
       const today = new Date();
       today.setHours(0, 0, 0, 0);
-      const tomorrow = new Date(today);
-      tomorrow.setDate(tomorrow.getDate() + 1);
+      const todayEnd = new Date();
+      todayEnd.setHours(23, 59, 59, 999);
 
-      const dailyUsage = await prisma.dailyAccountUsage.findFirst({
+      const automationSentToday = await prisma.prospect.count({
         where: {
-          linkedInAccountId: automation.linkedInAccountId,
-          date: {
+          connectionAutomationId: automationId,
+          connectionSentAt: {
             gte: today,
-            lt: tomorrow,
+            lte: todayEnd,
           },
         },
       });
 
-      const sentToday = dailyUsage?.connectionsSent || 0;
-      const remainingToday = Math.max(0, automation.requestsPerDay - sentToday);
+      const remainingToday = Math.max(0, automation.requestsPerDay - automationSentToday);
 
       if (remainingToday <= 0) {
         console.log(
-          `[processAutomationImmediately] Automation ${automationId} has reached daily limit (${sentToday}/${automation.requestsPerDay})`
+          `[processAutomationImmediately] Automation ${automationId} has reached daily limit (${automationSentToday}/${automation.requestsPerDay})`
         );
         return;
       }
+      
+      console.log(`[processAutomationImmediately] Automation daily progress: ${automationSentToday}/${automation.requestsPerDay}`);
 
       // Send up to 5 invitations immediately (or remaining daily limit, whichever is lower)
       // This gives the automation a head start before the cron job takes over
@@ -318,6 +319,7 @@ class AutomationService {
             data: {
               status: 'CONNECTION_PENDING',
               connectionSentAt: new Date(),
+              connectionAutomationId: automation.id, // Track which automation sent this connection
             },
           });
 

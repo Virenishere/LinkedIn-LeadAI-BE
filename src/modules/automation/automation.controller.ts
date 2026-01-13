@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import { automationService } from './automation.service.js';
 import { AuthRequest } from '../../middlewares/auth.middleware.js';
+import { prisma } from '../../db/prisma/client.js';
 
 /**
  * Automation Controller
@@ -349,6 +350,184 @@ export async function triggerAutomation(req: Request, res: Response) {
     res.status(400).json({
       success: false,
       message: error.message || 'Failed to trigger automation',
+    });
+  }
+}
+
+/**
+ * GET /api/v1/automations/:id/prospects
+ * Get prospects for a specific ConnectionAutomation
+ * Query params:
+ *   - filter: 'all' | 'sent' | 'accepted' | 'pending' (default: 'all')
+ *   - limit: number (default: 50)
+ *   - offset: number (default: 0)
+ */
+export async function getAutomationProspects(req: Request, res: Response) {
+  try {
+    const user = (req as AuthRequest).user;
+    if (!user || !user.tenantId) {
+      return res.status(401).json({
+        success: false,
+        message: 'Unauthorized',
+      });
+    }
+
+    const { id } = req.params;
+    const { filter = 'all', limit = '50', offset = '0' } = req.query;
+
+    // Get the automation to verify it belongs to this tenant
+    const automation = await prisma.connectionAutomation.findFirst({
+      where: {
+        id,
+        tenantId: user.tenantId,
+      },
+    });
+
+    if (!automation) {
+      return res.status(404).json({
+        success: false,
+        message: 'Automation not found',
+      });
+    }
+
+    // Base query: prospects that were sent connections by THIS specific automation
+    const baseWhere: any = {
+      tenantId: user.tenantId,
+      connectionAutomationId: automation.id, // Only prospects from this specific automation
+    };
+
+    // Build where clause based on filter
+    let whereClause: any = { ...baseWhere };
+    
+    switch (filter) {
+      case 'sent':
+        // All prospects where connection was sent by this automation (baseWhere already filters this)
+        break;
+      case 'accepted':
+        // Only prospects who accepted (are connected or have messages)
+        whereClause = {
+          ...baseWhere,
+          OR: [
+            { status: 'CONNECTED' },
+            { status: 'ACCEPTED_REQUEST' },
+            { status: 'MESSAGE_1_SENT' },
+            { status: 'MESSAGE_2_SENT' },
+            { status: 'MESSAGE_3_SENT' },
+            { status: 'REPLIED' },
+            { status: 'HOT_LEAD' },
+            { status: 'ENRICHED' },
+            { status: 'READY_TO_SEND' },
+            { connectionAcceptedAt: { not: null } },
+          ],
+        };
+        break;
+      case 'pending':
+        // Only prospects with pending connection requests
+        whereClause = {
+          ...baseWhere,
+          status: 'CONNECTION_PENDING',
+        };
+        break;
+      case 'all':
+      default:
+        // All prospects from this automation
+        break;
+    }
+
+    // Get prospects
+    const [prospects, total] = await Promise.all([
+      prisma.prospect.findMany({
+        where: whereClause,
+        select: {
+          id: true,
+          fullName: true,
+          firstName: true,
+          lastName: true,
+          headline: true,
+          company: true,
+          position: true,
+          location: true,
+          linkedInUrl: true,
+          avatarUrl: true,
+          status: true,
+          isOpenProfile: true,
+          connectionSentAt: true,
+          connectionAcceptedAt: true,
+          sentFirstMessage: true,
+          hasReplied: true,
+          createdAt: true,
+        },
+        orderBy: [
+          { connectionAcceptedAt: 'desc' },
+          { connectionSentAt: 'desc' },
+          { createdAt: 'desc' },
+        ],
+        take: Number(limit),
+        skip: Number(offset),
+      }),
+      prisma.prospect.count({ where: whereClause }),
+    ]);
+
+    // Get stats for all prospects with connection activity for this account
+    const [sentCount, acceptedCount, pendingCount] = await Promise.all([
+      prisma.prospect.count({
+        where: baseWhere,
+      }),
+      prisma.prospect.count({
+        where: {
+          ...baseWhere,
+          OR: [
+            { status: 'CONNECTED' },
+            { status: 'ACCEPTED_REQUEST' },
+            { status: 'MESSAGE_1_SENT' },
+            { status: 'MESSAGE_2_SENT' },
+            { status: 'MESSAGE_3_SENT' },
+            { status: 'REPLIED' },
+            { status: 'HOT_LEAD' },
+            { status: 'ENRICHED' },
+            { status: 'READY_TO_SEND' },
+            { connectionAcceptedAt: { not: null } },
+          ],
+        },
+      }),
+      prisma.prospect.count({
+        where: {
+          ...baseWhere,
+          status: 'CONNECTION_PENDING',
+        },
+      }),
+    ]);
+
+    res.status(200).json({
+      success: true,
+      data: {
+        automation: {
+          id: automation.id,
+          keywords: automation.keywords,
+          startDate: automation.startDate,
+          endDate: automation.endDate,
+          status: automation.status,
+        },
+        prospects,
+        stats: {
+          total,
+          sent: sentCount,
+          accepted: acceptedCount,
+          pending: pendingCount,
+        },
+        pagination: {
+          total,
+          limit: Number(limit),
+          offset: Number(offset),
+          hasMore: Number(offset) + prospects.length < total,
+        },
+      },
+    });
+  } catch (error: any) {
+    console.error('[getAutomationProspects] Error:', error);
+    res.status(500).json({
+      success: false,
+      message: error.message || 'Failed to fetch automation prospects',
     });
   }
 }

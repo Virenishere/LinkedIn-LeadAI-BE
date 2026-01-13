@@ -406,6 +406,7 @@ async function processSingleConnectionRequest(
       data: {
         status: 'CONNECTION_PENDING',
         connectionSentAt: new Date(),
+        connectionAutomationId: automation.id, // Track which automation sent this connection
       },
     });
     
@@ -460,6 +461,7 @@ async function processSingleConnectionRequest(
           status: 'CONNECTED',
           connectionAcceptedAt: new Date(),
           connectionSentAt: prospect.connectionSentAt || new Date(),
+          connectionAutomationId: automation.id, // Track which automation processed this
         },
       });
       
@@ -502,6 +504,29 @@ async function processSingleConnectionRequest(
  * Process one automation - finds ONE prospect and sends ONE request
  * Then triggers self-restart to process next person
  */
+/**
+ * Check how many connection requests this specific automation has sent TODAY
+ */
+async function getAutomationDailySentCount(automationId: string): Promise<number> {
+  const todayStart = new Date();
+  todayStart.setHours(0, 0, 0, 0);
+  
+  const todayEnd = new Date();
+  todayEnd.setHours(23, 59, 59, 999);
+  
+  const count = await prisma.prospect.count({
+    where: {
+      connectionAutomationId: automationId,
+      connectionSentAt: {
+        gte: todayStart,
+        lte: todayEnd,
+      },
+    },
+  });
+  
+  return count;
+}
+
 async function processAutomation(automation: any): Promise<boolean> {
   console.log(`[Cron] Processing automation ${automation.id}`);
   
@@ -517,7 +542,18 @@ async function processAutomation(automation: any): Promise<boolean> {
     return false;
   }
   
-  // A. Check limits (Step 4A)
+  // Check automation-specific daily limit FIRST
+  const automationDailyLimit = automation.requestsPerDay || 20;
+  const automationSentToday = await getAutomationDailySentCount(automation.id);
+  
+  if (automationSentToday >= automationDailyLimit) {
+    console.log(`[Cron] Automation ${automation.id} daily limit reached (${automationSentToday}/${automationDailyLimit}). Skipping until tomorrow.`);
+    return false;
+  }
+  
+  console.log(`[Cron] Automation daily limit: ${automationSentToday}/${automationDailyLimit} sent today`);
+  
+  // A. Check global account limits (Step 4A)
   const limitCheck = await canSendMoreRequests(automation.linkedInAccountId);
   
   if (!limitCheck.canSend) {
@@ -525,7 +561,7 @@ async function processAutomation(automation: any): Promise<boolean> {
     return false;
   }
   
-  console.log(`[Cron] Limits OK - Hourly: ${limitCheck.remainingHourly} remaining, Daily: ${limitCheck.remainingDaily} remaining`);
+  console.log(`[Cron] Account limits OK - Hourly: ${limitCheck.remainingHourly} remaining, Daily: ${limitCheck.remainingDaily} remaining`);
   
   // B. Find ONE person in queue (Step 4B) - will search LinkedIn if queue is empty
   const prospect = await findProspectInQueue(automation.tenantId, automation.linkedInAccountId, automation);

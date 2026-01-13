@@ -27,6 +27,12 @@ router.get('/', automationController.getAutomations);
 router.get('/stats', automationController.getAutomationStats);
 
 /**
+ * GET /api/v1/automations/:id/prospects
+ * Get prospects for a specific connection automation
+ */
+router.get('/:id/prospects', automationController.getAutomationProspects);
+
+/**
  * GET /api/v1/automations/:id
  * Get a single automation
  */

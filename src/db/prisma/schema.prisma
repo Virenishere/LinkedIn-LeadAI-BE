@@ -285,6 +285,10 @@ model Prospect {
   searchAutomationId String?
   searchAutomation   SearchAutomation? @relation(fields: [searchAutomationId], references: [id])
 
+  // Connection Automation Association (tracks which automation sent the connection request)
+  connectionAutomationId String?
+  connectionAutomation   ConnectionAutomation? @relation(fields: [connectionAutomationId], references: [id])
+
   // Metadata
   source String? // "SALES_NAVIGATOR" | "MANUAL" | "CSV_IMPORT" | "PLAYWRIGHT_SCRAPING" | "Sales Nav - Travel 1"
   notes  String? @db.Text
@@ -302,6 +306,7 @@ model Prospect {
   @@index([status])
   @@index([linkedInAccountId])
   @@index([searchAutomationId])
+  @@index([connectionAutomationId])
   @@index([chatId])
   @@index([nextFollowUpDate])
   @@index([hasReplied])
@@ -540,6 +545,9 @@ model ConnectionAutomation {
   pendingRequests  Int @default(0)
   welcomeMessagesSent Int @default(0) // Track welcome messages sent
   searchOffset     Int @default(0) // Track position in LinkedIn search results for pagination
+
+  // Relations
+  prospects Prospect[]
 
   // Timestamps
   stoppedAt DateTime?
