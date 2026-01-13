@@ -1,7 +1,7 @@
 import { Request, Response } from 'express';
 import { automationService } from './automation.service.js';
 import { AuthRequest } from '../../middlewares/auth.middleware.js';
-import { prisma } from '../../db/prisma/client.js';
+import { prisma, withRetry } from '../../db/prisma/client.js';
 
 /**
  * Automation Controller
@@ -376,12 +376,14 @@ export async function getAutomationProspects(req: Request, res: Response) {
     const { filter = 'all', limit = '50', offset = '0' } = req.query;
 
     // Get the automation to verify it belongs to this tenant
-    const automation = await prisma.connectionAutomation.findFirst({
-      where: {
-        id,
-        tenantId: user.tenantId,
-      },
-    });
+    const automation = await withRetry(() =>
+      prisma.connectionAutomation.findFirst({
+        where: {
+          id,
+          tenantId: user.tenantId,
+        },
+      })
+    );
 
     if (!automation) {
       return res.status(404).json({
@@ -434,69 +436,73 @@ export async function getAutomationProspects(req: Request, res: Response) {
         break;
     }
 
-    // Get prospects
-    const [prospects, total] = await Promise.all([
-      prisma.prospect.findMany({
-        where: whereClause,
-        select: {
-          id: true,
-          fullName: true,
-          firstName: true,
-          lastName: true,
-          headline: true,
-          company: true,
-          position: true,
-          location: true,
-          linkedInUrl: true,
-          avatarUrl: true,
-          status: true,
-          isOpenProfile: true,
-          connectionSentAt: true,
-          connectionAcceptedAt: true,
-          sentFirstMessage: true,
-          hasReplied: true,
-          createdAt: true,
-        },
-        orderBy: [
-          { connectionAcceptedAt: 'desc' },
-          { connectionSentAt: 'desc' },
-          { createdAt: 'desc' },
-        ],
-        take: Number(limit),
-        skip: Number(offset),
-      }),
-      prisma.prospect.count({ where: whereClause }),
-    ]);
+    // Get prospects with retry for transient connection errors
+    const [prospects, total] = await withRetry(() =>
+      Promise.all([
+        prisma.prospect.findMany({
+          where: whereClause,
+          select: {
+            id: true,
+            fullName: true,
+            firstName: true,
+            lastName: true,
+            headline: true,
+            company: true,
+            position: true,
+            location: true,
+            linkedInUrl: true,
+            avatarUrl: true,
+            status: true,
+            isOpenProfile: true,
+            connectionSentAt: true,
+            connectionAcceptedAt: true,
+            sentFirstMessage: true,
+            hasReplied: true,
+            createdAt: true,
+          },
+          orderBy: [
+            { connectionAcceptedAt: 'desc' },
+            { connectionSentAt: 'desc' },
+            { createdAt: 'desc' },
+          ],
+          take: Number(limit),
+          skip: Number(offset),
+        }),
+        prisma.prospect.count({ where: whereClause }),
+      ])
+    );
 
     // Get stats for all prospects with connection activity for this account
-    const [sentCount, acceptedCount, pendingCount] = await Promise.all([
-      prisma.prospect.count({
-        where: baseWhere,
-      }),
-      prisma.prospect.count({
-        where: {
-          ...baseWhere,
-          OR: [
-            { status: 'CONNECTED' },
-            { status: 'ACCEPTED_REQUEST' },
-            { status: 'MESSAGE_1_SENT' },
-            { status: 'MESSAGE_2_SENT' },
-            { status: 'MESSAGE_3_SENT' },
-            { status: 'REPLIED' },
-            { status: 'HOT_LEAD' },
-            { status: 'ENRICHED' },
-            { status: 'READY_TO_SEND' },
-            { connectionAcceptedAt: { not: null } },
-          ],
-        },
-      }),
-      prisma.prospect.count({
-        where: {
-          ...baseWhere,
-          status: 'CONNECTION_PENDING',
-        },
-      }),
-    ]);
+    const [sentCount, acceptedCount, pendingCount] = await withRetry(() =>
+      Promise.all([
+        prisma.prospect.count({
+          where: baseWhere,
+        }),
+        prisma.prospect.count({
+          where: {
+            ...baseWhere,
+            OR: [
+              { status: 'CONNECTED' },
+              { status: 'ACCEPTED_REQUEST' },
+              { status: 'MESSAGE_1_SENT' },
+              { status: 'MESSAGE_2_SENT' },
+              { status: 'MESSAGE_3_SENT' },
+              { status: 'REPLIED' },
+              { status: 'HOT_LEAD' },
+              { status: 'ENRICHED' },
+              { status: 'READY_TO_SEND' },
+              { connectionAcceptedAt: { not: null } },
+            ],
+          },
+        }),
+        prisma.prospect.count({
+          where: {
+            ...baseWhere,
+            status: 'CONNECTION_PENDING',
+          },
+        }),
+      ])
+    );
 
     res.status(200).json({
       success: true,

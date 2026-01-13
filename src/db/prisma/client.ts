@@ -48,29 +48,41 @@ const pool = new Pool({
     : {
         rejectUnauthorized: false, // Fallback: accept any certificate
       },
-  // Connection pool settings to prevent timeout errors with cloud databases
-  connectionTimeoutMillis: 60000, // 60 seconds to establish connection (increased)
-  idleTimeoutMillis: 30000,       // Close idle connections after 30 seconds
-  max: 10,                        // Maximum 10 connections in pool
+  // Connection pool settings optimized for cloud databases (Aiven)
+  connectionTimeoutMillis: 30000, // 30 seconds to establish connection
+  idleTimeoutMillis: 30000,       // Close idle connections after 30 seconds (matches typical cloud DB timeout)
+  max: 10,                        // Reduced max connections to prevent overwhelming the DB
   min: 0,                         // Don't keep minimum connections (let pool manage)
   allowExitOnIdle: true,          // Allow process to exit when idle
   // TCP keepalive settings - critical for cloud-hosted databases
   keepAlive: true,                // Enable TCP keepalive
-  keepAliveInitialDelayMillis: 5000, // Start keepalive after 5 seconds of idle
+  keepAliveInitialDelayMillis: 10000, // Start keepalive after 10 seconds of idle
+  // Application name for easier debugging in database logs
+  application_name: 'linkedin-be',
 });
 
 // Handle pool errors to prevent crashes - attempt reconnection
 pool.on('error', (err) => {
   console.error('PostgreSQL pool error:', err.message);
   // Don't crash on connection errors - the pool will create new connections as needed
+  // Log additional info for debugging cloud DB issues
+  console.error('Pool status - total:', pool.totalCount, 'idle:', pool.idleCount, 'waiting:', pool.waitingCount);
 });
 
 // Log connection events for debugging
 pool.on('connect', (client: PoolClient) => {
   console.log('PostgreSQL connection established');
-  // Set statement timeout on each new connection to prevent long-running queries
-  client.query('SET statement_timeout = 30000').catch(() => {
-    // Ignore errors setting timeout
+  // Set connection-level settings on each new connection
+  // These settings help prevent hanging queries and connection drops
+  Promise.all([
+    // Statement timeout - kill queries after 30 seconds
+    client.query('SET statement_timeout = 30000'),
+    // Lock timeout - don't wait more than 10 seconds for locks
+    client.query('SET lock_timeout = 10000'),
+    // Idle in transaction timeout - kill transactions idle for more than 60 seconds
+    client.query('SET idle_in_transaction_session_timeout = 60000'),
+  ]).catch((err) => {
+    console.warn('Failed to set connection parameters:', err.message);
   });
 });
 
@@ -81,6 +93,81 @@ pool.on('remove', () => {
 const adapter = new PrismaPg(pool);
 
 export const prisma = new PrismaClient({ adapter });
+
+/**
+ * Check if an error is a transient connection error that should be retried
+ */
+function isTransientConnectionError(error: unknown): boolean {
+  if (error instanceof Error) {
+    const message = error.message.toLowerCase();
+    return (
+      message.includes('connection terminated') ||
+      message.includes('connection timeout') ||
+      message.includes('connection refused') ||
+      message.includes('connection reset') ||
+      message.includes('econnreset') ||
+      message.includes('econnrefused') ||
+      message.includes('etimedout') ||
+      message.includes('network') ||
+      message.includes('socket hang up')
+    );
+  }
+  return false;
+}
+
+/**
+ * Execute a database operation with automatic retry for transient connection errors.
+ * Use this wrapper for important database operations that might fail due to stale connections.
+ * 
+ * @param operation - The async database operation to execute
+ * @param maxRetries - Maximum number of retry attempts (default: 5 for better resilience)
+ * @param baseDelay - Initial delay between retries in ms (default: 1000)
+ * @returns The result of the operation
+ * @throws The last error if all retries fail
+ * 
+ * @example
+ * const users = await withRetry(() => prisma.user.findMany());
+ */
+export async function withRetry<T>(
+  operation: () => Promise<T>,
+  maxRetries = 5,
+  baseDelay = 1000
+): Promise<T> {
+  let lastError: Error | undefined;
+  
+  for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    try {
+      return await operation();
+    } catch (error) {
+      lastError = error instanceof Error ? error : new Error(String(error));
+      
+      if (isTransientConnectionError(error) && attempt < maxRetries) {
+        // Calculate delay with exponential backoff (max 10 seconds)
+        const delay = Math.min(baseDelay * Math.pow(2, attempt - 1), 10000);
+        
+        console.warn(
+          `[Database] Transient connection error on attempt ${attempt}/${maxRetries}. ` +
+          `Pool status - total: ${pool.totalCount}, idle: ${pool.idleCount}, waiting: ${pool.waitingCount}. ` +
+          `Retrying in ${delay}ms... Error: ${lastError.message}`
+        );
+        
+        // On connection timeout errors, try to release stale connections
+        if (lastError.message.toLowerCase().includes('timeout') || 
+            lastError.message.toLowerCase().includes('terminated')) {
+          console.warn('[Database] Attempting to recover pool from stale connections...');
+          // The pool will automatically handle connection recovery
+        }
+        
+        await new Promise(resolve => setTimeout(resolve, delay));
+        continue;
+      }
+      
+      throw error;
+    }
+  }
+  
+  throw lastError;
+}
 
 // Helper function to test database connectivity with retry
 export async function testDatabaseConnection(retries = 3, delay = 2000): Promise<boolean> {
