@@ -319,6 +319,7 @@ async function searchAndSaveNewProspect(automation: any): Promise<any | null> {
           data: {
             tenantId: automation.tenantId,
             linkedInAccountId: automation.linkedInAccountId,
+            connectionAutomationId: automation.id, // Link to automation
             linkedInUrl: prospectUrl,
             linkedInId: prospectId,
             firstName: searchProspect.first_name || searchProspect.firstName || '',
@@ -348,6 +349,15 @@ async function searchAndSaveNewProspect(automation: any): Promise<any | null> {
 
       // Return existing prospect if it's eligible
       if (existingProspect && !existingProspect.connectionSentAt) {
+        // Link to automation if not already linked
+        if (!existingProspect.connectionAutomationId) {
+          return await prisma.prospect.update({
+            where: { id: existingProspect.id },
+            data: {
+              connectionAutomationId: automation.id,
+            },
+          });
+        }
         return existingProspect;
       }
     }

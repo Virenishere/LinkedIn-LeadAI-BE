@@ -1,5 +1,8 @@
 import { prisma } from "../../db/prisma/client.js";
 import { userService } from "../auth/user/user.service.js";
+import { hashPassword } from "../../utils/auth.js";
+import crypto from 'crypto';
+import { CreateUserInput } from './admin-panel.validation.js';
 
 export class AdminPanelService {
   /**
@@ -336,6 +339,114 @@ export class AdminPanelService {
       signupUrl: result.signupUrl,
       // existingUser simply means a user record exists for this email
       existingUser: result.existingUser,
+    };
+  }
+
+  /**
+   * Create a new user (Admin only)
+   * - Can create user in existing tenant (if tenantId provided)
+   * - Can create user with new tenant (if tenantId not provided)
+   * - Optionally sends signup link
+   */
+  async createUser(data: CreateUserInput) {
+    // Check if user already exists
+    const existingUser = await prisma.user.findUnique({
+      where: { email: data.email },
+    });
+
+    if (existingUser) {
+      throw new Error('User with this email already exists');
+    }
+
+    let tenantId = data.tenantId;
+    let tenant: { id: string; name: string; slug: string } | null = null;
+
+    // If tenantId is provided, verify it exists
+    if (tenantId) {
+      tenant = await prisma.tenant.findUnique({
+        where: { id: tenantId },
+        select: { id: true, name: true, slug: true },
+      });
+
+      if (!tenant) {
+        throw new Error('Tenant not found');
+      }
+    } else {
+      // Create new tenant
+      const emailPrefix = data.email.split('@')[0] || data.email.substring(0, 20) || 'user';
+      const tenantName = data.tenantName || emailPrefix;
+      const tenantSlug = `${tenantName.toLowerCase().replace(/[^a-z0-9-]/g, '-')}-${Date.now()}`;
+      const tempOwnerId = crypto.randomUUID();
+
+      // Create tenant with temporary ownerId (will be updated after user creation)
+      tenant = await prisma.tenant.create({
+        data: {
+          name: tenantName,
+          slug: tenantSlug,
+          ownerId: tempOwnerId,
+        },
+        select: { id: true, name: true, slug: true },
+      });
+
+      tenantId = tenant.id;
+    }
+
+    // Hash password if provided
+    const hashedPassword = data.password ? await hashPassword(data.password) : null;
+
+    // Generate signup token if sending signup link (only if password not provided)
+    const signupToken = (!data.password && data.sendSignupLink) 
+      ? crypto.randomBytes(32).toString('hex') 
+      : null;
+    const signupTokenExpires = (!data.password && data.sendSignupLink)
+      ? new Date(Date.now() + 24 * 60 * 60 * 1000)
+      : null;
+
+    // Create user - Admin-created users are automatically activated
+    const result = await prisma.$transaction(async (tx) => {
+      // Use the role selected by admin (respect their choice)
+      const userRole = data.role;
+
+      const newUser = await tx.user.create({
+        data: {
+          email: data.email,
+          firstName: data.firstName,
+          lastName: data.lastName,
+          phone: data.phone,
+          password: hashedPassword,
+          role: userRole,
+          tenantId: tenantId!,
+          signupToken,
+          signupTokenExpires,
+          isVerified: true, // Admin-created users are directly activated
+        },
+      });
+
+      // If this is a new tenant, update tenant ownerId to the new user
+      // (first user in tenant becomes the owner, regardless of their role)
+      if (!data.tenantId) {
+        await tx.tenant.update({
+          where: { id: tenantId! },
+          data: { ownerId: newUser.id },
+        });
+      }
+
+      return newUser;
+    });
+
+    // Send signup link if requested and password not provided
+    let signupUrl: string | null = null;
+    if (!data.password && data.sendSignupLink && signupToken) {
+      const signupResult = await userService.sendSignupLink(data.email);
+      signupUrl = signupResult.signupUrl;
+    }
+
+    return {
+      user: result,
+      tenant: tenant,
+      signupUrl,
+      activated: true, // User is directly activated
+      hasPassword: !!hashedPassword,
     };
   }
 }

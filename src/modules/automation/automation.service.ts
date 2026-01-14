@@ -269,6 +269,7 @@ class AutomationService {
             data: {
               tenantId: automation.tenantId,
               linkedInAccountId: automation.linkedInAccountId,
+              connectionAutomationId: automation.id, // Link to automation
               linkedInUrl: prospectUrl,
               linkedInId: prospectId,
               firstName: prospect.first_name || prospect.firstName || '',
@@ -287,6 +288,14 @@ class AutomationService {
             },
           });
           savedCount++;
+        } else if (!prospectRecord.connectionAutomationId) {
+          // Link existing prospect to this automation if not already linked
+          prospectRecord = await prisma.prospect.update({
+            where: { id: prospectRecord.id },
+            data: {
+              connectionAutomationId: automation.id,
+            },
+          });
         }
 
         prospectsToProcess.push(prospectRecord);

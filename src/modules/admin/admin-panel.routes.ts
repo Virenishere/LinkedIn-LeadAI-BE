@@ -56,6 +56,16 @@ router.get(
 );
 
 /**
+ * POST /api/v1/admin/users
+ * Create a new user (Admin only)
+ */
+router.post(
+  "/users",
+  authMiddleware(true),
+  (req, res) => adminPanelController.createUser(req, res)
+);
+
+/**
  * POST /api/v1/admin/users/:userId/disconnect
  * Disconnect/Remove a user (Admin only)
  */

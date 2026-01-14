@@ -1,6 +1,7 @@
 import { Response } from "express";
 import { AuthRequest } from "../../middlewares/auth.middleware.js";
 import { adminPanelService } from "./admin-panel.service.js";
+import { createUserSchema } from "./admin-panel.validation.js";
 
 export class AdminPanelController {
   /**
@@ -321,6 +322,55 @@ export class AdminPanelController {
       return res.status(500).json({
         success: false,
         message: error.message || "Failed to send signup link",
+      });
+    }
+  }
+
+  /**
+   * POST /api/v1/admin/users
+   * Create a new user (Admin only)
+   */
+  async createUser(req: AuthRequest, res: Response) {
+    try {
+      if (!req.user?.isAdmin) {
+        return res.status(403).json({
+          success: false,
+          message: "Access denied. Admin privileges required.",
+        });
+      }
+
+      const data = createUserSchema.parse(req.body);
+
+      const result = await adminPanelService.createUser(data);
+
+      return res.status(201).json({
+        success: true,
+        message: "User created successfully",
+        data: result,
+      });
+    } catch (error: any) {
+      console.error("[createUser] Error:", error);
+      
+      // Handle validation errors
+      if (error.name === 'ZodError') {
+        return res.status(400).json({
+          success: false,
+          message: "Validation error",
+          errors: error.errors,
+        });
+      }
+
+      // Handle business logic errors
+      if (error.message.includes('already exists') || error.message.includes('not found')) {
+        return res.status(400).json({
+          success: false,
+          message: error.message,
+        });
+      }
+
+      return res.status(500).json({
+        success: false,
+        message: error.message || "Failed to create user",
       });
     }
   }
