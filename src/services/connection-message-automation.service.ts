@@ -14,8 +14,8 @@ import type { ProspectStatus } from '../types/prisma.js';
  * 1. When connection is accepted → Send AI-generated Message 1
  * 2. If they respond → Send prompt-based response messages
  * 3. If they don't respond → Follow-up sequence:
- *    - Message 1 → Message 2 (after 3 days)
- *    - Message 2 → Message 3 (after 4 days)
+ *    - Message 1 → Message 2 (after 2 days - first follow-up)
+ *    - Message 2 → Message 3 (after 7 days - second follow-up, 1 week)
  *    - After Message 3 → Either 7-day follow-up or LTFU
  * 4. LTFU Logic:
  *    - Qualified → 2 days
@@ -121,9 +121,9 @@ export class ConnectionMessageAutomationService {
 
       console.log(`[Message Automation] ✅ Message 1 sent via send API`);
 
-      // Step 5: Update prospect and schedule Message 2 (after 3 days)
+      // Step 5: Update prospect and schedule Message 2 (after 2 days)
       const message2Date = new Date();
-      message2Date.setDate(message2Date.getDate() + 3);
+      message2Date.setDate(message2Date.getDate() + 2);
       message2Date.setHours(9, 0, 0, 0); // 9 AM
 
       await prisma.prospect.update({
@@ -257,14 +257,14 @@ export class ConnectionMessageAutomationService {
 
     // Determine next message stage
     let nextStage: 2 | 3 | 'LTFU' = 2;
-    let delayDays = 3; // Message 1 → 2: 3 days
+    let delayDays = 2; // Message 1 → 2: 2 days
 
     if (data.currentStage === 'MESSAGE_1_SENT') {
       nextStage = 2;
-      delayDays = 3;
+      delayDays = 2; // First follow-up after 2 days
     } else if (data.currentStage === 'MESSAGE_2_SENT') {
       nextStage = 3;
-      delayDays = 4; // Message 2 → 3: 4 days
+      delayDays = 7; // Second follow-up after 7 days (1 week)
     } else if (data.currentStage === 'MESSAGE_3_SENT') {
       // After Message 3, decide: 7-day follow-up or LTFU
       const leadStatus = (prospect.leadStatus || 'UNQUALIFIED') as LeadStatus;

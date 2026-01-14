@@ -24,8 +24,8 @@ import { updateDailyStats } from '../modules/linkedin/linkedin-scraping.controll
  * - 4:30 PM (Mon-Sat)
  * 
  * Timing Between Messages:
- * - Message 1 → Message 2: 3 days
- * - Message 2 → Message 3: 4 days
+ * - Message 1 → Message 2: 2 days (first follow-up)
+ * - Message 2 → Message 3: 7 days (second follow-up, 1 week)
  * - After Message 3: 7 days (LTFU)
  */
 
@@ -34,8 +34,8 @@ let isProcessing = false;
 
 // Configuration
 const MESSAGE_TIMING = {
-  FIRST_TO_SECOND_DAYS: 3,   // Message 1 → Message 2: 3 days
-  SECOND_TO_THIRD_DAYS: 4,   // Message 2 → Message 3: 4 days
+  FIRST_TO_SECOND_DAYS: 2,   // Message 1 → Message 2: 2 days (first follow-up)
+  SECOND_TO_THIRD_DAYS: 7,   // Message 2 → Message 3: 7 days (second follow-up, 1 week)
   AFTER_THIRD_DAYS: 7,       // After Message 3: 7 days (LTFU)
 };
 
@@ -268,7 +268,7 @@ async function sendFirstMessage(prospect: any): Promise<{ success: boolean; erro
       message: adjustedMessage1,
     });
     
-    // Calculate next follow-up date (3 days from now)
+    // Calculate next follow-up date (2 days from now)
     const nextFollowUpDate = calculateNextFollowUpDate(1);
     
     // Update prospect
@@ -318,7 +318,7 @@ async function sendFirstMessage(prospect: any): Promise<{ success: boolean; erro
  * Find prospects ready to receive second message (follow-up)
  * Criteria:
  * - Status = "MESSAGE_1_SENT"
- * - nextFollowUpDate has passed (3+ days since first message)
+ * - nextFollowUpDate has passed (2+ days since first message)
  * - sentSecondMessage = false
  * - hasReplied = false (they haven't responded)
  * - adjustedMessage2 is not null
@@ -385,7 +385,7 @@ async function sendSecondMessage(prospect: any): Promise<{ success: boolean; err
       message: adjustedMessage2,
     });
     
-    // Calculate next follow-up date (4 days from now)
+    // Calculate next follow-up date (7 days from now - 1 week)
     const nextFollowUpDate = calculateNextFollowUpDate(2);
     
     // Update prospect

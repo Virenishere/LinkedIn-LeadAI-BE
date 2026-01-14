@@ -192,9 +192,13 @@ export async function runAcceptedConnectionMessageProcessing(): Promise<{
         if (sendResult.success) {
           results.messagesSent++;
           
-          // Update prospect status
-          await prisma.prospect.update({
-            where: { id: prospect.id },
+          // Update prospect status - use updateMany with id to prevent race conditions
+          const updateResult = await prisma.prospect.updateMany({
+            where: { 
+              id: prospect.id,
+              sentFirstMessage: false, // Only update if not already sent (prevents duplicate sends)
+              firstMessageSentAt: null, // Additional check
+            },
             data: {
               status: 'MESSAGE_1_SENT' as ProspectStatus,
               adjustedMessage1: message,
@@ -205,6 +209,10 @@ export async function runAcceptedConnectionMessageProcessing(): Promise<{
               totalMessageCount: { increment: 1 },
             },
           });
+          
+          if (updateResult.count === 0) {
+            console.log(`[Soul Scan] ⚠️ Prospect ${prospect.fullName} was already updated (duplicate send prevented)`);
+          }
 
           // Update automation stats
           if (prospect.connectionAutomationId) {
@@ -299,6 +307,8 @@ async function findProspectsForWelcomeMessage(): Promise<any[]> {
       connectionAcceptedAt: {
         gte: SOUL_SCAN_CUTOFF_DATE,
       },
+      // CRITICAL: Check that firstMessageSentAt is null to prevent duplicate sends
+      firstMessageSentAt: null,
       // Must have a linked LinkedIn account
       linkedInAccountId: { not: null },
       // Must have a way to message them

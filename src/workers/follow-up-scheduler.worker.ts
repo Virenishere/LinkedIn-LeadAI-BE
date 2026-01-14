@@ -17,8 +17,8 @@ const LTFU_DELAYS = {
 };
 
 const STAGE_DELAYS = {
-  MESSAGE_1_SENT: 3 * 24 * 60 * 60 * 1000,  // 3 days
-  MESSAGE_2_SENT: 4 * 24 * 60 * 60 * 1000,  // 4 days
+  MESSAGE_1_SENT: 2 * 24 * 60 * 60 * 1000,  // 2 days (first follow-up)
+  MESSAGE_2_SENT: 7 * 24 * 60 * 60 * 1000,  // 7 days (second follow-up, 1 week)
   MESSAGE_3_SENT: null,                      // Apply LTFU rules
 };
 
@@ -134,7 +134,7 @@ export const followUpSchedulerWorker = new Worker(
         break;
         
       case 'MESSAGE_1_SENT':
-        // Schedule Message 2 (3 days + variance)
+        // Schedule Message 2 (2 days + variance - first follow-up)
         delayMs = getHumanLikeDelay(STAGE_DELAYS.MESSAGE_1_SENT);
         nextStage = 'MESSAGE_2_SENT';
         messageContent = prospect.adjustedMessage2;
@@ -142,7 +142,7 @@ export const followUpSchedulerWorker = new Worker(
         break;
         
       case 'MESSAGE_2_SENT':
-        // Schedule Message 3 (4 days + variance)
+        // Schedule Message 3 (7 days + variance - second follow-up, 1 week)
         delayMs = getHumanLikeDelay(STAGE_DELAYS.MESSAGE_2_SENT);
         nextStage = 'MESSAGE_3_SENT';
         messageContent = prospect.adjustedMessage3;
