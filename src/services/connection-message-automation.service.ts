@@ -107,14 +107,7 @@ export class ConnectionMessageAutomationService {
 
       if (!finalConversationId) {
         console.warn(`[Message Automation] No conversation_id found, will retry later`);
-        // Store the message for later sending
-        await prisma.prospect.update({
-          where: { id: data.prospectId },
-          data: {
-            aiGeneratedMessage: aiMessage,
-            profileAnalysis: profileAnalysis as any,
-          },
-        });
+        // Will retry later when conversation_id is available
         return { success: false, reason: 'No conversation_id found', retry: true };
       }
 
@@ -138,8 +131,6 @@ export class ConnectionMessageAutomationService {
         data: {
           messagesSentCount: 1,
           lastMessageSentAt: new Date(),
-          aiGeneratedMessage: aiMessage,
-          profileAnalysis: profileAnalysis as any,
           followUpStage: 'MESSAGE_1_SENT',
           nextFollowUpAt: message2Date,
         },
@@ -166,20 +157,8 @@ export class ConnectionMessageAutomationService {
       console.error(`[Message Automation] ❌ Failed to send Message 1:`, error.message);
       console.error(`[Message Automation] Error stack:`, error.stack);
       
-      // Store message for retry later
-      try {
-        await prisma.prospect.update({
-          where: { id: data.prospectId },
-          data: {
-            aiGeneratedMessage: aiMessage,
-            profileAnalysis: profileAnalysis as any,
-            // Mark that we tried but failed - cron will retry
-          },
-        });
-        console.log(`[Message Automation] Stored message for retry`);
-      } catch (updateError: any) {
-        console.error(`[Message Automation] Failed to update prospect for retry:`, updateError.message);
-      }
+      // Message will be regenerated on retry by cron job
+      console.log(`[Message Automation] Will retry sending message later`);
 
       // Don't throw - let cron job retry later
       return { 
@@ -216,16 +195,19 @@ export class ConnectionMessageAutomationService {
       data: {
         hasReplied: true,
         messagesReceivedCount: (prospect.messagesReceivedCount || 0) + 1,
-        lastMessageReceivedAt: new Date(),
+        lastContactedByProspectAt: new Date(),
         followUpStage: 'REPLIED',
       },
     });
+
+    // Generate profile analysis for context
+    const profileAnalysis = await this.analyzeProfile(prospect);
 
     // Generate prompt-based response
     const responseMessage = await this.generateResponseMessage(
       prospect,
       data.messageContent,
-      prospect.profileAnalysis as any
+      profileAnalysis
     );
 
     // Send response
@@ -317,11 +299,14 @@ export class ConnectionMessageAutomationService {
       delayDays = Math.round(ltfuCalc.delayMs / (24 * 60 * 60 * 1000));
     }
 
+    // Generate profile analysis for context
+    const profileAnalysis = await this.analyzeProfile(prospect);
+
     // Generate follow-up message
     const followUpMessage = await this.generateFollowUpMessage(
       prospect,
       nextStage,
-      prospect.profileAnalysis as any
+      profileAnalysis
     );
 
     // Find conversation_id
@@ -338,13 +323,7 @@ export class ConnectionMessageAutomationService {
 
     if (!conversationId) {
       console.warn(`[Message Automation] No conversation_id found for follow-up`);
-      // Store message for retry
-      await prisma.prospect.update({
-        where: { id: data.prospectId },
-        data: {
-          aiGeneratedMessage: followUpMessage,
-        },
-      }).catch(() => {});
+      // Will retry later when conversation_id is available
       return { success: false, reason: 'No conversation_id found', retry: true };
     }
 

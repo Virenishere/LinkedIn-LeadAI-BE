@@ -81,12 +81,10 @@ export async function getMessageTracking(req: Request, res: Response) {
           messagesReceivedCount: true,
           hasReplied: true,
           lastMessageSentAt: true,
-          lastMessageReceivedAt: true,
           nextFollowUpAt: true,
           connectionAcceptedAt: true,
           pausedAutomation: true,
           reviewRequired: true,
-          aiGeneratedMessage: true,
           createdAt: true,
         },
       }),
@@ -361,10 +359,10 @@ function buildMessageTimeline(prospect: any, messageHistory: any[]): any[] {
   }
 
   // Add message received events
-  if (prospect.lastMessageReceivedAt) {
+  if (prospect.lastContactedByProspectAt) {
     timeline.push({
       type: 'MESSAGE_RECEIVED',
-      timestamp: prospect.lastMessageReceivedAt,
+      timestamp: prospect.lastContactedByProspectAt,
       message: 'Response received',
     });
   }

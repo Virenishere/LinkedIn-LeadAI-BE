@@ -229,6 +229,13 @@ model Prospect {
   inmailSubject             String?
   searchAutomationId        String?
   connectionAutomationId    String?
+  pausedAutomation          Boolean                @default(false)
+  followUpStage             String?                @default("NO_MESSAGE_SENT")
+  nextFollowUpAt            DateTime?
+  messageSequence           Int                    @default(0)
+  lastMessageSentAt         DateTime?
+  leadStatus                String?                @default("UNQUALIFIED")
+  reviewRequired            Boolean                @default(false)
   aiChats                   AIChat[]
   conversations             Conversation[]
   LinkedInMessageQueue      LinkedInMessageQueue[]
@@ -259,6 +266,10 @@ model Prospect {
   @@index([messagesGeneratedAt])
   @@index([inmailSent])
   @@index([inmailGeneratedAt])
+  @@index([pausedAutomation])
+  @@index([followUpStage])
+  @@index([nextFollowUpAt])
+  @@index([leadStatus])
 }
 
 model Campaign {

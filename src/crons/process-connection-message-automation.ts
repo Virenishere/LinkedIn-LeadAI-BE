@@ -71,22 +71,11 @@ async function processNewConnections() {
 
   // Find prospects that need Message 1:
   // 1. Connection accepted but no message sent yet
-  // 2. OR have AI message generated but sending failed (retry case)
   const newConnections = await prisma.prospect.findMany({
     where: {
-      OR: [
-        {
-          status: 'ACCEPTED_REQUEST',
-          messagesSentCount: 0,
-          connectionAcceptedAt: { not: null },
-        },
-        {
-          // Retry case: Has AI message but sending failed
-          aiGeneratedMessage: { not: null },
-          messagesSentCount: 0,
-          connectionAcceptedAt: { not: null },
-        },
-      ],
+      status: 'ACCEPTED_REQUEST',
+      messagesSentCount: 0,
+      connectionAcceptedAt: { not: null },
       hasReplied: false,
       pausedAutomation: false,
     },
