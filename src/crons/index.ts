@@ -62,6 +62,12 @@ import {
   getClosedProfileInmailStats,
 } from './process-closed-profile-inmail.js';
 
+// Step 9E: Rejected Connection → PAID InMail Router - NEW
+import {
+  startRejectedConnectionInmailRouter,
+  triggerRejectedConnectionInmailRouting,
+} from './process-rejected-connection-inmail.js';
+
 import {
   startAcceptedConnectionMessageCron,
   triggerAcceptedConnectionMessageProcessing,
@@ -97,6 +103,9 @@ export function startAllCronJobs() {
   // Step 9D: Closed Profile InMail (PAID credits) - NEW
   startClosedProfileInmailCron(); // Step 9D: InMail Sending for Closed Profiles (runs at 10:00 AM, 1:30 PM, 4:30 PM)
 
+  // Step 9E: Rejected Connection → PAID InMail Router - NEW
+  startRejectedConnectionInmailRouter(); // Step 9E: Routes rejected/failed connections to PAID InMail (runs daily at 11:00 AM)
+
   // Soul Scan Welcome Messages - ENABLED for NEW connections only (after cutoff date)
   startAcceptedConnectionMessageCron(); // Analyzes profile + sends Soul Scan message to newly accepted connections
 
@@ -114,6 +123,7 @@ export function startAllCronJobs() {
 
   console.log('✅ All cron jobs started');
   console.log('💰 Step 9D: Closed Profile InMail (PAID credits) is now ACTIVE');
+  console.log('🔄 Step 9E: Rejected Connection → PAID InMail Router is now ACTIVE');
   console.log(
     '🔮 Soul Scan Auto-Message is ENABLED for NEW connections only (after Jan 13, 2026 16:00 UTC)',
   );
@@ -158,6 +168,9 @@ export {
   startClosedProfileInmailCron,
   triggerClosedProfileInmail,
   getClosedProfileInmailStats,
+  // Step 9E: Rejected Connection → PAID InMail Router exports - NEW
+  startRejectedConnectionInmailRouter,
+  triggerRejectedConnectionInmailRouting,
   // Step 10: Daily Flow Assignment exports
   startDailyFlowAssignmentCron,
   triggerFlowAssignment,

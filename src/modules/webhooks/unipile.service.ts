@@ -64,6 +64,14 @@ class UnipileWebhookService {
           await this.handleConnectionAccepted(event);
           break;
 
+        case 'CONNECTION_REJECTED':
+        case 'connection.rejected':
+        case 'connection_rejected':  // ✅ Added underscore variant
+        case 'connection.declined':
+        case 'connection_declined':
+          await this.handleConnectionRejected(event);
+          break;
+
         case 'ACCOUNT_STATUS_CHANGED':
         case 'account.status':
         case 'account_status':  // ✅ Added underscore variant
@@ -89,7 +97,58 @@ class UnipileWebhookService {
         },
       });
 
-      return { success: true, eventId: webhookRecord.id };
+  /**
+   * Handle connection rejected/declined event
+   * Routes closed profiles to PAID InMail flow
+   */
+  private async handleConnectionRejected(event: UnipileWebhookEvent) {
+    console.log('[Webhook] Connection rejected event received');
+    
+    const connection = event.object;
+    const profileUrl = connection?.profile_url || connection?.linkedin_url || connection?.url;
+    const linkedInId = connection?.linkedin_id || connection?.urn_id || connection?.id;
+    
+    if (!profileUrl && !linkedInId) {
+      console.log('[Webhook] No profile URL or LinkedIn ID in connection rejected event, skipping');
+      return;
+    }
+
+    // Find the prospect
+    const prospect = await prisma.prospect.findFirst({
+      where: {
+        OR: [
+          ...(profileUrl ? [{ linkedInUrl: { contains: profileUrl } }] : []),
+          ...(linkedInId ? [{ linkedInId }] : []),
+        ],
+      },
+    });
+
+    if (!prospect) {
+      console.log(`[Webhook] Prospect not found for rejected connection: ${profileUrl || linkedInId}`);
+      return;
+    }
+
+    // Only route closed profiles to InMail (open profiles can get free InMail)
+    if (prospect.isOpenProfile) {
+      console.log(`[Webhook] ${prospect.fullName} is an open profile, skipping InMail routing (can use free InMail)`);
+      return;
+    }
+
+    // Update status to CONNECTION_REQUEST_FAILED
+    await prisma.prospect.update({
+      where: { id: prospect.id },
+      data: {
+        status: 'CONNECTION_REQUEST_FAILED',
+      },
+    });
+
+    console.log(`[Webhook] ✅ Marked ${prospect.fullName} as CONNECTION_REQUEST_FAILED (will be routed to PAID InMail)`);
+    
+    // Note: The cron job will pick this up and generate InMail content
+    // We don't generate it here to avoid blocking the webhook handler
+  }
+
+  return { success: true, eventId: webhookRecord.id };
     } catch (error: any) {
       console.error('Webhook processing error:', error);
 

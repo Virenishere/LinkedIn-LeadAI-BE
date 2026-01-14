@@ -492,12 +492,20 @@ async function processSingleConnectionRequest(
     // Step 7: Failure - Update status to CONNECTION_REQUEST_FAILED
     console.error(`[Cron] ❌ Failed to send connection request:`, error.message || error.detail);
     
+    // Only mark as failed if it's a closed profile (open profiles can use free InMail)
+    // Closed profiles will be automatically routed to PAID InMail by the cron job
+    const shouldRouteToInmail = !prospect.isOpenProfile;
+    
     await prisma.prospect.update({
       where: { id: prospect.id },
       data: {
         status: 'CONNECTION_REQUEST_FAILED',
       },
     });
+
+    if (shouldRouteToInmail) {
+      console.log(`[Cron] 📧 ${prospect.fullName} will be routed to PAID InMail (closed profile, connection failed)`);
+    }
 
     // Track daily stats - connection failed
     if (prospect.searchAutomationId) {
