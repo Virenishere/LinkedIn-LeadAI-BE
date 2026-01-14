@@ -533,7 +533,7 @@ class ConnectionService {
           connectionMessageAutomationService.handleConnectionAccepted({
             prospectId: prospect.id,
             tenantId,
-            linkedInAccountId: accountId,
+            linkedInAccountId: linkedInAccountId,
           }).catch((error: any) => {
             console.error(`[Step 5] Error triggering message automation for prospect ${prospect.id}:`, error.message);
           });

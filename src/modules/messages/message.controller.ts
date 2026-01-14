@@ -2,6 +2,97 @@ import { Request, Response } from 'express';
 import { messagesService } from './message.service.js';
 import { AuthRequest } from '../../middlewares/auth.middleware.js';
 import { prisma } from '../../db/prisma/client.js';
+
+/**
+ * Helper function to find conversation_id for a LinkedIn profile
+ */
+async function findConversationIdForProfile(tenantId: string, linkedInIdentifier: string): Promise<string | null> {
+  if (!linkedInIdentifier) return null;
+
+  try {
+    // Search webhooks for conversations with this profile
+    const webhooks = await prisma.webhookEvent.findMany({
+      where: {
+        source: 'UNIPILE',
+        type: {
+          in: [
+            'message.received',
+            'MESSAGE_RECEIVED',
+            'message.sent',
+            'MESSAGE_SENT',
+            'conversation.created',
+            'CONVERSATION_CREATED',
+          ],
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 500,
+    });
+
+    const matchingWebhook = webhooks.find((w: any) => {
+      const payload = w.payload as any;
+      const object = payload?.object || payload?.data || payload;
+      
+      return (
+        payload?.attendees?.some((a: any) => 
+          a?.attendee_provider_id === linkedInIdentifier || 
+          a?.attendee_id === linkedInIdentifier ||
+          a?.id === linkedInIdentifier
+        ) ||
+        object?.attendees?.some((a: any) => 
+          a?.attendee_provider_id === linkedInIdentifier || 
+          a?.attendee_id === linkedInIdentifier ||
+          a?.id === linkedInIdentifier
+        ) ||
+        object?.sender?.id === linkedInIdentifier ||
+        object?.sender?.provider_id === linkedInIdentifier ||
+        payload?.sender?.id === linkedInIdentifier ||
+        object?.receiver?.id === linkedInIdentifier ||
+        payload?.receiver?.id === linkedInIdentifier
+      );
+    });
+
+    if (matchingWebhook) {
+      const payload = matchingWebhook.payload as any;
+      const object = payload?.object || payload?.data || payload;
+      
+      return (
+        object?.conversation_id || 
+        payload?.conversation_id ||
+        object?.chat_id ||
+        payload?.chat_id ||
+        object?.thread_id ||
+        payload?.thread_id
+      );
+    }
+
+    // Try database lookup
+    const prospect = await prisma.prospect.findFirst({
+      where: {
+        tenantId,
+        OR: [
+          { linkedInId: linkedInIdentifier },
+          { linkedInUrl: { contains: linkedInIdentifier } },
+        ],
+      },
+      include: {
+        conversations: {
+          take: 1,
+          orderBy: { updatedAt: 'desc' },
+        },
+      },
+    });
+
+    if (prospect?.conversations?.[0]?.unipileThreadId) {
+      return prospect.conversations[0].unipileThreadId;
+    }
+
+    return null;
+  } catch (error) {
+    console.error('[findConversationIdForProfile] Error:', error);
+    return null;
+  }
+}
 /**
  * POST /api/v1/messages/send
  * Send a message to a LinkedIn conversation
@@ -60,7 +151,7 @@ export async function sendMessage(req: Request, res: Response) {
         }
 
         // Find conversation_id from webhooks or database
-        const conversationId = await findConversationIdForProfile(tenantId, linkedInId || profileUrl);
+        const conversationId = await findConversationIdForProfile(tenantId, linkedInId || profileUrl || '');
         
         if (conversationId) {
           finalMessageId = conversationId;

@@ -408,6 +408,7 @@ export class ConnectionMessageAutomationService {
       const prompt = profileAnalysisPrompt({
         firstName: prospect.firstName || '',
         lastName: prospect.lastName || '',
+        fullName: prospect.fullName || '',
         headline: prospect.headline || '',
         summary: prospect.summary || '',
         company: prospect.company || '',

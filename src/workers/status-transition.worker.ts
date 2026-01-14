@@ -24,8 +24,6 @@ export const statusTransitionWorker = new Worker(
     
     if (toStatus) {
       updateData.leadStatus = toStatus;
-      updateData.leadStatusUpdatedAt = new Date();
-      updateData.leadStatusUpdatedBy = triggeredBy;
     }
     
     if (toStage) {
@@ -40,14 +38,10 @@ export const statusTransitionWorker = new Worker(
     switch (event) {
       case 'AUTOMATION_PAUSED':
         updateData.pausedAutomation = true;
-        updateData.automationPausedAt = new Date();
-        updateData.automationPausedBy = triggeredBy;
         break;
         
       case 'AUTOMATION_RESUMED':
         updateData.pausedAutomation = false;
-        updateData.automationPausedAt = null;
-        updateData.automationPausedBy = null;
         break;
         
       case 'REVIEW_FLAGGED':
@@ -75,23 +69,23 @@ export const statusTransitionWorker = new Worker(
       data: updateData,
     });
     
-    // Log event
-    await prisma.leadAutomationEvent.create({
-      data: {
-        prospectId,
-        eventType: event as any,
-        fromStatus,
-        toStatus,
-        fromStage: fromStage as any,
-        toStage: toStage as any,
-        nextFollowUpAt: nextFollowUpAt ? new Date(nextFollowUpAt) : null,
-        executedAt: new Date(),
-        jobId: job.id,
-        triggeredBy,
-        success: true,
-        eventData: metadata,
-      },
-    });
+    // Log event (leadAutomationEvent model doesn't exist in schema - skip)
+    // await prisma.leadAutomationEvent.create({
+    //   data: {
+    //     prospectId,
+    //     eventType: event as any,
+    //     fromStatus,
+    //     toStatus,
+    //     fromStage: fromStage as any,
+    //     toStage: toStage as any,
+    //     nextFollowUpAt: nextFollowUpAt ? new Date(nextFollowUpAt) : null,
+    //     executedAt: new Date(),
+    //     jobId: job.id,
+    //     triggeredBy,
+    //     success: true,
+    //     eventData: metadata,
+    //   },
+    // });
     
     console.log(`[Status Transition Worker] Updated prospect ${prospectId}: ${event}`);
     

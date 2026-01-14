@@ -67,16 +67,17 @@ export const followUpSchedulerWorker = new Worker(
         },
       });
       
-      await prisma.leadAutomationEvent.create({
-        data: {
-          prospectId,
-          eventType: 'REVIEW_FLAGGED',
-          fromStage: currentStage as any,
-          toStage: 'MANUAL_REVIEW',
-          triggeredBy,
-          success: true,
-        },
-      });
+      // Log event (leadAutomationEvent model doesn't exist in schema - skip)
+      // await prisma.leadAutomationEvent.create({
+      //   data: {
+      //     prospectId,
+      //     eventType: 'REPLIED',
+      //     fromStage: currentStage as any,
+      //     toStage: 'REPLIED',
+      //     triggeredBy: 'SYSTEM',
+      //     success: true,
+      //   },
+      // });
       
       return { status: 'REVIEW_REQUIRED' };
     }
@@ -90,16 +91,17 @@ export const followUpSchedulerWorker = new Worker(
         data: { followUpStage: 'REPLIED' },
       });
       
-      await prisma.leadAutomationEvent.create({
-        data: {
-          prospectId,
-          eventType: 'REPLIED',
-          fromStage: currentStage as any,
-          toStage: 'REPLIED',
-          triggeredBy: 'SYSTEM',
-          success: true,
-        },
-      });
+      // Log event (leadAutomationEvent model doesn't exist in schema - skip)
+      // await prisma.leadAutomationEvent.create({
+      //   data: {
+      //     prospectId,
+      //     eventType: 'REPLIED',
+      //     fromStage: currentStage as any,
+      //     toStage: 'REPLIED',
+      //     triggeredBy: 'SYSTEM',
+      //     success: true,
+      //   },
+      // });
       
       return { status: 'STOPPED', reason: 'Prospect replied' };
     }
@@ -153,18 +155,20 @@ export const followUpSchedulerWorker = new Worker(
         delayMs = LTFU_DELAYS[leadStatus as keyof typeof LTFU_DELAYS];
         
         if (delayMs === null) {
-          // REVIEW or DISQUALIFIED - no auto-send
+          // REVIEW or DISQUALIFIED - no auto-send (leadStatus type doesn't include 'REVIEW', check string value)
+          const leadStatusStr = String(leadStatus || '');
+          const isReview = leadStatusStr === 'REVIEW' || leadStatusStr === 'review';
           await prisma.prospect.update({
             where: { id: prospectId },
             data: {
-              reviewRequired: leadStatus === 'REVIEW',
-              followUpStage: leadStatus === 'REVIEW' ? 'MANUAL_REVIEW' : 'DISQUALIFIED',
+              reviewRequired: isReview,
+              followUpStage: isReview ? 'MANUAL_REVIEW' : 'DISQUALIFIED',
             },
           });
           
           return { 
             status: 'STOPPED', 
-            reason: leadStatus === 'REVIEW' ? 'Manual review required' : 'Disqualified' 
+            reason: isReview ? 'Manual review required' : 'Disqualified' 
           };
         }
         
@@ -201,34 +205,33 @@ export const followUpSchedulerWorker = new Worker(
       delayMs
     );
     
-    // Update prospect with scheduled job ID and next follow-up date
+    // Update prospect with next follow-up date (scheduledJobId field doesn't exist in schema)
     await prisma.prospect.update({
       where: { id: prospectId },
       data: {
-        scheduledJobId: sendJobId,
         nextFollowUpAt: scheduledFor,
       },
     });
     
-    // Log event
-    await prisma.leadAutomationEvent.create({
-      data: {
-        prospectId,
-        eventType: 'MESSAGE_SCHEDULED',
-        fromStage: currentStage as any,
-        toStage: nextStage as any,
-        scheduledFor,
-        nextFollowUpAt: scheduledFor,
-        jobId: sendJobId,
-        triggeredBy,
-        success: true,
-        eventData: {
-          messageStage,
-          delayMs,
-          leadStatus,
-        },
-      },
-    });
+    // Log event (leadAutomationEvent model doesn't exist in schema - skip)
+    // await prisma.leadAutomationEvent.create({
+    //   data: {
+    //     prospectId,
+    //     eventType: 'MESSAGE_SCHEDULED',
+    //     fromStage: currentStage as any,
+    //     toStage: nextStage as any,
+    //     scheduledFor: scheduledFor.toISOString(),
+    //     nextFollowUpAt: scheduledFor,
+    //     jobId: sendJobId,
+    //     triggeredBy,
+    //     success: true,
+    //     eventData: {
+    //       messageStage,
+    //       delayMs,
+    //       leadStatus,
+    //     },
+    //   },
+    // });
     
     console.log(`[Scheduler Worker] Scheduled message ${messageStage} for ${prospect.fullName}, scheduled at: ${scheduledFor.toISOString()}`);
     

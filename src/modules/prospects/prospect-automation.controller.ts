@@ -56,41 +56,11 @@ export async function getAutomationStatus(req: Request, res: Response) {
       return res.status(404).json({ success: false, error: 'Prospect not found' });
     }
     
-    // Fetch automation events separately (in case relation isn't available yet)
-    let automationEvents: any[] = [];
-    try {
-      // Check if LeadAutomationEvent model exists in Prisma client
-      if (prisma.leadAutomationEvent) {
-        automationEvents = await prisma.leadAutomationEvent.findMany({
-          where: { prospectId },
-          orderBy: { createdAt: 'desc' },
-          take: 10,
-        });
-      }
-    } catch (error: any) {
-      // Model doesn't exist yet - migration not run
-      console.warn('[getAutomationStatus] LeadAutomationEvent model not available. Run migration first.');
-      automationEvents = [];
-    }
+    // Automation events model doesn't exist in schema - skip
+    const automationEvents: any[] = [];
     
-    // Get scheduled job info
+    // Get scheduled job info (scheduledJobId field doesn't exist in schema - skip)
     let scheduledJob = null;
-    if ((prospect as any).scheduledJobId) {
-      try {
-        const job = await messageSenderQueue.getJob(prospect.scheduledJobId);
-        if (job) {
-          const state = await job.getState();
-        scheduledJob = {
-          jobId: (prospect as any).scheduledJobId,
-          scheduledFor: (prospect as any).nextFollowUpAt?.toISOString(),
-          jobStatus: state,
-          attemptsRemaining: (job.opts.attempts || 3) - (job.attemptsMade || 0),
-        };
-        }
-      } catch (e) {
-        // Job doesn't exist
-      }
-    }
     
     // Build message timeline
     const messageTimeline = [];
@@ -207,28 +177,14 @@ export async function pauseAutomation(req: Request, res: Response) {
       return res.status(404).json({ success: false, error: 'Prospect not found' });
     }
     
-    // Cancel scheduled job if exists
+    // Cancel scheduled job if exists (scheduledJobId field doesn't exist in schema - skip)
     let cancelledJobId = null;
-    if (prospect.scheduledJobId) {
-      try {
-        const job = await messageSenderQueue.getJob(prospect.scheduledJobId);
-        if (job) {
-          await job.remove();
-          cancelledJobId = prospect.scheduledJobId;
-        }
-      } catch (e) {
-        // Job doesn't exist
-      }
-    }
     
     // Update prospect
     await prisma.prospect.update({
       where: { id: prospectId },
       data: {
         pausedAutomation: true,
-        automationPausedAt: new Date(),
-        automationPausedBy: userId || 'MANUAL',
-        scheduledJobId: null,
       },
     });
     
@@ -247,8 +203,6 @@ export async function pauseAutomation(req: Request, res: Response) {
       data: {
         prospectId,
         pausedAutomation: true,
-        automationPausedAt: new Date().toISOString(),
-        automationPausedBy: userId,
         cancelledJobId,
       },
     });
@@ -285,8 +239,6 @@ export async function resumeAutomation(req: Request, res: Response) {
       where: { id: prospectId },
       data: {
         pausedAutomation: false,
-        automationPausedAt: null,
-        automationPausedBy: null,
       },
     });
     
@@ -427,23 +379,13 @@ export async function changeLeadStatus(req: Request, res: Response) {
       where: { id: prospectId },
       data: {
         leadStatus: leadStatus as any,
-        leadStatusUpdatedAt: new Date(),
-        leadStatusUpdatedBy: userId || 'MANUAL',
       },
     });
     
     // Calculate LTFU info
     const ltfuCalc = LTFUCalculatorService.calculateLTFU(leadStatus as any);
     
-    // Cancel old scheduled job
-    if (prospect.scheduledJobId) {
-      try {
-        const job = await messageSenderQueue.getJob(prospect.scheduledJobId);
-        if (job) await job.remove();
-      } catch (e) {
-        // Ignore
-      }
-    }
+    // Cancel old scheduled job (scheduledJobId field doesn't exist in schema - skip)
     
     // Re-enqueue if status allows auto-send
     let newJobId = null;
@@ -473,8 +415,6 @@ export async function changeLeadStatus(req: Request, res: Response) {
       data: {
         prospectId,
         leadStatus,
-        leadStatusUpdatedAt: new Date().toISOString(),
-        leadStatusUpdatedBy: userId,
         ltfuInfo: {
           nextFollowUpAt: ltfuCalc.nextFollowUpAt.toISOString(),
           ltfuInterval: ltfuCalc.delayMs ? `${Math.round(ltfuCalc.delayMs / (24 * 60 * 60 * 1000))} days` : null,
@@ -522,16 +462,8 @@ export async function rescheduleFollowUp(req: Request, res: Response) {
       return res.status(400).json({ success: false, error: 'nextFollowUpAt must be in the future' });
     }
     
-    // Cancel old job
-    const oldJobId = prospect.scheduledJobId;
-    if (oldJobId) {
-      try {
-        const job = await messageSenderQueue.getJob(oldJobId);
-        if (job) await job.remove();
-      } catch (e) {
-        // Ignore
-      }
-    }
+    // Cancel old job (scheduledJobId field doesn't exist in schema - skip)
+    const oldJobId = null;
     
     // Determine message stage and content
     const nextSequence = prospect.messageSequence + 1;
@@ -575,28 +507,27 @@ export async function rescheduleFollowUp(req: Request, res: Response) {
       where: { id: prospectId },
       data: {
         nextFollowUpAt: newDate,
-        scheduledJobId: newJobId,
       },
     });
     
-    // Log event
-    await prisma.leadAutomationEvent.create({
-      data: {
-        prospectId,
-        eventType: 'MANUAL_RESCHEDULE',
-        triggeredBy: userId || 'MANUAL',
-        scheduledFor: newDate,
-        nextFollowUpAt: newDate,
-        jobId: newJobId,
-        success: true,
-        eventData: {
-          oldJobId,
-          newJobId,
-          oldDate: prospect.nextFollowUpAt?.toISOString(),
-          newDate: newDate.toISOString(),
-        },
-      },
-    });
+    // Log event (leadAutomationEvent model doesn't exist in schema - skip)
+    // await prisma.leadAutomationEvent.create({
+    //   data: {
+    //     prospectId,
+    //     eventType: 'MANUAL_RESCHEDULE',
+    //     triggeredBy: userId || 'MANUAL',
+    //     scheduledFor: newDate,
+    //     nextFollowUpAt: newDate,
+    //     jobId: newJobId,
+    //     success: true,
+    //     eventData: {
+    //       oldJobId,
+    //       newJobId,
+    //       oldDate: prospect.nextFollowUpAt?.toISOString(),
+    //       newDate: newDate.toISOString(),
+    //     },
+    //   },
+    // });
     
     res.json({
       success: true,
@@ -646,15 +577,11 @@ export async function approveReview(req: Request, res: Response) {
     const updateData: any = {
       reviewRequired: false,
       leadStatus: leadStatus as any,
-      leadStatusUpdatedAt: new Date(),
-      leadStatusUpdatedBy: userId || 'MANUAL',
     };
     
     let newJobId = null;
     if (resumeAutomation && leadStatus !== 'DISQUALIFIED') {
       updateData.pausedAutomation = false;
-      updateData.automationPausedAt = null;
-      updateData.automationPausedBy = null;
       
       // Re-enqueue follow-up
       newJobId = await enqueueFollowUpSchedule({

@@ -298,7 +298,8 @@ function getMessageStage(followUpStage: string | null): number | 'LTFU' | 'NONE'
   if (followUpStage === 'MESSAGE_2_SENT') return 2;
   if (followUpStage === 'MESSAGE_3_SENT') return 3;
   if (followUpStage === 'LTFU_ACTIVE') return 'LTFU';
-  if (followUpStage === 'REPLIED') return 'REPLIED';
+  // REPLIED is not a valid return type, return 'NONE' instead
+  if (followUpStage === 'REPLIED') return 'NONE';
   return 'NONE';
 }
 

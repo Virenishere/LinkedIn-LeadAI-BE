@@ -123,7 +123,6 @@ export async function triggerLTFUForProspect(prospectId: string, tenantId: strin
     where: { id: prospectId },
     data: {
       leadStatus: leadStatus as any,
-      leadStatusUpdatedAt: new Date(),
     },
   });
   

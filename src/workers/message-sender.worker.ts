@@ -159,10 +159,7 @@ export const messageSenderWorker = new Worker(
           lastMessageAt: new Date(),
           messagesSentCount: { increment: 1 },
           totalMessageCount: { increment: 1 },
-          failedAttempts: 0, // Reset on success
-          lastFailureReason: null,
           leadStatus: nextLeadStatus as any,
-          scheduledJobId: null, // Clear scheduled job
           // Update sent flags
           ...(messageStage === 1 && { sentFirstMessage: true, firstMessageSentAt: new Date() }),
           ...(messageStage === 2 && { sentSecondMessage: true, secondMessageSentAt: new Date() }),
@@ -170,23 +167,8 @@ export const messageSenderWorker = new Worker(
         },
       });
       
-      // Log success event
-      await prisma.leadAutomationEvent.create({
-        data: {
-          prospectId,
-          eventType: 'MESSAGE_SENT',
-          fromStage: prospect.followUpStage as any,
-          toStage: nextStage as any,
-          executedAt: new Date(),
-          jobId: job.id,
-          triggeredBy,
-          success: true,
-          eventData: {
-            messageStage,
-            messageId: result.messageId,
-          },
-        },
-      });
+      // Log success event (leadAutomationEvent model doesn't exist in schema - skip)
+      // await prisma.leadAutomationEvent.create({ ... });
       
       // If not in review state, schedule next follow-up
       if (nextStage !== 'MANUAL_REVIEW') {
@@ -211,35 +193,34 @@ export const messageSenderWorker = new Worker(
     } catch (error: any) {
       console.error(`[Message Sender Worker] Failed to send message ${messageStage} to ${prospect.fullName}:`, error.message);
       
-      // Increment failure count
-      const failedAttempts = prospect.failedAttempts + 1;
+      // Increment failure count (failedAttempts field doesn't exist in schema - skip)
+      // const failedAttempts = prospect.failedAttempts + 1;
       
-      await prisma.prospect.update({
-        where: { id: prospectId },
-        data: {
-          failedAttempts,
-          lastFailureReason: error.message,
-        },
-      });
+      // Update prospect (lastFailureReason field doesn't exist in schema - skip)
+      // await prisma.prospect.update({
+      //   where: { id: prospectId },
+      //   data: {
+      //     lastFailureReason: error.message,
+      //   },
+      // });
       
-      // Log failure event
-      await prisma.leadAutomationEvent.create({
-        data: {
-          prospectId,
-          eventType: 'MESSAGE_FAILED',
-          fromStage: prospect.followUpStage as any,
-          executedAt: new Date(),
-          jobId: job.id,
-          triggeredBy,
-          success: false,
-          errorMessage: error.message,
-          retryCount: job.attemptsMade,
-          eventData: {
-            messageStage,
-            failedAttempts,
-          },
-        },
-      });
+      // Log failure event (leadAutomationEvent model doesn't exist in schema - skip)
+      // await prisma.leadAutomationEvent.create({
+      //   data: {
+      //     prospectId,
+      //     eventType: 'MESSAGE_FAILED',
+      //     fromStage: prospect.followUpStage as any,
+      //     executedAt: new Date(),
+      //     jobId: job.id,
+      //     triggeredBy,
+      //     success: false,
+      //     errorMessage: error.message,
+      //     retryCount: job.attemptsMade,
+      //     eventData: {
+      //       messageStage,
+      //     },
+      //   },
+      // });
       
       // Re-throw to trigger BullMQ retry
       throw error;
