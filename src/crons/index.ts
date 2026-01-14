@@ -1,5 +1,5 @@
 /**
- * Cron Jobs Registry
+ * Cron Jobs Registry - UPDATED
  * Initialize all scheduled tasks
  */
 
@@ -9,14 +9,20 @@ import { startUsageLimitsCron } from './update-usage-limits.js';
 import { startResetDailyLimitsCron } from './reset-daily-limits.js';
 import { startSalesNavScrapingCron } from './process-sales-nav-scraping.js';
 import { startEnrichAcceptedConnectionsCron } from './enrich-accepted-connections.js';
-import { startAIProfileAnalysisCron, triggerProfileAnalysis, analyzeProspectById, getProspectsPendingAnalysis } from './process-ai-profile-analysis.js';
-import { 
-  startAIMessageGenerationCron, 
-  triggerMessageGeneration, 
+import {
+  startAIProfileAnalysisCron,
+  triggerProfileAnalysis,
+  analyzeProspectById,
+  getProspectsPendingAnalysis,
+} from './process-ai-profile-analysis.js';
+import {
+  startAIMessageGenerationCron,
+  triggerMessageGeneration,
   generateMessagesForProspect,
   getProspectsPendingMessageGeneration,
   getProspectsReadyToSend,
 } from './process-ai-message-generation.js';
+
 import {
   startMessageSendingCron,
   triggerMessageSending,
@@ -31,7 +37,7 @@ import {
   getFlowAssignmentHistory,
 } from './process-daily-flow-assignment.js';
 
-// Step 9: InMail cron imports
+// Step 9: InMail cron imports (Open Profiles - FREE credits)
 import {
   startInmailGenerationCron,
   triggerInmailGeneration,
@@ -48,6 +54,14 @@ import {
   processFollowUpInmail,
   getFollowUpStats,
 } from './process-inmail-followup.js';
+
+// Step 9D: Closed Profile InMail (PAID credits) - NEW
+import {
+  startClosedProfileInmailCron,
+  triggerClosedProfileInmail,
+  getClosedProfileInmailStats,
+} from './process-closed-profile-inmail.js';
+
 import {
   startAcceptedConnectionMessageCron,
   triggerAcceptedConnectionMessageProcessing,
@@ -62,7 +76,7 @@ export function startAllCronJobs() {
 
   // Step 10: Daily Flow Assignment - MUST RUN FIRST to queue prospects for the day
   startDailyFlowAssignmentCron(); // Step 10: Flow Manager (runs at 7:00 AM - assigns daily flows)
-  
+
   startConnectionSyncCron(); // Step 5: Sync accepted connections (runs every 2-4 hours)
   startWebhookCleanupCron();
   startUsageLimitsCron();
@@ -72,30 +86,36 @@ export function startAllCronJobs() {
   startAIProfileAnalysisCron(); // Step 6: AI Profile Analysis (runs every 15 minutes)
   startAIMessageGenerationCron(); // Step 7: AI Message Generation (runs at 9:00 AM and 5:30 PM)
   startMessageSendingCron(); // Step 8: Message Sending (runs at 9:30 AM, 1:00 PM, 4:30 PM + every 30 mins)
-  
-  // Step 9: InMail crons
-  startInmailGenerationCron(); // Step 9A: InMail Generation (runs at 9:30 AM and 6:00 PM)
-  startInmailSendingCron(); // Step 9B: InMail Sending (runs every 2 hours during business hours)
+
+  // Step 9: InMail crons (Open Profiles - FREE InMail credits)
+  startInmailGenerationCron(); // Step 9A: InMail Generation for Open Profiles (runs at 9:30 AM and 6:00 PM)
+  startInmailSendingCron(); // Step 9B: InMail Sending for Open Profiles (runs every 2 hours during business hours)
   startInmailFollowUpCron(); // Step 9C: InMail Follow-up (runs daily at 10:00 AM)
+
+  // Step 9D: Closed Profile InMail (PAID credits) - NEW
+  startClosedProfileInmailCron(); // Step 9D: InMail Sending for Closed Profiles (runs at 10:00 AM, 1:30 PM, 4:30 PM)
 
   // Soul Scan Welcome Messages - ENABLED for NEW connections only (after cutoff date)
   startAcceptedConnectionMessageCron(); // Analyzes profile + sends Soul Scan message to newly accepted connections
 
   // Automation Lifecycle Monitor - Recovery cron for stuck jobs
   startAutomationMonitorCron(); // Runs every 15 minutes
-  
+
   // Automation Trigger - Auto-start automation for ready prospects
   startAutomationTriggerCron(); // Runs every hour
 
   console.log('✅ All cron jobs started');
-  console.log('🔮 Soul Scan Auto-Message is ENABLED for NEW connections only (after Jan 13, 2026 16:00 UTC)');
+  console.log('💰 Step 9D: Closed Profile InMail (PAID credits) is now ACTIVE');
+  console.log(
+    '🔮 Soul Scan Auto-Message is ENABLED for NEW connections only (after Jan 13, 2026 16:00 UTC)',
+  );
 }
 
-export { 
+export {
   startConnectionSyncCron,
   triggerConnectionSync, // Step 5: Manual trigger for connection sync
-  startWebhookCleanupCron, 
-  startUsageLimitsCron, 
+  startWebhookCleanupCron,
+  startUsageLimitsCron,
   startResetDailyLimitsCron,
   startSalesNavScrapingCron,
   startEnrichAcceptedConnectionsCron,
@@ -115,7 +135,7 @@ export {
   triggerMessageSending,
   getMessageSendingStats,
   getProspectsPendingMessages,
-  // Step 9: InMail exports
+  // Step 9: InMail exports (Open Profiles - FREE)
   startInmailGenerationCron,
   triggerInmailGeneration,
   getInmailGenerationStats,
@@ -126,6 +146,10 @@ export {
   triggerInmailFollowUpCheck,
   processFollowUpInmail,
   getFollowUpStats,
+  // Step 9D: Closed Profile InMail exports (PAID) - NEW
+  startClosedProfileInmailCron,
+  triggerClosedProfileInmail,
+  getClosedProfileInmailStats,
   // Step 10: Daily Flow Assignment exports
   startDailyFlowAssignmentCron,
   triggerFlowAssignment,
