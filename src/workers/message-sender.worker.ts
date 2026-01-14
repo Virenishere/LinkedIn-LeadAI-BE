@@ -3,7 +3,7 @@ import { redisConnection } from '../config/redis.js';
 import { prisma } from '../db/prisma/client.js';
 import { SendMessageJobData } from '../queues/message-sender.queue.js';
 import { enqueueFollowUpSchedule } from '../queues/follow-up-scheduler.queue.js';
-import { linkedInBrowserMessengerService } from '../modules/linkedin/linkedin-browser-messenger.service.js';
+import { messagesService } from '../modules/messages/message.service.js';
 
 /**
  * Get human-like delay between messages (1-3 minutes)
@@ -75,18 +75,55 @@ export const messageSenderWorker = new Worker(
     }
     
     try {
-      // Call send-browser service directly (better than HTTP call for internal use)
-      // This bypasses auth middleware and directly uses the service
-      const result = await linkedInBrowserMessengerService.sendMessage({
-        tenantId,
-        linkedInAccountId: linkedInAccountId,
-        profileUrl,
-        message: messageContent,
-      });
+      // Find conversation_id for this prospect
+      let conversationId = prospect.chatId;
       
-      if (!result.success) {
-        throw new Error('Send failed');
+      if (!conversationId) {
+        // Try to find from webhooks
+        const webhooks = await prisma.webhookEvent.findMany({
+          where: {
+            source: 'UNIPILE',
+            type: {
+              in: ['message.received', 'MESSAGE_RECEIVED', 'message.sent', 'MESSAGE_SENT', 'conversation.created', 'CONVERSATION_CREATED'],
+            },
+          },
+          orderBy: { createdAt: 'desc' },
+          take: 500,
+        });
+
+        for (const webhook of webhooks) {
+          const payload = webhook.payload as any;
+          const object = payload?.object || payload?.data || payload;
+          const attendees = object?.attendees || payload?.attendees || [];
+          
+          const matches = attendees.some((a: any) => 
+            a?.attendee_provider_id === prospect.linkedInId ||
+            a?.attendee_id === prospect.linkedInId ||
+            a?.id === prospect.linkedInId ||
+            (prospect.linkedInUrl && a?.attendee_profile_url?.includes(prospect.linkedInUrl))
+          );
+
+          if (matches) {
+            conversationId = object?.conversation_id || 
+                            payload?.conversation_id ||
+                            object?.chat_id ||
+                            payload?.chat_id;
+            if (conversationId) break;
+          }
+        }
       }
+
+      if (!conversationId) {
+        throw new Error(`No conversation_id found for prospect ${prospectId}. Cannot send message.`);
+      }
+
+      // Use simple send message API
+      console.log(`[Message Sender Worker] Sending message via /api/v1/messages/send API...`);
+      await messagesService.sendMessage({
+        messageId: conversationId,
+        message: messageContent,
+        tenantId,
+      });
       
       console.log(`[Message Sender Worker] Message ${messageStage} sent successfully to: ${prospect.fullName}`);
       

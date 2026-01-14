@@ -1,6 +1,5 @@
 import { prisma } from '../db/prisma/client.js';
 import { messagesService } from '../modules/messages/message.service.js';
-import { linkedInBrowserMessengerService } from '../modules/linkedin/linkedin-browser-messenger.service.js';
 import { openai, aiConfig } from '../config/openai.js';
 import { profileAnalysisPrompt } from '../modules/ai/prompts/profile-analysis.js';
 import { LTFUCalculatorService, type LeadStatus } from './ltfu-calculator.service.js';
@@ -69,14 +68,46 @@ export class ConnectionMessageAutomationService {
     console.log(`[Message Automation] Generating AI message...`);
     const aiMessage = await this.generateAIMessage(prospect, profileAnalysis);
 
-    // Step 3: Send Message 1 using browser automation (for first-time messages)
-    // For first messages, we use browser automation since conversation_id might not exist yet
+    // Step 3: Find conversation_id and send Message 1 using simple send API
     try {
-      console.log(`[Message Automation] Sending Message 1 via browser automation...`);
+      console.log(`[Message Automation] Finding conversation_id and sending Message 1...`);
       
-      if (!prospect.linkedInUrl) {
-        console.error(`[Message Automation] No LinkedIn URL found for prospect ${data.prospectId}`);
-        // Store message for later retry
+      // Find conversation_id from webhooks or prospect data
+      const conversationId = await this.findConversationId(
+        data.tenantId,
+        prospect.linkedInId || prospect.linkedInUrl || prospect.attendeeId
+      );
+
+      // If no conversation_id found, try to get it from chatId or create conversation
+      let finalConversationId = conversationId || prospect.chatId;
+      
+      if (!finalConversationId) {
+        // Try to find from recent webhook events
+        const recentWebhook = await prisma.webhookEvent.findFirst({
+          where: {
+            source: 'UNIPILE',
+            type: {
+              in: ['CONNECTION_ACCEPTED', 'connection.accepted', 'new_relation'],
+            },
+            payload: {
+              path: ['object', 'linkedin_id'],
+              equals: prospect.linkedInId,
+            },
+          },
+          orderBy: { createdAt: 'desc' },
+        });
+
+        if (recentWebhook) {
+          const payload = recentWebhook.payload as any;
+          finalConversationId = payload?.object?.conversation_id || 
+                               payload?.object?.chat_id || 
+                               payload?.conversation_id;
+        }
+      }
+
+      if (!finalConversationId) {
+        console.warn(`[Message Automation] No conversation_id found, will retry later`);
+        // Store the message for later sending
         await prisma.prospect.update({
           where: { id: data.prospectId },
           data: {
@@ -84,23 +115,18 @@ export class ConnectionMessageAutomationService {
             profileAnalysis: profileAnalysis as any,
           },
         });
-        return { success: false, reason: 'No LinkedIn URL found', retry: true };
+        return { success: false, reason: 'No conversation_id found', retry: true };
       }
 
-      // Use browser messenger for first-time messages
-      console.log(`[Message Automation] Calling browser messenger service...`);
-      const sendResult = await linkedInBrowserMessengerService.sendMessage({
-        tenantId: data.tenantId,
-        linkedInAccountId: data.linkedInAccountId,
-        profileUrl: prospect.linkedInUrl,
+      // Use simple send message API
+      console.log(`[Message Automation] Sending Message 1 via /api/v1/messages/send API...`);
+      await messagesService.sendMessage({
+        messageId: finalConversationId,
         message: aiMessage,
+        tenantId: data.tenantId,
       });
 
-      if (!sendResult.success) {
-        throw new Error(`Browser messenger returned failure: ${sendResult.messageId || 'Unknown error'}`);
-      }
-
-      console.log(`[Message Automation] ✅ Message 1 sent via browser automation`);
+      console.log(`[Message Automation] ✅ Message 1 sent via send API`);
 
       // Step 5: Update prospect and schedule Message 2 (after 3 days)
       const message2Date = new Date();
@@ -299,18 +325,32 @@ export class ConnectionMessageAutomationService {
     );
 
     // Find conversation_id
-    const conversationId = await this.findConversationId(
+    let conversationId = await this.findConversationId(
       data.tenantId,
-      prospect.linkedInId || prospect.linkedInUrl
+      prospect.linkedInId || prospect.linkedInUrl || prospect.attendeeId
     );
+
+    // Fallback to prospect's stored chatId
+    if (!conversationId && prospect.chatId) {
+      conversationId = prospect.chatId;
+      console.log(`[Message Automation] Using stored chatId: ${conversationId}`);
+    }
 
     if (!conversationId) {
       console.warn(`[Message Automation] No conversation_id found for follow-up`);
-      return { success: false, reason: 'No conversation_id found' };
+      // Store message for retry
+      await prisma.prospect.update({
+        where: { id: data.prospectId },
+        data: {
+          aiGeneratedMessage: followUpMessage,
+        },
+      }).catch(() => {});
+      return { success: false, reason: 'No conversation_id found', retry: true };
     }
 
-    // Send follow-up message
+    // Send follow-up message using simple send API
     try {
+      console.log(`[Message Automation] Sending follow-up via /api/v1/messages/send API...`);
       await messagesService.sendMessage({
         messageId: conversationId,
         message: followUpMessage,
@@ -561,13 +601,14 @@ Generate the message:`;
 
   /**
    * Find conversation_id for a prospect
+   * Tries multiple methods to find the conversation_id
    */
   private async findConversationId(tenantId: string, linkedInIdentifier: string | null | undefined): Promise<string | null> {
     if (!linkedInIdentifier) return null;
 
     try {
-      // Try to find from webhook events
-      const webhooks = await prisma.webhookEvent.findMany({
+      // Method 1: Try to find from webhook events (message events)
+      const messageWebhooks = await prisma.webhookEvent.findMany({
         where: {
           source: 'UNIPILE',
           type: {
@@ -578,7 +619,7 @@ Generate the message:`;
         take: 500,
       });
 
-      for (const webhook of webhooks) {
+      for (const webhook of messageWebhooks) {
         const payload = webhook.payload as any;
         const object = payload?.object || payload?.data || payload;
         
@@ -587,17 +628,76 @@ Generate the message:`;
         const matches = attendees.some((a: any) => 
           a?.attendee_provider_id === linkedInIdentifier ||
           a?.attendee_id === linkedInIdentifier ||
-          a?.id === linkedInIdentifier
+          a?.id === linkedInIdentifier ||
+          (linkedInIdentifier.includes('/in/') && a?.attendee_profile_url?.includes(linkedInIdentifier))
         );
 
         if (matches) {
-          const conversationId = object?.conversation_id || payload?.conversation_id || object?.chat_id || payload?.chat_id;
+          const conversationId = object?.conversation_id || 
+                                payload?.conversation_id || 
+                                object?.chat_id || 
+                                payload?.chat_id ||
+                                object?.thread_id ||
+                                payload?.thread_id;
           if (conversationId) {
+            console.log(`[Message Automation] Found conversation_id from webhook: ${conversationId}`);
             return conversationId;
           }
         }
       }
 
+      // Method 2: Try to find from connection accepted webhooks
+      const connectionWebhooks = await prisma.webhookEvent.findMany({
+        where: {
+          source: 'UNIPILE',
+          type: {
+            in: ['CONNECTION_ACCEPTED', 'connection.accepted', 'new_relation'],
+          },
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 200,
+      });
+
+      for (const webhook of connectionWebhooks) {
+        const payload = webhook.payload as any;
+        const object = payload?.object || payload?.data || payload;
+        
+        const matches = 
+          object?.linkedin_id === linkedInIdentifier ||
+          object?.urn_id === linkedInIdentifier ||
+          object?.id === linkedInIdentifier ||
+          object?.public_identifier === linkedInIdentifier ||
+          (linkedInIdentifier.includes('/in/') && object?.profile_url?.includes(linkedInIdentifier));
+
+        if (matches) {
+          const conversationId = object?.conversation_id || 
+                                payload?.conversation_id || 
+                                object?.chat_id;
+          if (conversationId) {
+            console.log(`[Message Automation] Found conversation_id from connection webhook: ${conversationId}`);
+            return conversationId;
+          }
+        }
+      }
+
+      // Method 3: Check if prospect has chatId stored
+      const prospectWithChat = await prisma.prospect.findFirst({
+        where: {
+          OR: [
+            { linkedInId: linkedInIdentifier },
+            { linkedInUrl: { contains: linkedInIdentifier } },
+            { attendeeId: linkedInIdentifier },
+          ],
+        },
+        select: { chatId: true },
+      });
+
+      if (prospectWithChat?.chatId) {
+        console.log(`[Message Automation] Found chatId from prospect record: ${prospectWithChat.chatId}`);
+        return prospectWithChat.chatId;
+      }
+
+      console.log(`[Message Automation] No conversation_id found for identifier: ${linkedInIdentifier}`);
       return null;
     } catch (error: any) {
       console.error('[Message Automation] Error finding conversation_id:', error.message);

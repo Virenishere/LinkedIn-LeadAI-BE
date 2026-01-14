@@ -28,125 +28,104 @@ export async function sendMessage(req: Request, res: Response) {
       bodyKeys: Object.keys(req.body),
     });
 
-    // Accept messageId (primary) or chatId (backward compatibility for frontend)
-    const { messageId, chatId, message } = req.body;
+    // Accept multiple formats: messageId, chatId, profileUrl, or profileId
+    const { messageId, chatId, profileUrl, profileId, message } = req.body;
 
-    // Convert chatId to messageId for backward compatibility
-    const finalMessageId = messageId || chatId;
-
-    // Validation
-    if (!finalMessageId) {
-      console.error('❌ Missing messageId/chatId in request body:', { 
-        body: req.body, 
-        hasMessageId: !!messageId, 
-        hasChatId: !!chatId 
+    // Validation - need at least one identifier
+    if (!messageId && !chatId && !profileUrl && !profileId) {
+      console.error('❌ Missing identifier in request body:', { 
+        body: req.body,
       });
       return res.status(400).json({
         success: false,
-        error: 'messageId is required (chatId is also accepted for backward compatibility)',
+        error: 'One of the following is required: messageId, chatId, profileUrl, or profileId',
       });
     }
 
-    // Check if this looks like a LinkedIn profile ID (starts with ACo/ACw)
-    // If so, try to find the conversation_id first before attempting to send
-    const isLinkedInProfileId = /^AC[ow][A-Z0-9_-]+$/i.test(finalMessageId);
-    if (isLinkedInProfileId) {
-      console.log('🔍 Detected LinkedIn profile ID in request, checking for existing conversation...');
+    // If profileUrl or profileId provided, find conversation_id first
+    let finalMessageId = messageId || chatId;
+    
+    if (profileUrl || profileId) {
+      console.log('🔍 Profile URL/ID provided, finding conversation_id...');
       
-      // Try to find conversation_id for this profile
       try {
-        const webhooks = await prisma.webhookEvent.findMany({
-          where: {
-            source: 'UNIPILE',
-            type: {
-              in: [
-                'message.received',
-                'MESSAGE_RECEIVED',
-                'message.sent',
-                'MESSAGE_SENT',
-                'conversation.created',
-                'CONVERSATION_CREATED',
+        // Extract profile ID from URL if needed
+        let linkedInId = profileId;
+        if (profileUrl && !linkedInId) {
+          // Extract from URL like https://linkedin.com/in/username
+          const urlMatch = profileUrl.match(/linkedin\.com\/in\/([^\/\?]+)/i);
+          if (urlMatch) {
+            linkedInId = urlMatch[1];
+          }
+        }
+
+        // Find conversation_id from webhooks or database
+        const conversationId = await findConversationIdForProfile(tenantId, linkedInId || profileUrl);
+        
+        if (conversationId) {
+          finalMessageId = conversationId;
+          console.log('✅ Found conversation_id:', conversationId);
+        } else {
+          // Try to find from prospect record
+          const prospect = await prisma.prospect.findFirst({
+            where: {
+              tenantId,
+              OR: [
+                ...(linkedInId ? [
+                  { linkedInId: linkedInId },
+                  { linkedInUrl: { contains: linkedInId } },
+                ] : []),
+                ...(profileUrl ? [{ linkedInUrl: profileUrl }] : []),
               ],
             },
-          },
-          orderBy: { createdAt: 'desc' },
-          take: 500,
-        });
+            select: { chatId: true, linkedInId: true },
+          });
 
-        const matchingWebhook = webhooks.find((w: any) => {
-          const payload = w.payload as any;
-          const object = payload?.object || payload?.data || payload;
-          return (
-            payload?.attendees?.some((a: any) => 
-              a?.attendee_provider_id === finalMessageId || 
-              a?.attendee_id === finalMessageId
-            ) ||
-            object?.attendees?.some((a: any) => 
-              a?.attendee_provider_id === finalMessageId || 
-              a?.attendee_id === finalMessageId
-            ) ||
-            object?.sender?.id === finalMessageId ||
-            payload?.sender?.id === finalMessageId ||
-            object?.receiver?.id === finalMessageId ||
-            payload?.receiver?.id === finalMessageId
-          );
-        });
-
-        if (matchingWebhook) {
-          const payload = matchingWebhook.payload as any;
-          const object = payload?.object || payload?.data || payload;
-          const foundConversationId = 
-            object?.conversation_id || 
-            payload?.conversation_id ||
-            object?.chat_id ||
-            payload?.chat_id ||
-            object?.thread_id ||
-            payload?.thread_id;
-          
-          if (foundConversationId && foundConversationId !== finalMessageId) {
-            console.log('✅ Found conversation_id for profile ID, using it:', {
-              profileId: finalMessageId,
-              conversationId: foundConversationId,
-            });
-            // Use the found conversation_id instead
-            const result = await messagesService.sendMessage({
-              messageId: foundConversationId,
-              message: message.trim(),
-              tenantId,
-            });
-            return res.json({
-              success: true,
-              data: result,
-              message: 'Message sent successfully',
+          if (prospect?.chatId) {
+            finalMessageId = prospect.chatId;
+            console.log('✅ Found conversation_id from prospect chatId:', finalMessageId);
+          } else {
+            return res.status(404).json({
+              success: false,
+              error: 'No conversation found for this profile',
+              message: 'No existing conversation found. You need to have an existing conversation to send a message.',
+              help: {
+                profileUrl,
+                profileId: linkedInId,
+                suggestion: 'Start a conversation first through LinkedIn or wait for a webhook event',
+                lookupEndpoint: linkedInId ? `/api/v1/messages/profile/${linkedInId}/conversation` : null,
+              },
             });
           }
         }
-      } catch (lookupError) {
-        console.warn('⚠️ Error during profile ID lookup:', lookupError);
-        // Continue with normal flow - let service handle it
+      } catch (lookupError: any) {
+        console.error('❌ Error finding conversation_id:', lookupError);
+        return res.status(500).json({
+          success: false,
+          error: `Failed to find conversation: ${lookupError.message}`,
+        });
       }
+    }
+
+    // If finalMessageId looks like a LinkedIn profile ID (starts with ACo/ACw), try to find conversation_id
+    const isLinkedInProfileId = finalMessageId && /^AC[ow][A-Z0-9_-]+$/i.test(finalMessageId);
+    if (isLinkedInProfileId) {
+      console.log('🔍 Detected LinkedIn profile ID, finding conversation_id...');
       
-      // If no conversation found, return helpful error immediately
-      // Include the helper endpoint in the message so frontend can easily access it
-      return res.status(404).json({
-        success: false,
-        error: 'No conversation found for this LinkedIn profile',
-        message: `No conversation found for LinkedIn profile ID "${finalMessageId}". You need an existing conversation_id to send a message. Use GET /api/v1/messages/profile/${finalMessageId}/conversation to check if a conversation exists.`,
-        profileId: finalMessageId,
-        conversationLookupEndpoint: `/api/v1/messages/profile/${finalMessageId}/conversation`,
-        details: {
-          issue: 'The provided ID is a LinkedIn profile ID, not a conversation ID',
-          solution: 'You need to use the conversation_id from an existing conversation, or start a conversation first',
-        },
-        help: {
-          message: 'To send a message, you need an existing conversation. Options:',
-          options: [
-            `1. Check for existing conversation: GET /api/v1/messages/profile/${finalMessageId}/conversation`,
-            '2. Use the conversation_id from webhook events (not the profile ID)',
-            '3. Start a conversation first through LinkedIn or send a connection request with a message',
-          ],
-        },
-      });
+      const foundConversationId = await findConversationIdForProfile(tenantId, finalMessageId);
+      
+      if (foundConversationId) {
+        finalMessageId = foundConversationId;
+        console.log('✅ Found conversation_id for profile ID:', foundConversationId);
+      } else {
+        return res.status(404).json({
+          success: false,
+          error: 'No conversation found for this LinkedIn profile',
+          message: `No conversation found for LinkedIn profile ID "${finalMessageId}". You need an existing conversation to send a message.`,
+          profileId: finalMessageId,
+          conversationLookupEndpoint: `/api/v1/messages/profile/${finalMessageId}/conversation`,
+        });
+      }
     }
 
     // Log if chatId is being used (for migration tracking)
