@@ -354,6 +354,27 @@ class UnipileWebhookService {
     }
 
     console.log(`✅ Prospect ${prospect.fullName} replied! Status: ${newStatus}`);
+
+    // Trigger automatic response if automation is enabled
+    try {
+      const { connectionMessageAutomationService } = await import('../../services/connection-message-automation.service.js');
+      const conversationId = chatId || message.conversation_id || message.chat_id || threadId;
+      
+      if (conversationId) {
+        // Trigger in background (don't await to avoid blocking webhook)
+        connectionMessageAutomationService.handleMessageReceived({
+          prospectId: prospect.id,
+          tenantId: linkedInAccount.tenantId,
+          messageContent: messageText,
+          conversationId,
+        }).catch((error: any) => {
+          console.error('[Webhook] Error triggering response automation:', error.message);
+        });
+        console.log(`[Webhook] ✅ Triggered response automation for prospect ${prospect.id}`);
+      }
+    } catch (error: any) {
+      console.error('[Webhook] Failed to trigger response automation:', error.message);
+    }
   }
 
   /**
@@ -474,6 +495,44 @@ class UnipileWebhookService {
 
       console.log(`✅ Connection accepted by ${prospect.fullName} (Prospect ID: ${prospect.id})`);
       console.log(`📅 [Step 1] Next follow-up set for: ${nextFollowUpDate?.toISOString() || 'none'}`);
+    }
+
+    // Trigger automatic message automation IMMEDIATELY
+    // Use await to ensure it completes, but with timeout to avoid blocking webhook too long
+    try {
+      const { connectionMessageAutomationService } = await import('../../services/connection-message-automation.service.js');
+      
+      console.log(`[Webhook] 🚀 Triggering automatic message automation for prospect ${prospect.id}...`);
+      
+      // Set a timeout promise to avoid blocking webhook for too long
+      const automationPromise = connectionMessageAutomationService.handleConnectionAccepted({
+        prospectId: prospect.id,
+        tenantId: linkedInAccount.tenantId,
+        linkedInAccountId: linkedInAccount.id,
+      });
+
+      // Wait up to 30 seconds for automation to complete
+      const timeoutPromise = new Promise((_, reject) => 
+        setTimeout(() => reject(new Error('Automation timeout')), 30000)
+      );
+
+      const result = await Promise.race([automationPromise, timeoutPromise]) as any;
+      
+      if (result?.success) {
+        console.log(`[Webhook] ✅ Message automation completed successfully for prospect ${prospect.id}`);
+      } else if (result?.retry) {
+        console.log(`[Webhook] ⏳ Message automation will retry later for prospect ${prospect.id}: ${result.reason}`);
+      } else {
+        console.log(`[Webhook] ⚠️ Message automation skipped for prospect ${prospect.id}: ${result?.reason || 'Unknown'}`);
+      }
+    } catch (error: any) {
+      if (error.message === 'Automation timeout') {
+        console.warn(`[Webhook] ⏱️ Message automation timed out for prospect ${prospect.id}, will retry via cron`);
+        // Don't fail - cron job will pick it up later
+      } else {
+        console.error(`[Webhook] ❌ Error triggering message automation for prospect ${prospect.id}:`, error.message);
+        // Don't fail webhook - cron job will retry
+      }
     }
 
     // Check if welcome message automation is enabled

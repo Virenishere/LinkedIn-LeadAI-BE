@@ -3,6 +3,7 @@ import { authMiddleware } from '../../middlewares/auth.middleware.js';
 import { messageLimiter } from '../../middlewares/rateLimit.middleware.js';
 import * as messagesController from './message.controller.js';
 import * as browserMessageController from './browser-message.controller.js';
+import * as messageTrackingController from './message-tracking.controller.js';
 import {
   triggerMessageSending,
   getMessageSendingStats,
@@ -102,6 +103,27 @@ router.get('/chat/:chatId/info', messagesController.getChatInfo);
  * Returns: Session status and details
  */
 router.get('/browser-session-status', browserMessageController.checkBrowserSessionStatus);
+
+// ============================================================================
+// Message Tracking Panel Endpoints
+// ============================================================================
+
+/**
+ * GET /api/v1/messages/tracking
+ * Get message tracking data for all prospects
+ * Query params: ?status=xxx&leadStatus=xxx&followUpStage=xxx&limit=50&offset=0&search=xxx
+ *
+ * Returns: List of prospects with message automation status
+ */
+router.get('/tracking', messageTrackingController.getMessageTracking);
+
+/**
+ * GET /api/v1/messages/tracking/:prospectId
+ * Get detailed message tracking for a specific prospect
+ *
+ * Returns: Prospect details with message history and timeline
+ */
+router.get('/tracking/:prospectId', messageTrackingController.getProspectMessageTracking);
 
 // ============================================================================
 // STEP 8: Message Dispatcher Endpoints

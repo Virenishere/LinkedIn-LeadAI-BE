@@ -525,6 +525,23 @@ class ConnectionService {
           publicIdentifier,
           connectedAt: connectedAt.toISOString(),
         });
+
+        // Trigger automatic message automation for newly accepted connection
+        try {
+          const { connectionMessageAutomationService } = await import('../../services/connection-message-automation.service.js');
+          // Trigger in background (don't await to avoid blocking sync)
+          connectionMessageAutomationService.handleConnectionAccepted({
+            prospectId: prospect.id,
+            tenantId,
+            linkedInAccountId: accountId,
+          }).catch((error: any) => {
+            console.error(`[Step 5] Error triggering message automation for prospect ${prospect.id}:`, error.message);
+          });
+          console.log(`[Step 5] 🚀 Triggered message automation for prospect ${prospect.id}`);
+        } catch (error: any) {
+          console.error(`[Step 5] Failed to trigger message automation:`, error.message);
+          // Don't fail the sync if automation trigger fails
+        }
       }
 
       console.log(`[Step 5] 📊 Sync complete:`, {

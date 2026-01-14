@@ -1,7 +1,7 @@
 import { Response } from 'express';
 import { AuthRequest } from '../../middlewares/auth.middleware.js';
 import { prisma } from '../../db/prisma/client.js';
-import { catchupScraper } from './catchup-scraper.service.js';
+import { catchupFetchService } from './catchup-fetch.service.js';
 import { linkedinService } from './linkedin.service.js';
 
 export class CatchupController {
@@ -12,7 +12,7 @@ export class CatchupController {
     res.setHeader('Expires', '0');
   }
 
-  /* ================= SCRAPE CATCHUP ================= */
+  /* ================= FETCH CATCHUP DATA ================= */
   async scrapeCatchup(req: AuthRequest, res: Response) {
     try {
       this.setNoCache(res);
@@ -92,32 +92,33 @@ export class CatchupController {
         }
       }
 
-      // Check for cookies before attempting scrape
-      const cookieCheck = await prisma.linkedInCookies.findFirst({
-        where: { linkedInAccountId: resolvedAccountId, isActive: true },
-        select: { id: true, createdAt: true },
+      // Verify account has Unipile ID (required for API access)
+      const accountWithUnipile = await prisma.linkedInAccount.findFirst({
+        where: { id: resolvedAccountId, tenantId: user.tenantId },
+        select: { id: true, unipileId: true, isActive: true },
       });
 
-      if (!cookieCheck) {
+      if (!accountWithUnipile?.unipileId) {
         return res.status(400).json({
           success: false,
-          message: 'No active LinkedIn cookies found for this account',
+          message: 'LinkedIn account does not have Unipile ID configured',
           accountId: resolvedAccountId,
-          setupRequired: true,
-          setupEndpoint: 'POST /api/v1/unipile/linkedin/sales/setup',
-          setupInstructions: {
-            step1: 'Call POST /api/v1/unipile/linkedin/sales/setup with your accountId',
-            step2: 'A browser window will open',
-            step3: 'Log into LinkedIn manually',
-            step4: 'Wait for cookies to be saved',
-            step5: 'Then try scraping again',
-          },
+          help: 'The account must be connected via Unipile to use the API. Please reconnect the account.',
         });
       }
 
-      console.log(`✅ Cookies found for account ${resolvedAccountId}, proceeding with scrape...`);
+      if (!accountWithUnipile.isActive) {
+        return res.status(400).json({
+          success: false,
+          message: 'LinkedIn account is not active',
+          accountId: resolvedAccountId,
+        });
+      }
 
-      const anniversaries = await catchupScraper.scrapeCatchup({
+      console.log(`✅ Account ${resolvedAccountId} found with Unipile ID, proceeding with fetch from LinkedIn API...`);
+
+      // Use fetch service instead of scraper
+      const anniversaries = await catchupFetchService.fetchCatchup({
         tenantId: user.tenantId,
         accountId: resolvedAccountId,
       });
@@ -126,9 +127,10 @@ export class CatchupController {
         success: true,
         total: anniversaries.length,
         data: anniversaries,
+        message: 'Catchup data fetched from LinkedIn API successfully. Anniversaries sorted by date (latest first).',
       });
     } catch (err: any) {
-      console.error('❌ Catchup scrape error:', err);
+      console.error('❌ Catchup fetch error:', err);
       return res.status(500).json({
         success: false,
         message: err.message,
@@ -181,22 +183,30 @@ export class CatchupController {
         where.sector = sector;
       }
 
-      // Filter for upcoming anniversaries (next 30 days)
+      // Filter for upcoming anniversaries (next 30 days) - only if explicitly requested
+      // Note: We don't filter out old anniversaries by default so users can wish them too
       if (upcoming === 'true') {
         const today = new Date();
+        today.setHours(0, 0, 0, 0);
         const nextMonth = new Date();
         nextMonth.setDate(today.getDate() + 30);
+        nextMonth.setHours(23, 59, 59, 999);
 
         where.anniversaryDate = {
           gte: today,
           lte: nextMonth,
         };
       }
+      // If upcoming is not 'true', we return ALL anniversaries (past and future) sorted by date
 
+      // Sort by anniversary date descending (latest first), then by createdAt descending for same dates
       const anniversaries = await prisma.catchupAnniversary.findMany({
         where,
-        orderBy: { anniversaryDate: 'asc' },
-        take: limit ? parseInt(limit as string) : 100,
+        orderBy: [
+          { anniversaryDate: 'desc' },
+          { createdAt: 'desc' },
+        ],
+        take: limit ? parseInt(limit as string) : 1000, // Increased limit to show more anniversaries
         skip: offset ? parseInt(offset as string) : 0,
       });
 
@@ -216,6 +226,7 @@ export class CatchupController {
         total: anniversaries.length,
         sectors: sectors.map((s) => s.sector).filter(Boolean),
         data: anniversaries,
+        message: 'Anniversaries sorted by date (latest first). All anniversaries are included - past and future.',
       });
     } catch (err: any) {
       console.error('❌ Get anniversaries error:', err);

@@ -422,7 +422,7 @@ console.log('✅ Catchup routes registered');
 
 /**
  * POST /api/v1/unipile/linkedin/catchup/scrape
- * Scrape catchup panel for anniversaries
+ * Fetch catchup/anniversary data from LinkedIn API
  * Body: { accountId: string }
  * Requires authentication
  */

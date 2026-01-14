@@ -70,6 +70,8 @@ import {
 } from './process-accepted-connection-messages.js';
 import { startAutomationMonitorCron } from './automation-monitor.cron.js';
 import { startAutomationTriggerCron } from './trigger-automation.cron.js';
+import { startCatchupFetchCron, triggerCatchupFetchManually } from './process-catchup-fetch.js';
+import { startConnectionMessageAutomationCron, triggerConnectionMessageAutomation } from './process-connection-message-automation.js';
 
 export function startAllCronJobs() {
   console.log('🕐 Starting all cron jobs...');
@@ -103,6 +105,12 @@ export function startAllCronJobs() {
 
   // Automation Trigger - Auto-start automation for ready prospects
   startAutomationTriggerCron(); // Runs every hour
+
+  // Catchup Fetch - Fetches anniversary/catchup data from LinkedIn API
+  startCatchupFetchCron(); // Runs every hour, executes randomly between 12-24 hours after last run
+
+  // Connection Message Automation - Automatically sends messages when connections are accepted
+  startConnectionMessageAutomationCron(); // Runs every 30 minutes
 
   console.log('✅ All cron jobs started');
   console.log('💰 Step 9D: Closed Profile InMail (PAID credits) is now ACTIVE');
@@ -164,4 +172,10 @@ export {
   // Automation Monitor exports
   startAutomationMonitorCron,
   startAutomationTriggerCron,
+  // Catchup Fetch exports
+  startCatchupFetchCron,
+  triggerCatchupFetchManually,
+  // Connection Message Automation exports
+  startConnectionMessageAutomationCron,
+  triggerConnectionMessageAutomation,
 };

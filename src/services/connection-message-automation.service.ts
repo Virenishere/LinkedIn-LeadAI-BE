@@ -1,0 +1,648 @@
+import { prisma } from '../db/prisma/client.js';
+import { messagesService } from '../modules/messages/message.service.js';
+import { linkedInBrowserMessengerService } from '../modules/linkedin/linkedin-browser-messenger.service.js';
+import { openai, aiConfig } from '../config/openai.js';
+import { profileAnalysisPrompt } from '../modules/ai/prompts/profile-analysis.js';
+import { LTFUCalculatorService, type LeadStatus } from './ltfu-calculator.service.js';
+import { enqueueFollowUpSchedule } from '../queues/follow-up-scheduler.queue.js';
+import { enqueueSendMessage } from '../queues/message-sender.queue.js';
+import type { ProspectStatus } from '../types/prisma.js';
+
+/**
+ * Connection Message Automation Service
+ * 
+ * Automatically handles the complete message automation flow:
+ * 1. When connection is accepted → Send AI-generated Message 1
+ * 2. If they respond → Send prompt-based response messages
+ * 3. If they don't respond → Follow-up sequence:
+ *    - Message 1 → Message 2 (after 3 days)
+ *    - Message 2 → Message 3 (after 4 days)
+ *    - After Message 3 → Either 7-day follow-up or LTFU
+ * 4. LTFU Logic:
+ *    - Qualified → 2 days
+ *    - LTFU → 35 days
+ *    - Hot Lead → 1 day
+ *    - Unknown → Review (no automation)
+ */
+
+interface MessageAutomationData {
+  prospectId: string;
+  tenantId: string;
+  linkedInAccountId: string;
+  messageId?: string; // conversation_id or messageId
+  triggerType: 'CONNECTION_ACCEPTED' | 'MESSAGE_RECEIVED' | 'FOLLOW_UP_DUE';
+}
+
+export class ConnectionMessageAutomationService {
+  /**
+   * Process automation when connection is accepted
+   */
+  async handleConnectionAccepted(data: {
+    prospectId: string;
+    tenantId: string;
+    linkedInAccountId: string;
+  }) {
+    console.log(`[Message Automation] Connection accepted for prospect: ${data.prospectId}`);
+
+    const prospect = await prisma.prospect.findUnique({
+      where: { id: data.prospectId },
+      include: {
+        linkedInAccount: true,
+      },
+    });
+
+    if (!prospect) {
+      throw new Error(`Prospect not found: ${data.prospectId}`);
+    }
+
+    // Check if Message 1 has already been sent
+    if (prospect.messagesSentCount > 0) {
+      console.log(`[Message Automation] Message 1 already sent for prospect ${data.prospectId}`);
+      return { success: false, reason: 'Message 1 already sent' };
+    }
+
+    // Step 1: Analyze profile with AI
+    console.log(`[Message Automation] Analyzing profile for prospect: ${prospect.fullName}`);
+    const profileAnalysis = await this.analyzeProfile(prospect);
+
+    // Step 2: Generate AI message based on profile
+    console.log(`[Message Automation] Generating AI message...`);
+    const aiMessage = await this.generateAIMessage(prospect, profileAnalysis);
+
+    // Step 3: Send Message 1 using browser automation (for first-time messages)
+    // For first messages, we use browser automation since conversation_id might not exist yet
+    try {
+      console.log(`[Message Automation] Sending Message 1 via browser automation...`);
+      
+      if (!prospect.linkedInUrl) {
+        console.error(`[Message Automation] No LinkedIn URL found for prospect ${data.prospectId}`);
+        // Store message for later retry
+        await prisma.prospect.update({
+          where: { id: data.prospectId },
+          data: {
+            aiGeneratedMessage: aiMessage,
+            profileAnalysis: profileAnalysis as any,
+          },
+        });
+        return { success: false, reason: 'No LinkedIn URL found', retry: true };
+      }
+
+      // Use browser messenger for first-time messages
+      console.log(`[Message Automation] Calling browser messenger service...`);
+      const sendResult = await linkedInBrowserMessengerService.sendMessage({
+        tenantId: data.tenantId,
+        linkedInAccountId: data.linkedInAccountId,
+        profileUrl: prospect.linkedInUrl,
+        message: aiMessage,
+      });
+
+      if (!sendResult.success) {
+        throw new Error(`Browser messenger returned failure: ${sendResult.messageId || 'Unknown error'}`);
+      }
+
+      console.log(`[Message Automation] ✅ Message 1 sent via browser automation`);
+
+      // Step 5: Update prospect and schedule Message 2 (after 3 days)
+      const message2Date = new Date();
+      message2Date.setDate(message2Date.getDate() + 3);
+      message2Date.setHours(9, 0, 0, 0); // 9 AM
+
+      await prisma.prospect.update({
+        where: { id: data.prospectId },
+        data: {
+          messagesSentCount: 1,
+          lastMessageSentAt: new Date(),
+          aiGeneratedMessage: aiMessage,
+          profileAnalysis: profileAnalysis as any,
+          followUpStage: 'MESSAGE_1_SENT',
+          nextFollowUpAt: message2Date,
+        },
+      });
+
+      // Schedule Message 2
+      await enqueueFollowUpSchedule({
+        prospectId: data.prospectId,
+        tenantId: data.tenantId,
+        currentStage: 'MESSAGE_1_SENT',
+        leadStatus: (prospect.leadStatus || 'UNQUALIFIED') as LeadStatus,
+        triggeredBy: 'AUTOMATION',
+      });
+
+      console.log(`[Message Automation] ✅ Message 1 sent and Message 2 scheduled for ${message2Date.toISOString()}`);
+
+      return {
+        success: true,
+        messageSent: true,
+        nextFollowUpAt: message2Date,
+        messageStage: 1,
+      };
+    } catch (error: any) {
+      console.error(`[Message Automation] ❌ Failed to send Message 1:`, error.message);
+      console.error(`[Message Automation] Error stack:`, error.stack);
+      
+      // Store message for retry later
+      try {
+        await prisma.prospect.update({
+          where: { id: data.prospectId },
+          data: {
+            aiGeneratedMessage: aiMessage,
+            profileAnalysis: profileAnalysis as any,
+            // Mark that we tried but failed - cron will retry
+          },
+        });
+        console.log(`[Message Automation] Stored message for retry`);
+      } catch (updateError: any) {
+        console.error(`[Message Automation] Failed to update prospect for retry:`, updateError.message);
+      }
+
+      // Don't throw - let cron job retry later
+      return { 
+        success: false, 
+        reason: `Failed to send: ${error.message}`, 
+        retry: true,
+        error: error.message,
+      };
+    }
+  }
+
+  /**
+   * Handle when prospect responds to a message
+   */
+  async handleMessageReceived(data: {
+    prospectId: string;
+    tenantId: string;
+    messageContent: string;
+    conversationId: string;
+  }) {
+    console.log(`[Message Automation] Message received from prospect: ${data.prospectId}`);
+
+    const prospect = await prisma.prospect.findUnique({
+      where: { id: data.prospectId },
+    });
+
+    if (!prospect) {
+      throw new Error(`Prospect not found: ${data.prospectId}`);
+    }
+
+    // Update prospect as replied
+    await prisma.prospect.update({
+      where: { id: data.prospectId },
+      data: {
+        hasReplied: true,
+        messagesReceivedCount: (prospect.messagesReceivedCount || 0) + 1,
+        lastMessageReceivedAt: new Date(),
+        followUpStage: 'REPLIED',
+      },
+    });
+
+    // Generate prompt-based response
+    const responseMessage = await this.generateResponseMessage(
+      prospect,
+      data.messageContent,
+      prospect.profileAnalysis as any
+    );
+
+    // Send response
+    try {
+      await messagesService.sendMessage({
+        messageId: data.conversationId,
+        message: responseMessage,
+        tenantId: data.tenantId,
+      });
+
+      console.log(`[Message Automation] ✅ Response sent to prospect ${data.prospectId}`);
+
+      return {
+        success: true,
+        messageSent: true,
+        message: responseMessage,
+      };
+    } catch (error: any) {
+      console.error(`[Message Automation] ❌ Failed to send response:`, error.message);
+      throw error;
+    }
+  }
+
+  /**
+   * Process follow-up message (Message 2 or 3)
+   */
+  async processFollowUp(data: {
+    prospectId: string;
+    tenantId: string;
+    currentStage: 'MESSAGE_1_SENT' | 'MESSAGE_2_SENT' | 'MESSAGE_3_SENT';
+  }) {
+    console.log(`[Message Automation] Processing follow-up for prospect: ${data.prospectId}, stage: ${data.currentStage}`);
+
+    const prospect = await prisma.prospect.findUnique({
+      where: { id: data.prospectId },
+    });
+
+    if (!prospect) {
+      throw new Error(`Prospect not found: ${data.prospectId}`);
+    }
+
+    // Check if they replied (stop automation if replied)
+    if (prospect.hasReplied) {
+      console.log(`[Message Automation] Prospect replied, stopping automation`);
+      return { success: false, reason: 'Prospect replied' };
+    }
+
+    // Determine next message stage
+    let nextStage: 2 | 3 | 'LTFU' = 2;
+    let delayDays = 3; // Message 1 → 2: 3 days
+
+    if (data.currentStage === 'MESSAGE_1_SENT') {
+      nextStage = 2;
+      delayDays = 3;
+    } else if (data.currentStage === 'MESSAGE_2_SENT') {
+      nextStage = 3;
+      delayDays = 4; // Message 2 → 3: 4 days
+    } else if (data.currentStage === 'MESSAGE_3_SENT') {
+      // After Message 3, decide: 7-day follow-up or LTFU
+      const leadStatus = (prospect.leadStatus || 'UNQUALIFIED') as LeadStatus;
+      
+      if (leadStatus === 'UNQUALIFIED' || leadStatus === 'REVIEW') {
+        // Flag for review
+        await prisma.prospect.update({
+          where: { id: data.prospectId },
+          data: {
+            followUpStage: 'MANUAL_REVIEW',
+            reviewRequired: true,
+          },
+        });
+        return { success: false, reason: 'Needs manual review', reviewRequired: true };
+      }
+
+      // Apply LTFU logic
+      nextStage = 'LTFU';
+      const ltfuCalc = LTFUCalculatorService.calculateLTFU(leadStatus);
+      
+      if (!ltfuCalc.canAutoSend) {
+        await prisma.prospect.update({
+          where: { id: data.prospectId },
+          data: {
+            followUpStage: 'MANUAL_REVIEW',
+            reviewRequired: true,
+          },
+        });
+        return { success: false, reason: ltfuCalc.reason, reviewRequired: true };
+      }
+
+      delayDays = Math.round(ltfuCalc.delayMs / (24 * 60 * 60 * 1000));
+    }
+
+    // Generate follow-up message
+    const followUpMessage = await this.generateFollowUpMessage(
+      prospect,
+      nextStage,
+      prospect.profileAnalysis as any
+    );
+
+    // Find conversation_id
+    const conversationId = await this.findConversationId(
+      data.tenantId,
+      prospect.linkedInId || prospect.linkedInUrl
+    );
+
+    if (!conversationId) {
+      console.warn(`[Message Automation] No conversation_id found for follow-up`);
+      return { success: false, reason: 'No conversation_id found' };
+    }
+
+    // Send follow-up message
+    try {
+      await messagesService.sendMessage({
+        messageId: conversationId,
+        message: followUpMessage,
+        tenantId: data.tenantId,
+      });
+
+      // Calculate next follow-up date
+      const nextFollowUpDate = new Date();
+      if (nextStage === 'LTFU') {
+        const ltfuCalc = LTFUCalculatorService.calculateLTFU((prospect.leadStatus || 'UNQUALIFIED') as LeadStatus);
+        nextFollowUpDate.setTime(ltfuCalc.nextFollowUpAt.getTime());
+      } else {
+        nextFollowUpDate.setDate(nextFollowUpDate.getDate() + delayDays);
+        nextFollowUpDate.setHours(9, 0, 0, 0);
+      }
+
+      // Update prospect
+      const updateData: any = {
+        messagesSentCount: prospect.messagesSentCount + 1,
+        lastMessageSentAt: new Date(),
+        nextFollowUpAt: nextFollowUpDate,
+      };
+
+      if (nextStage === 2) {
+        updateData.followUpStage = 'MESSAGE_2_SENT';
+      } else if (nextStage === 3) {
+        updateData.followUpStage = 'MESSAGE_3_SENT';
+      } else if (nextStage === 'LTFU') {
+        updateData.followUpStage = 'LTFU_ACTIVE';
+      }
+
+      await prisma.prospect.update({
+        where: { id: data.prospectId },
+        data: updateData,
+      });
+
+      // Schedule next follow-up
+      if (nextStage !== 'LTFU' || (prospect.leadStatus && ['HOT_LEAD', 'QUALIFIED', 'LTFU'].includes(prospect.leadStatus))) {
+        await enqueueFollowUpSchedule({
+          prospectId: data.prospectId,
+          tenantId: data.tenantId,
+          currentStage: updateData.followUpStage,
+          leadStatus: (prospect.leadStatus || 'UNQUALIFIED') as LeadStatus,
+          triggeredBy: 'AUTOMATION',
+        });
+      }
+
+      console.log(`[Message Automation] ✅ Follow-up sent (Stage ${nextStage}), next follow-up: ${nextFollowUpDate.toISOString()}`);
+
+      return {
+        success: true,
+        messageSent: true,
+        messageStage: nextStage,
+        nextFollowUpAt: nextFollowUpDate,
+      };
+    } catch (error: any) {
+      console.error(`[Message Automation] ❌ Failed to send follow-up:`, error.message);
+      throw error;
+    }
+  }
+
+  /**
+   * Analyze prospect profile with AI
+   */
+  private async analyzeProfile(prospect: any): Promise<any> {
+    if (!aiConfig.enabled || !openai) {
+      console.warn('[Message Automation] AI not available, using basic analysis');
+      return {
+        tone: 'professional',
+        keyPoints: [prospect.headline || 'Professional'],
+        summary: prospect.headline || 'No summary available',
+      };
+    }
+
+    try {
+      const prompt = profileAnalysisPrompt({
+        firstName: prospect.firstName || '',
+        lastName: prospect.lastName || '',
+        headline: prospect.headline || '',
+        summary: prospect.summary || '',
+        company: prospect.company || '',
+        position: prospect.position || '',
+      });
+
+      const response = await openai.chat.completions.create({
+        model: aiConfig.model || 'gpt-4',
+        messages: [
+          { role: 'system', content: 'You are a professional LinkedIn profile analyzer.' },
+          { role: 'user', content: prompt },
+        ],
+        temperature: 0.7,
+        max_tokens: 500,
+      });
+
+      const analysis = response.choices[0]?.message?.content || '';
+      
+      // Parse analysis (simplified - you might want more sophisticated parsing)
+      return {
+        raw: analysis,
+        tone: this.extractTone(analysis),
+        keyPoints: this.extractKeyPoints(analysis),
+        summary: analysis.substring(0, 200),
+      };
+    } catch (error: any) {
+      console.error('[Message Automation] AI analysis error:', error.message);
+      return {
+        tone: 'professional',
+        keyPoints: [prospect.headline || 'Professional'],
+        summary: prospect.headline || 'No summary available',
+      };
+    }
+  }
+
+  /**
+   * Generate AI message based on profile analysis
+   */
+  private async generateAIMessage(prospect: any, profileAnalysis: any): Promise<string> {
+    if (!aiConfig.enabled || !openai) {
+      // Fallback message
+      return `Hi ${prospect.firstName || prospect.fullName}, thanks for connecting! I'd love to learn more about your work at ${prospect.company || 'your company'}. What's the most exciting project you're working on right now?`;
+    }
+
+    try {
+      const prompt = `Generate a personalized, warm, and professional LinkedIn message for a newly accepted connection.
+
+Prospect Information:
+- Name: ${prospect.fullName}
+- Headline: ${prospect.headline || 'Not provided'}
+- Company: ${prospect.company || 'Not provided'}
+- Position: ${prospect.position || 'Not provided'}
+
+Profile Analysis:
+- Tone: ${profileAnalysis.tone}
+- Key Points: ${profileAnalysis.keyPoints?.join(', ') || 'None'}
+- Summary: ${profileAnalysis.summary}
+
+Requirements:
+1. Keep it under 150 words
+2. Be warm and personal, not salesy
+3. Reference something specific from their profile
+4. Ask an engaging question
+5. Make it feel authentic and human
+
+Generate the message:`;
+
+      const response = await openai.chat.completions.create({
+        model: aiConfig.model || 'gpt-4',
+        messages: [
+          { role: 'system', content: 'You are a professional LinkedIn messaging assistant. Generate warm, authentic messages that build genuine connections.' },
+          { role: 'user', content: prompt },
+        ],
+        temperature: 0.8,
+        max_tokens: 200,
+      });
+
+      return response.choices[0]?.message?.content?.trim() || this.getFallbackMessage(prospect);
+    } catch (error: any) {
+      console.error('[Message Automation] AI message generation error:', error.message);
+      return this.getFallbackMessage(prospect);
+    }
+  }
+
+  /**
+   * Generate response message when prospect replies
+   */
+  private async generateResponseMessage(prospect: any, receivedMessage: string, profileAnalysis: any): Promise<string> {
+    if (!aiConfig.enabled || !openai) {
+      return `Thanks for your response! I'd love to continue the conversation. ${this.getFallbackMessage(prospect)}`;
+    }
+
+    try {
+      const prompt = `Generate a thoughtful, engaging response to a LinkedIn message.
+
+Prospect: ${prospect.fullName}
+Their Message: "${receivedMessage}"
+
+Profile Context:
+- Headline: ${prospect.headline || 'Not provided'}
+- Company: ${prospect.company || 'Not provided'}
+
+Requirements:
+1. Acknowledge their message
+2. Be conversational and authentic
+3. Ask a follow-up question
+4. Keep it under 100 words
+
+Generate the response:`;
+
+      const response = await openai.chat.completions.create({
+        model: aiConfig.model || 'gpt-4',
+        messages: [
+          { role: 'system', content: 'You are a professional LinkedIn messaging assistant. Generate authentic, engaging responses.' },
+          { role: 'user', content: prompt },
+        ],
+        temperature: 0.8,
+        max_tokens: 150,
+      });
+
+      return response.choices[0]?.message?.content?.trim() || `Thanks for your response! I'd love to continue the conversation.`;
+    } catch (error: any) {
+      console.error('[Message Automation] AI response generation error:', error.message);
+      return `Thanks for your response! I'd love to continue the conversation.`;
+    }
+  }
+
+  /**
+   * Generate follow-up message
+   */
+  private async generateFollowUpMessage(prospect: any, stage: 2 | 3 | 'LTFU', profileAnalysis: any): Promise<string> {
+    if (!aiConfig.enabled || !openai) {
+      return this.getFollowUpFallback(prospect, stage);
+    }
+
+    try {
+      const stageDescription = stage === 2 ? 'second follow-up' : stage === 3 ? 'third follow-up' : 'long-term follow-up';
+      
+      const prompt = `Generate a ${stageDescription} message for a LinkedIn connection.
+
+Prospect: ${prospect.fullName}
+Previous Messages Sent: ${prospect.messagesSentCount}
+Stage: ${stage}
+
+Requirements:
+1. Be friendly and not pushy
+2. Reference previous conversation if applicable
+3. Provide value or ask an engaging question
+4. Keep it under 120 words
+5. For LTFU, be more casual and check-in style
+
+Generate the message:`;
+
+      const response = await openai.chat.completions.create({
+        model: aiConfig.model || 'gpt-4',
+        messages: [
+          { role: 'system', content: 'You are a professional LinkedIn messaging assistant. Generate thoughtful follow-up messages.' },
+          { role: 'user', content: prompt },
+        ],
+        temperature: 0.8,
+        max_tokens: 150,
+      });
+
+      return response.choices[0]?.message?.content?.trim() || this.getFollowUpFallback(prospect, stage);
+    } catch (error: any) {
+      console.error('[Message Automation] AI follow-up generation error:', error.message);
+      return this.getFollowUpFallback(prospect, stage);
+    }
+  }
+
+  /**
+   * Find conversation_id for a prospect
+   */
+  private async findConversationId(tenantId: string, linkedInIdentifier: string | null | undefined): Promise<string | null> {
+    if (!linkedInIdentifier) return null;
+
+    try {
+      // Try to find from webhook events
+      const webhooks = await prisma.webhookEvent.findMany({
+        where: {
+          source: 'UNIPILE',
+          type: {
+            in: ['message.received', 'MESSAGE_RECEIVED', 'message.sent', 'MESSAGE_SENT', 'conversation.created', 'CONVERSATION_CREATED'],
+          },
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 500,
+      });
+
+      for (const webhook of webhooks) {
+        const payload = webhook.payload as any;
+        const object = payload?.object || payload?.data || payload;
+        
+        // Check if this webhook is for our prospect
+        const attendees = object?.attendees || payload?.attendees || [];
+        const matches = attendees.some((a: any) => 
+          a?.attendee_provider_id === linkedInIdentifier ||
+          a?.attendee_id === linkedInIdentifier ||
+          a?.id === linkedInIdentifier
+        );
+
+        if (matches) {
+          const conversationId = object?.conversation_id || payload?.conversation_id || object?.chat_id || payload?.chat_id;
+          if (conversationId) {
+            return conversationId;
+          }
+        }
+      }
+
+      return null;
+    } catch (error: any) {
+      console.error('[Message Automation] Error finding conversation_id:', error.message);
+      return null;
+    }
+  }
+
+  /**
+   * Helper: Extract tone from analysis
+   */
+  private extractTone(analysis: string): string {
+    const lower = analysis.toLowerCase();
+    if (lower.includes('casual') || lower.includes('friendly')) return 'casual';
+    if (lower.includes('formal') || lower.includes('professional')) return 'formal';
+    if (lower.includes('enthusiastic') || lower.includes('energetic')) return 'enthusiastic';
+    return 'professional';
+  }
+
+  /**
+   * Helper: Extract key points from analysis
+   */
+  private extractKeyPoints(analysis: string): string[] {
+    const sentences = analysis.split(/[.!?]/).filter(s => s.trim().length > 20);
+    return sentences.slice(0, 3).map(s => s.trim());
+  }
+
+  /**
+   * Fallback message generator
+   */
+  private getFallbackMessage(prospect: any): string {
+    return `Hi ${prospect.firstName || prospect.fullName}, thanks for connecting! I'd love to learn more about your work${prospect.company ? ` at ${prospect.company}` : ''}. What's the most exciting project you're working on right now?`;
+  }
+
+  /**
+   * Fallback follow-up message
+   */
+  private getFollowUpFallback(prospect: any, stage: 2 | 3 | 'LTFU'): string {
+    if (stage === 2) {
+      return `Hi ${prospect.firstName || prospect.fullName}, just wanted to follow up on my previous message. I'd love to hear your thoughts!`;
+    } else if (stage === 3) {
+      return `Hi ${prospect.firstName || prospect.fullName}, I wanted to check in one more time. Would love to connect and see if there's a way we could help each other!`;
+    } else {
+      return `Hi ${prospect.firstName || prospect.fullName}, hope you're doing well! Just wanted to check in and see how things are going.`;
+    }
+  }
+}
+
+export const connectionMessageAutomationService = new ConnectionMessageAutomationService();

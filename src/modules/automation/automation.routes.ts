@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { authenticateToken } from '../../middlewares/auth.middleware.js';
 import * as automationController from './automation.controller.js';
 import * as welcomeMessageController from './welcome-message-automation.controller.js';
+import * as messageAutomationController from './message-automation.controller.js';
 
 const router = Router();
 
@@ -107,5 +108,27 @@ router.get('/welcome-messages/pending', welcomeMessageController.getPendingWelco
  * Get welcome message stats for an automation
  */
 router.get('/welcome-messages/stats/:automationId', welcomeMessageController.getWelcomeMessageStatsHandler);
+
+// ============================================================================
+// Message Automation Routes
+// ============================================================================
+
+/**
+ * POST /api/v1/automations/messages/trigger
+ * Manually trigger message automation for all pending connections
+ */
+router.post('/messages/trigger', messageAutomationController.triggerMessageAutomation);
+
+/**
+ * POST /api/v1/automations/messages/trigger/:prospectId
+ * Manually trigger message automation for a specific prospect
+ */
+router.post('/messages/trigger/:prospectId', messageAutomationController.triggerProspectMessageAutomation);
+
+/**
+ * GET /api/v1/automations/messages/pending
+ * Get all prospects pending message automation
+ */
+router.get('/messages/pending', messageAutomationController.getPendingMessageAutomations);
 
 export default router;
