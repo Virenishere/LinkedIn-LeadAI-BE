@@ -10,6 +10,8 @@ import {
 } from '../../../utils/auth.js';
 import sendSignupEmail from '../../../utils/sendSignupEmail.js';
 import { tokenService } from '../tokens/token.service.js';
+import { catchupFetchService } from '../../linkedin/catchup-fetch.service.js';
+import { catchupScraper } from '../../linkedin/catchup-scraper.service.js';
 
 export class UserService {
   // STEP 1 — SEND SIGNUP EMAIL
@@ -206,7 +208,94 @@ export class UserService {
 
     await tokenService.createRefreshToken(user.id, refreshToken, expiresAt);
 
+    // Trigger catchup fetch in background (non-blocking)
+    this.triggerCatchupFetchForTenant(user.tenantId).catch((error) => {
+      console.warn('[Login] Failed to trigger catchup fetch:', error.message);
+      // Don't throw - login should succeed even if catchup fetch fails
+    });
+
     return { accessToken, refreshToken, user };
+  }
+
+  /**
+   * Trigger catchup fetch for all active LinkedIn accounts in a tenant
+   * Runs in background, non-blocking - doesn't delay login response
+   */
+  private async triggerCatchupFetchForTenant(tenantId: string) {
+    // Run everything in background - don't block login
+    setImmediate(async () => {
+      try {
+        // Get all active LinkedIn accounts for this tenant
+        const accounts = await prisma.linkedInAccount.findMany({
+          where: {
+            tenantId,
+            isActive: true,
+            status: 'OK',
+          },
+          select: {
+            id: true,
+            tenantId: true,
+            unipileId: true,
+          },
+        });
+
+        if (accounts.length === 0) {
+          console.log(`[Login Catchup] No active LinkedIn accounts found for tenant ${tenantId}`);
+          return;
+        }
+
+        console.log(`[Login Catchup] Triggering catchup fetch for ${accounts.length} account(s) for tenant ${tenantId}`);
+
+        // Process each account in parallel (but don't wait for completion)
+        for (const account of accounts) {
+          // Run in background - don't await
+          this.fetchCatchupForAccount(account.id, account.tenantId, account.unipileId).catch((error) => {
+            console.warn(`[Login Catchup] Failed to fetch catchup for account ${account.id}:`, error.message);
+          });
+        }
+      } catch (error: any) {
+        console.warn('[Login Catchup] Error triggering catchup fetch:', error.message);
+      }
+    });
+  }
+
+  /**
+   * Fetch catchup data for a single account (with fallback to scraper)
+   */
+  private async fetchCatchupForAccount(accountId: string, tenantId: string, unipileId: string | null) {
+    try {
+      // Try API fetch first
+      let anniversaries: any[] = [];
+      
+      if (unipileId) {
+        try {
+          anniversaries = await catchupFetchService.fetchCatchup({
+            tenantId,
+            accountId,
+          });
+        } catch (apiError: any) {
+          console.log(`[Login Catchup] API fetch failed for account ${accountId}, trying scraper...`);
+        }
+      }
+
+      // If API returned empty or failed, try scraper
+      if (anniversaries.length === 0) {
+        try {
+          anniversaries = await catchupScraper.scrapeCatchup({
+            tenantId,
+            accountId,
+          });
+          console.log(`[Login Catchup] ✅ Scraper found ${anniversaries.length} anniversaries for account ${accountId}`);
+        } catch (scraperError: any) {
+          // Scraper might fail if cookies aren't set up - that's okay
+          console.log(`[Login Catchup] Scraper not available for account ${accountId}: ${scraperError.message}`);
+        }
+      } else {
+        console.log(`[Login Catchup] ✅ API found ${anniversaries.length} anniversaries for account ${accountId}`);
+      }
+    } catch (error: any) {
+      console.warn(`[Login Catchup] Error fetching catchup for account ${accountId}:`, error.message);
+    }
   }
 
   // STEP 4 — REFRESH TOKEN

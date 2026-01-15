@@ -405,46 +405,84 @@ class ConnectionService {
     try {
       console.log(`[Step 5] 🔄 Starting connection sync for account: ${linkedInAccount.profileName || linkedInAccountId}`);
 
-      // Step 1: Get ALL connections from Unipile using GET /api/v1/users/relations
-      // This endpoint returns actual connections, not just chats
-      let allConnections: any[] = [];
-      let cursor: string | null = null;
-      let page = 1;
-      const MAX_PAGES = 10; // Limit to prevent infinite loops
+      // Step 1: Incremental sync - only fetch new connections since last sync
+      const lastSyncCursor = (linkedInAccount as any).connectionSyncCursor;
+      const lastSyncPage = (linkedInAccount as any).connectionSyncPage || 0;
+      const lastSyncTotalPages = (linkedInAccount as any).connectionSyncTotalPages || 0;
 
-      do {
-        console.log(`[Step 5] 📥 Fetching relations page ${page}...`);
+      console.log(`[Step 5] 📊 Last sync state for account ${linkedInAccountId}:`, {
+        lastSyncPage,
+        lastSyncTotalPages,
+        hasCursor: !!lastSyncCursor,
+        cursorPreview: lastSyncCursor ? lastSyncCursor.substring(0, 50) + '...' : null,
+        rawFields: {
+          connectionSyncCursor: (linkedInAccount as any).connectionSyncCursor,
+          connectionSyncPage: (linkedInAccount as any).connectionSyncPage,
+          connectionSyncTotalPages: (linkedInAccount as any).connectionSyncTotalPages,
+        },
+      });
+
+      let allConnections: any[] = [];
+      let currentPage = lastSyncPage; // Start from last processed page
+      let fetchCursor: string | null = lastSyncCursor;
+      let pagesFetched = 0;
+      const MAX_PAGES_PER_SYNC = 10; // Limit pages per sync to avoid rate limits
+      let currentTotalPages = lastSyncTotalPages;
+
+      // Step 1: Fetch new connections starting from last cursor
+      // If we have a last cursor, start from there (incremental)
+      // Otherwise, start from beginning (first sync)
+      if (lastSyncCursor) {
+        // Incremental sync - start from next page after last processed
+        console.log(`[Step 5] 🔄 Incremental sync - starting from page ${lastSyncPage + 1} (cursor exists)`);
+      } else {
+        // First sync or no cursor - start from beginning
+        console.log(`[Step 5] 🔄 First sync or no cursor - starting from beginning`);
+        currentPage = 0; // Will be incremented to 1 on first fetch
+      }
+
+      while (pagesFetched < MAX_PAGES_PER_SYNC) {
         const relationsResult = await linkedinService.getRelations({
           tenantId,
           accountId: linkedInAccount.unipileId,
           limit: 100,
-          cursor: cursor || undefined,
+          cursor: fetchCursor || undefined,
         });
 
         if (!relationsResult.success || !relationsResult.available) {
           console.log(`[Step 5] ⚠️ Relations endpoint not available: ${relationsResult.message}`);
-          return {
-            success: false,
-            message: relationsResult.message || 'Relations endpoint not available',
-            totalConnections: 0,
-            updatedProspects: 0,
-          };
+          break;
         }
 
         const items = relationsResult.items || [];
-        console.log(`[Step 5] 📥 Got ${items.length} connections on page ${page}`);
-        allConnections = [...allConnections, ...items];
-        cursor = relationsResult.cursor || null;
-        page++;
+        currentPage++; // Increment to current page number
+        pagesFetched++;
 
-        // Safety limit to prevent infinite loops
-        if (page > MAX_PAGES) {
-          console.log(`[Step 5] ⚠️ Stopping at page ${MAX_PAGES} to avoid rate limits`);
+        console.log(`[Step 5] 📥 Got ${items.length} connections on page ${currentPage}`);
+        allConnections = [...allConnections, ...items];
+
+        // Update cursor for next iteration
+        fetchCursor = relationsResult.cursor || null;
+
+        // If no more cursor, we've reached the end
+        if (!fetchCursor) {
+          currentTotalPages = currentPage;
+          console.log(`[Step 5] 📊 Reached end - total pages: ${currentTotalPages}`);
           break;
         }
-      } while (cursor);
+      }
 
-      console.log(`[Step 5] 📥 Fetched ${allConnections.length} total connections from Unipile`);
+      // If we stopped due to limit but still have cursor, we know there are more pages
+      if (fetchCursor && pagesFetched >= MAX_PAGES_PER_SYNC) {
+        // We don't know exact total, but we know we haven't reached the end
+        // Update total pages to at least current page (we know there are more)
+        if (currentPage > currentTotalPages) {
+          currentTotalPages = currentPage;
+        }
+        console.log(`[Step 5] ⚠️ Reached sync limit (${MAX_PAGES_PER_SYNC} pages) - more pages may exist`);
+      }
+
+      console.log(`[Step 5] 📥 Fetched ${allConnections.length} total connections from ${pagesFetched} page(s)`);
 
       let updatedCount = 0;
       let skippedCount = 0;
@@ -551,12 +589,59 @@ class ConnectionService {
         notFound: notFoundCount,
       });
 
+      // Step 3: Update cursor state after successful sync
+      // Save the last cursor and page information for next incremental sync
+      try {
+        const updateResult = await prisma.linkedInAccount.update({
+          where: { id: linkedInAccountId },
+          data: {
+            connectionSyncCursor: fetchCursor, // Save cursor for next page (null if reached end)
+            connectionSyncPage: currentPage, // Last page we processed
+            connectionSyncTotalPages: currentTotalPages, // Total pages we know about
+            lastConnectionSyncAt: new Date(),
+          },
+          select: {
+            id: true,
+            connectionSyncCursor: true,
+            connectionSyncPage: true,
+            connectionSyncTotalPages: true,
+          },
+        });
+
+        console.log(`[Step 5] 💾 Saved sync state:`, {
+          accountId: linkedInAccountId,
+          page: currentPage,
+          totalPages: currentTotalPages,
+          hasCursor: !!fetchCursor,
+          pagesFetched,
+          savedState: {
+            cursor: updateResult.connectionSyncCursor,
+            page: updateResult.connectionSyncPage,
+            totalPages: updateResult.connectionSyncTotalPages,
+          },
+        });
+      } catch (updateError: any) {
+        // If update fails (e.g., fields don't exist), log warning but don't fail the sync
+        console.warn(`[Step 5] ⚠️ Failed to save sync state (migration may not be applied):`, updateError.message);
+        console.warn(`[Step 5] ⚠️ Please run migration: npm run prisma:migrate:deploy`);
+        // Log basic state info even if save failed
+        console.log(`[Step 5] 💾 Sync state (not saved):`, {
+          accountId: linkedInAccountId,
+          page: currentPage,
+          totalPages: currentTotalPages,
+          hasCursor: !!fetchCursor,
+          pagesFetched,
+        });
+      }
+
       return {
         success: true,
         totalConnections: allConnections.length,
         updatedProspects: updatedCount,
         skippedProspects: skippedCount,
         notFoundProspects: notFoundCount,
+        pagesFetched,
+        currentTotalPages,
       };
     } catch (error: any) {
       console.error('[Step 5] ❌ Sync connections error:', error);

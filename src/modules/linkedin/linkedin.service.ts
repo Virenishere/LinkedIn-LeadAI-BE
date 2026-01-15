@@ -1,4 +1,4 @@
-import { prisma } from '../../db/prisma/client.js';
+import { prisma, withRetry } from '../../db/prisma/client.js';
 import { unipile, unipileConfig } from '../../config/unipile.js';
 import type { ConnectLinkedInInput } from './linkedin.validation.js';
 import axios from 'axios';
@@ -2749,10 +2749,12 @@ class LinkedInService {
   async getTenantLinkedInAccounts(tenantId: string) {
     console.log(`[getTenantLinkedInAccounts] Querying accounts for tenantId: ${tenantId}`);
 
-    const accounts = await prisma.linkedInAccount.findMany({
-      where: { tenantId },
-      orderBy: { createdAt: 'desc' },
-    });
+    const accounts = await withRetry(() =>
+      prisma.linkedInAccount.findMany({
+        where: { tenantId },
+        orderBy: { createdAt: 'desc' },
+      })
+    );
 
     console.log(`[getTenantLinkedInAccounts] Found ${accounts.length} accounts`);
     return accounts;
@@ -2779,10 +2781,12 @@ class LinkedInService {
       return this.getTenantLinkedInAccounts(adminTenantId);
     }
 
-    const user = await prisma.user.findUnique({
-      where: { id: userId },
-      select: { tenantId: true, email: true },
-    });
+    const user = await withRetry(() =>
+      prisma.user.findUnique({
+        where: { id: userId },
+        select: { tenantId: true, email: true },
+      })
+    );
 
     if (!user) {
       console.error(`[getUserLinkedInAccounts] User ${userId} not found in database`);

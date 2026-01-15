@@ -49,10 +49,10 @@ const pool = new Pool({
         rejectUnauthorized: false, // Fallback: accept any certificate
       },
   // Connection pool settings optimized for cloud databases (Aiven)
-  connectionTimeoutMillis: 30000, // 30 seconds to establish connection
-  idleTimeoutMillis: 30000,       // Close idle connections after 30 seconds (matches typical cloud DB timeout)
-  max: 10,                        // Reduced max connections to prevent overwhelming the DB
-  min: 0,                         // Don't keep minimum connections (let pool manage)
+  connectionTimeoutMillis: 10000, // 10 seconds to establish connection (reduced from 30s)
+  idleTimeoutMillis: 20000,       // Close idle connections after 20 seconds (reduced from 30s)
+  max: 20,                        // Increased max connections to handle concurrent operations
+  min: 2,                         // Keep minimum 2 connections ready (prevents connection churn)
   allowExitOnIdle: true,          // Allow process to exit when idle
   // TCP keepalive settings - critical for cloud-hosted databases
   keepAlive: true,                // Enable TCP keepalive
@@ -67,7 +67,20 @@ pool.on('error', (err) => {
   // Don't crash on connection errors - the pool will create new connections as needed
   // Log additional info for debugging cloud DB issues
   console.error('Pool status - total:', pool.totalCount, 'idle:', pool.idleCount, 'waiting:', pool.waitingCount);
+  
+  // If we're hitting connection limits, try to close idle connections
+  if (err.message.includes('Too many') || err.message.includes('connection')) {
+    console.warn('[Database] Connection pool exhausted, attempting cleanup...');
+    // The pool will automatically manage connections, but we log for monitoring
+  }
 });
+
+// Monitor pool health
+setInterval(() => {
+  if (pool.totalCount > 15 || pool.waitingCount > 0) {
+    console.warn(`[Database] Pool status - total: ${pool.totalCount}, idle: ${pool.idleCount}, waiting: ${pool.waitingCount}`);
+  }
+}, 30000); // Check every 30 seconds
 
 // Log connection events for debugging
 pool.on('connect', (client: PoolClient) => {

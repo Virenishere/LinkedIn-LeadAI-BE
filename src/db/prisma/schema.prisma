@@ -145,6 +145,11 @@ model LinkedInAccount {
   status                String                 @default("OK")
   tenantId              String
   unipileToken          String?
+  // Connection sync cursor tracking for incremental sync
+  connectionSyncCursor  String?                // Last cursor processed
+  connectionSyncPage    Int?                   // Last page number processed
+  connectionSyncTotalPages Int?                // Total pages at last sync
+  lastConnectionSyncAt  DateTime?              // Timestamp of last connection sync
   aiChats               AIChat[]
   catchupAnniversaries  CatchupAnniversary[]
   connectionAutomations ConnectionAutomation[]
