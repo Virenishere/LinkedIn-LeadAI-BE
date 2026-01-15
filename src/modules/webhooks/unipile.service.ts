@@ -505,41 +505,54 @@ class UnipileWebhookService {
       console.log(`📅 [Step 1] Next follow-up set for: ${nextFollowUpDate?.toISOString() || 'none'}`);
     }
 
-    // Trigger automatic message automation IMMEDIATELY
-    // Use await to ensure it completes, but with timeout to avoid blocking webhook too long
-    try {
-      const { connectionMessageAutomationService } = await import('../../services/connection-message-automation.service.js');
-      
-      console.log(`[Webhook] 🚀 Triggering automatic message automation for prospect ${prospect.id}...`);
-      
-      // Set a timeout promise to avoid blocking webhook for too long
-      const automationPromise = connectionMessageAutomationService.handleConnectionAccepted({
-        prospectId: prospect.id,
-        tenantId: linkedInAccount.tenantId,
-        linkedInAccountId: linkedInAccount.id,
-      });
+    // CRITICAL: Check if this connection should go through Soul Scan review first
+    // Soul Scan cutoff date: January 13, 2026 at 16:00 UTC
+    // Connections accepted after this date should use Soul Scan (requires review before sending)
+    const SOUL_SCAN_CUTOFF_DATE = new Date('2026-01-13T16:00:00.000Z');
+    const connectionAcceptedAt = prospect.connectionAcceptedAt || new Date();
+    const shouldUseSoulScan = connectionAcceptedAt >= SOUL_SCAN_CUTOFF_DATE;
 
-      // Wait up to 30 seconds for automation to complete
-      const timeoutPromise = new Promise((_, reject) => 
-        setTimeout(() => reject(new Error('Automation timeout')), 30000)
-      );
+    if (shouldUseSoulScan) {
+      console.log(`[Webhook] 🔮 Connection accepted after Soul Scan cutoff date - skipping immediate automation`);
+      console.log(`[Webhook] 📋 Soul Scan cron will generate message for review (runs every 15 minutes)`);
+      console.log(`[Webhook] ⚠️ Message will NOT be sent automatically - requires user approval via review interface`);
+    } else {
+      // Trigger automatic message automation IMMEDIATELY (only for connections before cutoff date)
+      // Use await to ensure it completes, but with timeout to avoid blocking webhook too long
+      try {
+        const { connectionMessageAutomationService } = await import('../../services/connection-message-automation.service.js');
+        
+        console.log(`[Webhook] 🚀 Triggering automatic message automation for prospect ${prospect.id}...`);
+        
+        // Set a timeout promise to avoid blocking webhook for too long
+        const automationPromise = connectionMessageAutomationService.handleConnectionAccepted({
+          prospectId: prospect.id,
+          tenantId: linkedInAccount.tenantId,
+          linkedInAccountId: linkedInAccount.id,
+        });
 
-      const result = await Promise.race([automationPromise, timeoutPromise]) as any;
-      
-      if (result?.success) {
-        console.log(`[Webhook] ✅ Message automation completed successfully for prospect ${prospect.id}`);
-      } else if (result?.retry) {
-        console.log(`[Webhook] ⏳ Message automation will retry later for prospect ${prospect.id}: ${result.reason}`);
-      } else {
-        console.log(`[Webhook] ⚠️ Message automation skipped for prospect ${prospect.id}: ${result?.reason || 'Unknown'}`);
-      }
-    } catch (error: any) {
-      if (error.message === 'Automation timeout') {
-        console.warn(`[Webhook] ⏱️ Message automation timed out for prospect ${prospect.id}, will retry via cron`);
-        // Don't fail - cron job will pick it up later
-      } else {
-        console.error(`[Webhook] ❌ Error triggering message automation for prospect ${prospect.id}:`, error.message);
-        // Don't fail webhook - cron job will retry
+        // Wait up to 30 seconds for automation to complete
+        const timeoutPromise = new Promise((_, reject) => 
+          setTimeout(() => reject(new Error('Automation timeout')), 30000)
+        );
+
+        const result = await Promise.race([automationPromise, timeoutPromise]) as any;
+        
+        if (result?.success) {
+          console.log(`[Webhook] ✅ Message automation completed successfully for prospect ${prospect.id}`);
+        } else if (result?.retry) {
+          console.log(`[Webhook] ⏳ Message automation will retry later for prospect ${prospect.id}: ${result.reason}`);
+        } else {
+          console.log(`[Webhook] ⚠️ Message automation skipped for prospect ${prospect.id}: ${result?.reason || 'Unknown'}`);
+        }
+      } catch (error: any) {
+        if (error.message === 'Automation timeout') {
+          console.warn(`[Webhook] ⏱️ Message automation timed out for prospect ${prospect.id}, will retry via cron`);
+          // Don't fail - cron job will pick it up later
+        } else {
+          console.error(`[Webhook] ❌ Error triggering message automation for prospect ${prospect.id}:`, error.message);
+          // Don't fail webhook - cron job will retry
+        }
       }
     }
 

@@ -641,21 +641,33 @@ class ConnectionService {
           connectedAt: connectedAt.toISOString(),
         });
 
-        // Trigger automatic message automation for newly accepted connection
-        try {
-          const { connectionMessageAutomationService } = await import('../../services/connection-message-automation.service.js');
-          // Trigger in background (don't await to avoid blocking sync)
-          connectionMessageAutomationService.handleConnectionAccepted({
-            prospectId: prospect.id,
-            tenantId,
-            linkedInAccountId: linkedInAccountId,
-          }).catch((error: any) => {
-            console.error(`[Step 5] Error triggering message automation for prospect ${prospect.id}:`, error.message);
-          });
-          console.log(`[Step 5] 🚀 Triggered message automation for prospect ${prospect.id}`);
-        } catch (error: any) {
-          console.error(`[Step 5] Failed to trigger message automation:`, error.message);
-          // Don't fail the sync if automation trigger fails
+        // CRITICAL: Check if this connection should go through Soul Scan review first
+        // Soul Scan cutoff date: January 13, 2026 at 16:00 UTC
+        // Connections accepted after this date should use Soul Scan (requires review before sending)
+        const SOUL_SCAN_CUTOFF_DATE = new Date('2026-01-13T16:00:00.000Z');
+        const shouldUseSoulScan = connectedAt >= SOUL_SCAN_CUTOFF_DATE;
+
+        if (shouldUseSoulScan) {
+          console.log(`[Step 5] 🔮 Connection accepted after Soul Scan cutoff date - skipping immediate automation`);
+          console.log(`[Step 5] 📋 Soul Scan cron will generate message for review (runs every 15 minutes)`);
+          console.log(`[Step 5] ⚠️ Message will NOT be sent automatically - requires user approval via review interface`);
+        } else {
+          // Trigger automatic message automation for newly accepted connection (only for connections before cutoff date)
+          try {
+            const { connectionMessageAutomationService } = await import('../../services/connection-message-automation.service.js');
+            // Trigger in background (don't await to avoid blocking sync)
+            connectionMessageAutomationService.handleConnectionAccepted({
+              prospectId: prospect.id,
+              tenantId,
+              linkedInAccountId: linkedInAccountId,
+            }).catch((error: any) => {
+              console.error(`[Step 5] Error triggering message automation for prospect ${prospect.id}:`, error.message);
+            });
+            console.log(`[Step 5] 🚀 Triggered message automation for prospect ${prospect.id}`);
+          } catch (error: any) {
+            console.error(`[Step 5] Failed to trigger message automation:`, error.message);
+            // Don't fail the sync if automation trigger fails
+          }
         }
       }
 
