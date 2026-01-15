@@ -24,6 +24,16 @@ import type { ProspectStatus } from '../types/prisma.js';
  *    - Unknown → Review (no automation)
  */
 
+/**
+ * CUTOFF DATE
+ * 
+ * Only connections accepted AFTER this date will receive automatic messages.
+ * This prevents sending messages to previously accepted connections when the feature is enabled.
+ * 
+ * Set to: January 13, 2026 at 16:00 UTC
+ */
+const CUTOFF_DATE = new Date('2026-01-13T16:00:00.000Z');
+
 interface MessageAutomationData {
   prospectId: string;
   tenantId: string;
@@ -52,6 +62,12 @@ export class ConnectionMessageAutomationService {
 
     if (!prospect) {
       throw new Error(`Prospect not found: ${data.prospectId}`);
+    }
+
+    // Check if connection was accepted before cutoff date
+    if (!prospect.connectionAcceptedAt || prospect.connectionAcceptedAt < CUTOFF_DATE) {
+      console.log(`[Message Automation] Connection accepted before cutoff date (${CUTOFF_DATE.toISOString()}), skipping automation for prospect ${data.prospectId}`);
+      return { success: false, reason: 'Connection accepted before cutoff date' };
     }
 
     // Check if Message 1 has already been sent

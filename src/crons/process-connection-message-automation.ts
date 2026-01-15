@@ -13,6 +13,16 @@ import { connectionMessageAutomationService } from '../services/connection-messa
  * Schedule: Runs every 30 minutes
  */
 
+/**
+ * CUTOFF DATE
+ * 
+ * Only connections accepted AFTER this date will receive automatic messages.
+ * This prevents sending messages to previously accepted connections when the feature is enabled.
+ * 
+ * Set to: January 13, 2026 at 16:00 UTC
+ */
+const CUTOFF_DATE = new Date('2026-01-13T16:00:00.000Z');
+
 const BATCH_SIZE = 10; // Process up to 10 prospects per run
 const DELAY_BETWEEN_PROSPECTS_MS = 5000; // 5 seconds between each
 
@@ -71,11 +81,15 @@ async function processNewConnections() {
 
   // Find prospects that need Message 1:
   // 1. Connection accepted but no message sent yet
+  // 2. Connection accepted AFTER the cutoff date (January 13, 2026 16:00 UTC)
   const newConnections = await prisma.prospect.findMany({
     where: {
       status: 'ACCEPTED_REQUEST',
       messagesSentCount: 0,
-      connectionAcceptedAt: { not: null },
+      connectionAcceptedAt: { 
+        not: null,
+        gte: CUTOFF_DATE, // Only process connections accepted after cutoff date
+      },
       hasReplied: false,
       pausedAutomation: false,
     },
