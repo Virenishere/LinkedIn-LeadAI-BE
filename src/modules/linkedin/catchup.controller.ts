@@ -543,9 +543,11 @@ export class CatchupController {
           
           if (errorData.type === 'errors/invalid_recipient' || errorData.detail?.includes('Recipient cannot be reached')) {
             // Check if we used a public identifier
-            const usedPublicId = linkedInProfileId.includes('-') && 
-                                 !linkedInProfileId.startsWith('urn:li:') && 
-                                 !linkedInProfileId.startsWith('AC');
+            // Get the original LinkedIn ID from anniversary since linkedInProfileId is out of scope in catch block
+            const originalLinkedInId = anniversary.linkedInId || anniversary.linkedInUrl?.split('/in/')[1]?.split('/')[0] || '';
+            const usedPublicId = originalLinkedInId && originalLinkedInId.includes('-') && 
+                                 !originalLinkedInId.startsWith('urn:li:') && 
+                                 !originalLinkedInId.startsWith('AC');
             
             if (usedPublicId) {
               errorMessage = 'Cannot send message: Invalid LinkedIn profile ID format. The profile ID appears to be a public identifier (username), which is not supported for sending messages.';

@@ -659,6 +659,18 @@ router.post('/generate', async (req, res) => {
         // Step 2: Generate soul scan message
         const customPrompt = prospect.connectionAutomation?.welcomeMessagePrompt || undefined;
         
+        // Helper to convert JsonArray to string[]
+        const toStringArray = (value: any): string[] | undefined => {
+          if (!value) return undefined;
+          if (Array.isArray(value)) {
+            return value.filter((item): item is string => typeof item === 'string');
+          }
+          if (typeof value === 'string') {
+            return [value];
+          }
+          return undefined;
+        };
+
         const prospectData: WelcomeMessageProspectData = {
           firstName: prospect.firstName,
           lastName: prospect.lastName,
@@ -669,10 +681,8 @@ router.post('/generate', async (req, res) => {
           location: prospect.location || undefined,
           summary: prospect.summary || undefined,
           profileSummary: prospect.profileSummary || undefined,
-          painPoints: Array.isArray(prospect.painPoints) ? prospect.painPoints : 
-                      (prospect.painPoints ? [prospect.painPoints] : undefined),
-          interests: Array.isArray(prospect.interests) ? prospect.interests :
-                     (prospect.interests ? [prospect.interests] : undefined),
+          painPoints: toStringArray(prospect.painPoints),
+          interests: toStringArray(prospect.interests),
         };
 
         const prompt = welcomeMessagePrompt(prospectData, customPrompt);
