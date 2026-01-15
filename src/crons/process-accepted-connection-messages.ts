@@ -23,8 +23,9 @@ import { updateDailyStats } from '../modules/linkedin/linkedin-scraping.controll
  * 1. FINDS accepted connections that haven't received a message yet (after cutoff date)
  * 2. SOUL SCANS their profile (analyzes tone, worldview, brilliance, essence)
  * 3. GENERATES a poetic, pitch-free message that creates emotional resonance
- * 4. SENDS the message via LinkedIn API
- * 5. UPDATES status and tracking
+ * 4. STORES the message and marks it as pending review (requires user approval)
+ * 5. USER reviews and approves the message via UI
+ * 6. MESSAGE is sent via LinkedIn API after approval
  * 
  * The Soul Scan message is designed to:
  * - Mirror their communication style
@@ -179,76 +180,29 @@ export async function runAcceptedConnectionMessageProcessing(): Promise<{
         results.messagesGenerated++;
         console.log(`[Soul Scan] ✅ Message crafted for ${prospect.fullName} (${message.length} chars)`);
 
-        // Step 3: Wait before sending (human-like timing)
-        const messageDelay = prospect.connectionAutomation?.welcomeMessageDelay || 30;
-        console.log(`[Soul Scan] ⏳ Waiting ${messageDelay}s before sending...`);
-        await delay(Math.min(messageDelay * 1000, 300000)); // Max 5 min delay
-
-        // Step 4: Send the Soul Scan message
-        console.log(`[Soul Scan] 📤 Sending to ${prospect.fullName}...`);
+        // Step 3: Store message and mark as pending review (instead of sending immediately)
+        console.log(`[Soul Scan] 📋 Marking message for review for ${prospect.fullName}...`);
         
-        const sendResult = await sendWelcomeMessage(prospect, message);
-
-        if (sendResult.success) {
-          results.messagesSent++;
-          
-          // Update prospect status - use updateMany with id to prevent race conditions
-          const updateResult = await prisma.prospect.updateMany({
-            where: { 
-              id: prospect.id,
-              sentFirstMessage: false, // Only update if not already sent (prevents duplicate sends)
-              firstMessageSentAt: null, // Additional check
-            },
-            data: {
-              status: 'MESSAGE_1_SENT' as ProspectStatus,
-              adjustedMessage1: message,
-              sentFirstMessage: true,
-              firstMessageSentAt: new Date(),
-              lastMessageAt: new Date(),
-              messagesSentCount: { increment: 1 },
-              totalMessageCount: { increment: 1 },
-            },
-          });
-          
-          if (updateResult.count === 0) {
-            console.log(`[Soul Scan] ⚠️ Prospect ${prospect.fullName} was already updated (duplicate send prevented)`);
-          }
-
-          // Update automation stats
-          if (prospect.connectionAutomationId) {
-            await prisma.connectionAutomation.update({
-              where: { id: prospect.connectionAutomationId },
-              data: {
-                welcomeMessagesSent: { increment: 1 },
-              },
-            });
-          }
-
-          // Track daily stats
-          if (prospect.searchAutomationId) {
-            await updateDailyStats(prospect.searchAutomationId, {
-              firstMessagesSent: 1,
-            });
-          }
-
-          console.log(`[Soul Scan] ✅ Message sent to ${prospect.fullName} 💫`);
+        // Update prospect with generated message and mark as requiring review
+        const updateResult = await prisma.prospect.updateMany({
+          where: { 
+            id: prospect.id,
+            sentFirstMessage: false, // Only update if not already sent (prevents duplicate sends)
+            firstMessageSentAt: null, // Additional check
+            adjustedMessage1: null, // Only if message not already generated
+          },
+          data: {
+            adjustedMessage1: message,
+            reviewRequired: true, // Mark as pending review
+            messagesGeneratedAt: new Date(),
+            // Keep status as ACCEPTED_REQUEST until user approves
+          },
+        });
+        
+        if (updateResult.count === 0) {
+          console.log(`[Soul Scan] ⚠️ Prospect ${prospect.fullName} was already updated (duplicate generation prevented)`);
         } else {
-          results.failed++;
-          results.errors.push(`${prospect.fullName}: ${sendResult.error}`);
-          
-          // If they're not actually connected, mark them so we don't retry forever
-          if (sendResult.notConnected) {
-            console.log(`[Soul Scan] ⚠️ ${prospect.fullName} is NOT actually connected - marking as CONNECTION_PENDING`);
-            await prisma.prospect.update({
-              where: { id: prospect.id },
-              data: {
-                status: 'CONNECTION_PENDING' as ProspectStatus, // Revert to pending - connection was a false positive
-                getRequest: 'Not actually connected - sync false positive',
-              },
-            });
-          }
-          
-          console.log(`[Soul Scan] ❌ Failed to send to ${prospect.fullName}: ${sendResult.error}`);
+          console.log(`[Soul Scan] ✅ Message stored and marked for review for ${prospect.fullName} 👀`);
         }
 
         // Delay before processing next connection
@@ -298,6 +252,7 @@ export async function runAcceptedConnectionMessageProcessing(): Promise<{
  */
 async function findProspectsForWelcomeMessage(): Promise<any[]> {
   // Find ONLY NEW accepted prospects (after cutoff date) that need welcome messages
+  // Exclude prospects that already have a message pending review
   const prospects = await prisma.prospect.findMany({
     where: {
       status: 'ACCEPTED_REQUEST',
@@ -309,6 +264,9 @@ async function findProspectsForWelcomeMessage(): Promise<any[]> {
       },
       // CRITICAL: Check that firstMessageSentAt is null to prevent duplicate sends
       firstMessageSentAt: null,
+      // Exclude prospects that already have a message pending review
+      reviewRequired: false,
+      adjustedMessage1: null, // Only process if message not already generated
       // Must have a linked LinkedIn account
       linkedInAccountId: { not: null },
       // Must have a way to message them

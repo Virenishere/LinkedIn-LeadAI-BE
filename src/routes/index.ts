@@ -25,6 +25,7 @@ import adminTenantRoutes from '../modules/auth/admin/tenents/admin.tenant.routes
 import aiChatRoutes from '../modules/ai-chat/ai-chat.routes.js';
 import inmailRoutes from '../modules/inmail/inmail.routes.js';
 import flowManagerRoutes from '../modules/flow-manager/flow-manager.routes.js';
+import soulScanRoutes from '../modules/soul-scan/soul-scan.routes.js';
 
 const router = Router();
 
@@ -58,6 +59,7 @@ router.use('/automations', automationRoutes);
 router.use('/ai-chat', aiChatRoutes);
 router.use('/inmail', inmailRoutes); // Step 9: InMail routes for Open Profile prospects
 router.use('/flow-manager', flowManagerRoutes); // Step 10: Daily Flow Assignment management
+router.use('/soul-scan', soulScanRoutes); // Soul Scan message review and approval
 
 // Webhooks (no auth required)
 router.use('/webhooks', webhookRoutes);
