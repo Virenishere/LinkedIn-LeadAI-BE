@@ -2895,6 +2895,29 @@ class LinkedInService {
     const expiresOn = new Date(Date.now() + 5 * 60 * 1000).toISOString();
     const notifyUrl = `${baseUrl}/api/v1/unipile/auth/callback`;
 
+    // Get frontend URL for redirect after authentication
+    const frontendUrl = process.env.FRONTEND_URL || process.env.NEXT_PUBLIC_API_URL?.replace('/api', '') || 'http://localhost:3000';
+    const successRedirectUrl = `${frontendUrl}/linkedin/auth/success`;
+
+    console.log('[generateHostedAuthLink] Configuration:', {
+      baseUrl,
+      notifyUrl,
+      frontendUrl,
+      successRedirectUrl,
+      userId,
+      tenantId,
+    });
+
+    // Warn if using localhost (webhook won't work)
+    if (baseUrl.includes('localhost') || baseUrl.includes('127.0.0.1')) {
+      console.warn(
+        '⚠️ [generateHostedAuthLink] WARNING: API_BASE_URL is localhost. Unipile webhook callback will not work!',
+      );
+      console.warn(
+        '⚠️ [generateHostedAuthLink] Set API_BASE_URL to your public URL (e.g., https://yourdomain.com)',
+      );
+    }
+
     const payload: any = {
       type,
       providers: ['LINKEDIN'],
@@ -2902,6 +2925,8 @@ class LinkedInService {
       expiresOn,
       notify_url: notifyUrl,
       name: userId,
+      // Add redirect URL if supported by Unipile
+      redirect_url: successRedirectUrl,
     };
 
     if (type === 'reconnect' && accountId) {
@@ -3053,6 +3078,8 @@ class LinkedInService {
     }
 
     const unipileAccounts = await this.fetchAllUnipileAccounts();
+    
+    console.log(`[syncAllUnipileAccounts] Fetched ${unipileAccounts.length} accounts from Unipile`);
 
     const results = {
       created: 0,
@@ -3061,14 +3088,46 @@ class LinkedInService {
       accounts: [] as any[],
     };
 
+    // Get existing accounts for this tenant to know which ones to sync
+    const existingTenantAccounts = await prisma.linkedInAccount.findMany({
+      where: { tenantId: finalTenantId },
+      select: { unipileId: true },
+    });
+    const existingUnipileIds = new Set(existingTenantAccounts.map((a) => a.unipileId));
+    
+    console.log(`[syncAllUnipileAccounts] Tenant ${finalTenantId} has ${existingUnipileIds.size} existing accounts`);
+
     for (const unipileAccount of unipileAccounts) {
       try {
         const accountId = unipileAccount.id || unipileAccount.account_id;
-        if (!accountId) continue;
+        if (!accountId) {
+          console.log(`[syncAllUnipileAccounts] Skipping account - no account ID`);
+          continue;
+        }
 
+        const accountName = unipileAccount.name || unipileAccount.profileName;
+        console.log(`[syncAllUnipileAccounts] Processing account ${accountId} (name: ${accountName})`);
+
+        // Check if account exists anywhere in database
         const existing = await prisma.linkedInAccount.findUnique({
           where: { unipileId: accountId },
         });
+
+        // If account exists but belongs to different tenant, skip it
+        if (existing && existing.tenantId !== finalTenantId) {
+          console.log(
+            `[syncAllUnipileAccounts] Skipping account ${accountId} - belongs to different tenant (${existing.tenantId} vs ${finalTenantId})`,
+          );
+          continue;
+        }
+
+        // If account doesn't exist anywhere, create it for this tenant
+        // This handles cases where user connected via Unipile dashboard directly
+        if (!existing) {
+          console.log(
+            `[syncAllUnipileAccounts] Account ${accountId} not found in database - will create for tenant ${finalTenantId}`,
+          );
+        }
 
         const profileName =
           unipileAccount.name ||
@@ -3081,8 +3140,7 @@ class LinkedInService {
         const status = hasOkSource ? 'OK' : 'CREDENTIALS';
 
         if (existing) {
-          if (existing.tenantId !== finalTenantId) continue;
-
+          // Update existing account
           const updated = await prisma.linkedInAccount.update({
             where: { unipileId: accountId },
             data: {
@@ -3097,7 +3155,10 @@ class LinkedInService {
           });
           results.updated++;
           results.accounts.push(updated);
+          console.log(`[syncAllUnipileAccounts] ✅ Updated account ${accountId}`);
         } else {
+          // Create new account if it doesn't exist anywhere
+          // This handles accounts created directly in Unipile dashboard
           const created = await prisma.linkedInAccount.create({
             data: {
               unipileId: accountId,
@@ -3113,6 +3174,7 @@ class LinkedInService {
           });
           results.created++;
           results.accounts.push(created);
+          console.log(`[syncAllUnipileAccounts] ✅ Created new account ${accountId} for tenant ${finalTenantId}`);
         }
       } catch (error: any) {
         results.errors.push(`Failed to sync account: ${error.message}`);

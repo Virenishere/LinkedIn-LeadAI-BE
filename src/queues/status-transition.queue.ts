@@ -14,6 +14,9 @@ export interface StatusTransitionJobData {
   metadata?: Record<string, any>;
 }
 
+// Track if Redis error has been logged to avoid spam
+let statusTransitionQueueErrorLogged = false;
+
 export const statusTransitionQueue = new Queue('status-transition', {
   connection: redisConnection,
   defaultJobOptions: {
@@ -31,6 +34,26 @@ export const statusTransitionQueue = new Queue('status-transition', {
       age: 30 * 24 * 3600,
     },
   },
+});
+
+// Handle queue errors silently for Redis connection issues
+statusTransitionQueue.on('error', (err: any) => {
+  const isRedisError = err.code === 'ECONNREFUSED' || 
+                       err.code === 'ETIMEDOUT' ||
+                       err.errorno === 'ETIMEDOUT' ||
+                       err.message?.includes('ECONNREFUSED') ||
+                       err.message?.includes('ETIMEDOUT') ||
+                       err.message?.includes('timeout') ||
+                       err.message?.includes('connect ETIMEDOUT') ||
+                       err.name === 'AggregateError';
+  if (isRedisError) {
+    if (!statusTransitionQueueErrorLogged) {
+      console.error('[Status Transition Queue] Redis connection/timeout error - will retry automatically');
+      statusTransitionQueueErrorLogged = true;
+    }
+  } else {
+    console.error('[Status Transition Queue] Error:', err);
+  }
 });
 
 export async function enqueueStatusTransition(data: StatusTransitionJobData) {

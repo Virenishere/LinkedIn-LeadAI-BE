@@ -9,6 +9,9 @@ export interface ScheduleFollowUpJobData {
   triggeredBy: 'CRON' | 'MANUAL' | 'MESSAGE_SENT' | string;
 }
 
+// Track if Redis error has been logged to avoid spam
+let followUpSchedulerQueueErrorLogged = false;
+
 export const followUpSchedulerQueue = new Queue('follow-up-scheduler', {
   connection: redisConnection,
   defaultJobOptions: {
@@ -26,6 +29,26 @@ export const followUpSchedulerQueue = new Queue('follow-up-scheduler', {
       age: 14 * 24 * 3600,
     },
   },
+});
+
+// Handle queue errors silently for Redis connection issues
+followUpSchedulerQueue.on('error', (err: any) => {
+  const isRedisError = err.code === 'ECONNREFUSED' || 
+                       err.code === 'ETIMEDOUT' ||
+                       err.errorno === 'ETIMEDOUT' ||
+                       err.message?.includes('ECONNREFUSED') ||
+                       err.message?.includes('ETIMEDOUT') ||
+                       err.message?.includes('timeout') ||
+                       err.message?.includes('connect ETIMEDOUT') ||
+                       err.name === 'AggregateError';
+  if (isRedisError) {
+    if (!followUpSchedulerQueueErrorLogged) {
+      console.error('[Follow-Up Scheduler Queue] Redis connection/timeout error - will retry automatically');
+      followUpSchedulerQueueErrorLogged = true;
+    }
+  } else {
+    console.error('[Follow-Up Scheduler Queue] Error:', err);
+  }
 });
 
 export async function enqueueFollowUpSchedule(data: ScheduleFollowUpJobData) {

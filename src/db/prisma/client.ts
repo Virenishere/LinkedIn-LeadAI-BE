@@ -13,11 +13,102 @@ if (!connectionString) {
   throw new Error('DATABASE_URL environment variable is not set');
 }
 
-// Remove sslmode from connection string as we'll handle SSL in Pool config
-// This prevents conflicts between connection string SSL settings and Pool SSL config
-const url = new URL(connectionString);
-url.searchParams.delete('sslmode');
-connectionString = url.toString();
+/**
+ * Safely parse and reconstruct PostgreSQL connection URL
+ * Handles passwords with special characters that need URL encoding
+ */
+function parseAndReconstructConnectionUrl(urlString: string): string {
+  try {
+    // Try to parse as-is first (in case it's already properly encoded)
+    const url = new URL(urlString);
+    url.searchParams.delete('sslmode');
+    return url.toString();
+  } catch (error) {
+    // If parsing fails, the password likely contains unencoded special characters
+    // Parse manually by splitting on known delimiters
+    // Format: postgres://username:password@host:port/database?query
+    
+    // Extract protocol
+    if (!urlString.startsWith('postgres://') && !urlString.startsWith('postgresql://')) {
+      throw new Error(`Invalid PostgreSQL URL protocol. Expected postgres:// or postgresql://`);
+    }
+    
+    // Remove protocol
+    const withoutProtocol = urlString.replace(/^postgres(ql)?:\/\//, '');
+    
+    // Split on '@' to separate credentials from host/path
+    const atIndex = withoutProtocol.indexOf('@');
+    if (atIndex === -1) {
+      throw new Error('Invalid PostgreSQL URL: missing @ separator');
+    }
+    
+    const credentials = withoutProtocol.substring(0, atIndex);
+    const hostPathQuery = withoutProtocol.substring(atIndex + 1);
+    
+    // Split credentials on ':' - but password may contain ':', so we need to be careful
+    // Username is everything before the first ':', password is everything after until '@'
+    const colonIndex = credentials.indexOf(':');
+    if (colonIndex === -1) {
+      throw new Error('Invalid PostgreSQL URL: missing password separator');
+    }
+    
+    const username = credentials.substring(0, colonIndex);
+    const password = credentials.substring(colonIndex + 1);
+    
+    // Parse host:port/database?query
+    // Find the '/' that separates host:port from database
+    const slashIndex = hostPathQuery.indexOf('/');
+    if (slashIndex === -1) {
+      throw new Error('Invalid PostgreSQL URL: missing database name');
+    }
+    
+    const hostPort = hostPathQuery.substring(0, slashIndex);
+    const dbAndQuery = hostPathQuery.substring(slashIndex + 1);
+    
+    // Split host and port
+    const lastColonIndex = hostPort.lastIndexOf(':');
+    let host: string;
+    let port: string | undefined;
+    
+    if (lastColonIndex !== -1) {
+      // Check if the part after ':' is a number (port)
+      const potentialPort = hostPort.substring(lastColonIndex + 1);
+      if (/^\d+$/.test(potentialPort)) {
+        host = hostPort.substring(0, lastColonIndex);
+        port = potentialPort;
+      } else {
+        // IPv6 address or hostname with ':' in it
+        host = hostPort;
+      }
+    } else {
+      host = hostPort;
+    }
+    
+    // Split database and query
+    const queryIndex = dbAndQuery.indexOf('?');
+    const database = queryIndex !== -1 ? dbAndQuery.substring(0, queryIndex) : dbAndQuery;
+    const queryString = queryIndex !== -1 ? dbAndQuery.substring(queryIndex) : '';
+    
+    // URL encode username and password to handle special characters
+    const encodedUsername = encodeURIComponent(username);
+    const encodedPassword = encodeURIComponent(password);
+    
+    // Remove sslmode from query string if present
+    let cleanQuery = queryString;
+    if (cleanQuery) {
+      const queryParams = new URLSearchParams(cleanQuery.substring(1));
+      queryParams.delete('sslmode');
+      cleanQuery = queryParams.toString() ? `?${queryParams.toString()}` : '';
+    }
+    
+    // Reconstruct the URL with properly encoded credentials
+    const portPart = port ? `:${port}` : '';
+    return `postgresql://${encodedUsername}:${encodedPassword}@${host}${portPart}/${database}${cleanQuery}`;
+  }
+}
+
+// Parse and reconstruct connection string with proper URL encoding
+connectionString = parseAndReconstructConnectionUrl(connectionString);
 
 // Read the CA certificate - resolve path from current file location
 const currentFile = fileURLToPath(import.meta.url);
@@ -125,7 +216,7 @@ function isTransientConnectionError(error: unknown): boolean {
       message.includes('socket hang up') ||
       message.includes('socket timeout') ||
       message.includes('sockettimeout') ||
-      message.includes('unknown variant') && message.includes('timeout')
+      (message.includes('unknown variant') && message.includes('timeout'))
     );
   }
   
@@ -138,6 +229,22 @@ function isTransientConnectionError(error: unknown): boolean {
       code === 'P1008' || // Operations timed out
       code === 'P1017'    // Server has closed the connection
     );
+  }
+  
+  // Handle Prisma errors with "unknown variant SocketTimeout" - this is a socket timeout
+  if (error && typeof error === 'object') {
+    const errorStr = JSON.stringify(error).toLowerCase();
+    if (errorStr.includes('sockettimeout') || errorStr.includes('socket timeout')) {
+      return true;
+    }
+    
+    // Check for the specific Prisma error message about unknown variant
+    if ('message' in error) {
+      const msg = String(error.message).toLowerCase();
+      if (msg.includes('unknown variant') && msg.includes('timeout')) {
+        return true;
+      }
+    }
   }
   
   return false;
@@ -218,6 +325,20 @@ export async function testDatabaseConnection(retries = 3, delay = 2000): Promise
   }
   console.error('❌ All database connection attempts failed');
   return false;
+}
+
+// Helper function to get PostgreSQL version
+export async function getPostgreSQLVersion(): Promise<string | null> {
+  try {
+    const client = await pool.connect();
+    const result = await client.query('SELECT version()');
+    client.release();
+    const version = result.rows[0]?.version || null;
+    return version;
+  } catch (error) {
+    console.error('Error getting PostgreSQL version:', error);
+    return null;
+  }
 }
 
 // Helper to gracefully shutdown the pool

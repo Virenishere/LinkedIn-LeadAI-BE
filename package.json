@@ -19,6 +19,7 @@
     "automation:migrate": "node scripts/run-automation-migration.js",
     "prisma:studio": "prisma studio --schema=src/db/prisma/schema.prisma",
     "prisma:push": "prisma db push --schema=src/db/prisma/schema.prisma",
+    "prisma:seed": "node src/db/prisma/seed.js",
     "apply:catchup-migration": "node apply-catchup-anniversary-migration.js",
     "clean": "node scripts/clean-prisma.js",
     "check-node": "node scripts/kill-node.js",

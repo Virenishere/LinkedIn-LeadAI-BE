@@ -31,11 +31,16 @@ export const connectionQueue = new Queue('connection', {
 // Handle queue errors silently for Redis connection issues
 connectionQueue.on('error', (err: any) => {
   const isRedisError = err.code === 'ECONNREFUSED' || 
+                       err.code === 'ETIMEDOUT' ||
+                       err.errorno === 'ETIMEDOUT' ||
                        err.message?.includes('ECONNREFUSED') ||
+                       err.message?.includes('ETIMEDOUT') ||
+                       err.message?.includes('timeout') ||
+                       err.message?.includes('connect ETIMEDOUT') ||
                        err.name === 'AggregateError';
   if (isRedisError) {
     if (!connectionQueueErrorLogged) {
-      console.error('[Connection Queue] Redis not available - queue operations will fail until Redis is connected');
+      console.error('[Connection Queue] Redis connection/timeout error - will retry automatically');
       connectionQueueErrorLogged = true;
     }
   } else {

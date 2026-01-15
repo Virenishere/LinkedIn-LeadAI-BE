@@ -31,11 +31,16 @@ export const searchAutomationQueue = new Queue('search-automation', {
 // Handle queue errors silently for Redis connection issues
 searchAutomationQueue.on('error', (err: any) => {
   const isRedisError = err.code === 'ECONNREFUSED' || 
+                       err.code === 'ETIMEDOUT' ||
+                       err.errorno === 'ETIMEDOUT' ||
                        err.message?.includes('ECONNREFUSED') ||
+                       err.message?.includes('ETIMEDOUT') ||
+                       err.message?.includes('timeout') ||
+                       err.message?.includes('connect ETIMEDOUT') ||
                        err.name === 'AggregateError';
   if (isRedisError) {
     if (!searchAutomationQueueErrorLogged) {
-      console.error('[Search Automation Queue] Redis not available - queue operations will fail until Redis is connected');
+      console.error('[Search Automation Queue] Redis connection/timeout error - will retry automatically');
       searchAutomationQueueErrorLogged = true;
     }
   } else {

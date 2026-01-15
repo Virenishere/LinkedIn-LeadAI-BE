@@ -14,13 +14,15 @@ let globalRedisErrorLogged = false;
 process.on('unhandledRejection', (reason: any) => {
   const isRedisError = reason?.code === 'ECONNREFUSED' || 
                        reason?.message?.includes('ECONNREFUSED') ||
+                       reason?.message?.includes('Command timed out') ||
+                       reason?.message?.includes('timeout') ||
                        reason?.name === 'AggregateError' ||
                        reason?.message?.includes('Redis');
   
   if (isRedisError) {
     if (!globalRedisErrorLogged) {
-      console.error('⚠️ Redis is not available. BullMQ workers and queues will not function.');
-      console.error('   Start Redis to enable background job processing.');
+      console.error('⚠️ Redis connection/timeout error. BullMQ workers will retry automatically.');
+      console.error('   If Redis is not running, start it to enable background job processing.');
       globalRedisErrorLogged = true;
     }
     // Don't exit - allow app to continue without Redis
@@ -28,17 +30,20 @@ process.on('unhandledRejection', (reason: any) => {
     console.error('Unhandled Rejection:', reason);
   }
 });
+//
 
 // Handle uncaught exceptions similarly
 process.on('uncaughtException', (error: any) => {
   const isRedisError = error?.code === 'ECONNREFUSED' || 
                        error?.message?.includes('ECONNREFUSED') ||
+                       error?.message?.includes('Command timed out') ||
+                       error?.message?.includes('timeout') ||
                        error?.name === 'AggregateError' ||
                        error?.message?.includes('Redis');
   
   if (isRedisError) {
     if (!globalRedisErrorLogged) {
-      console.error('⚠️ Redis connection error. Background jobs disabled.');
+      console.error('⚠️ Redis connection/timeout error. Background jobs will retry automatically.');
       globalRedisErrorLogged = true;
     }
     // Don't exit for Redis errors

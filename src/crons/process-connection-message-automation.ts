@@ -1,5 +1,5 @@
 import cron from 'node-cron';
-import { prisma } from '../db/prisma/client.js';
+import { prisma, withRetry } from '../db/prisma/client.js';
 import { connectionMessageAutomationService } from '../services/connection-message-automation.service.js';
 
 /**
@@ -83,7 +83,7 @@ async function processNewConnections() {
   // 1. Connection accepted but no message sent yet
   // 2. Connection accepted AFTER the cutoff date (January 13, 2026 16:00 UTC)
   // 3. NOT pending Soul Scan review (to prevent duplicate messages)
-  const newConnections = await prisma.prospect.findMany({
+  const newConnections = await withRetry(() => prisma.prospect.findMany({
     where: {
       status: 'ACCEPTED_REQUEST',
       messagesSentCount: 0,
@@ -105,7 +105,7 @@ async function processNewConnections() {
     include: {
       linkedInAccount: true,
     },
-  });
+  }));
 
   console.log(`[Connection Message Automation] Found ${newConnections.length} new connections to process`);
 
@@ -143,7 +143,7 @@ async function processDueFollowUps() {
   console.log('[Connection Message Automation] Processing due follow-ups...');
 
   const now = new Date();
-  const dueFollowUps = await prisma.prospect.findMany({
+  const dueFollowUps = await withRetry(() => prisma.prospect.findMany({
     where: {
       nextFollowUpAt: { lte: now },
       hasReplied: false,
@@ -154,7 +154,7 @@ async function processDueFollowUps() {
     },
     take: BATCH_SIZE,
     orderBy: { nextFollowUpAt: 'asc' },
-  });
+  }));
 
   console.log(`[Connection Message Automation] Found ${dueFollowUps.length} due follow-ups`);
 

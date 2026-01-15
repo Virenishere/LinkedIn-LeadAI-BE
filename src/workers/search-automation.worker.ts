@@ -47,14 +47,16 @@ searchAutomationWorker.on('failed', (job, err) => {
 });
 
 searchAutomationWorker.on('error', (err: any) => {
-  // Only log Redis connection errors once
+  // Only log Redis connection/timeout errors once
   const isRedisError = err.code === 'ECONNREFUSED' || 
                        err.message?.includes('ECONNREFUSED') ||
                        err.message?.includes('Redis') ||
+                       err.message?.includes('Command timed out') ||
+                       err.message?.includes('timeout') ||
                        err.name === 'AggregateError';
   if (isRedisError) {
     if (!searchWorkerErrorLogged) {
-      console.error('[Search Automation Worker] Redis connection error - will retry silently');
+      console.error('[Search Automation Worker] Redis connection/timeout error - will retry silently');
       searchWorkerErrorLogged = true;
     }
     // Silently ignore subsequent Redis errors

@@ -31,11 +31,16 @@ export const scraperQueue = new Queue('scraper', {
 // Handle queue errors silently for Redis connection issues
 scraperQueue.on('error', (err: any) => {
   const isRedisError = err.code === 'ECONNREFUSED' || 
+                       err.code === 'ETIMEDOUT' ||
+                       err.errorno === 'ETIMEDOUT' ||
                        err.message?.includes('ECONNREFUSED') ||
+                       err.message?.includes('ETIMEDOUT') ||
+                       err.message?.includes('timeout') ||
+                       err.message?.includes('connect ETIMEDOUT') ||
                        err.name === 'AggregateError';
   if (isRedisError) {
     if (!scraperQueueErrorLogged) {
-      console.error('[Scraper Queue] Redis not available - queue operations will fail until Redis is connected');
+      console.error('[Scraper Queue] Redis connection/timeout error - will retry automatically');
       scraperQueueErrorLogged = true;
     }
   } else {

@@ -1,5 +1,5 @@
 import cron from 'node-cron';
-import { prisma } from '../db/prisma/client.js';
+import { prisma, withRetry } from '../db/prisma/client.js';
 import { catchupFetchService } from '../modules/linkedin/catchup-fetch.service.js';
 
 /**
@@ -115,8 +115,8 @@ async function processAccount(account: any) {
  */
 async function processAllAccounts() {
   try {
-    // Get all active LinkedIn accounts
-    const accounts = await prisma.linkedInAccount.findMany({
+    // Get all active LinkedIn accounts with retry logic for connection issues
+    const accounts = await withRetry(() => prisma.linkedInAccount.findMany({
       where: {
         isActive: true,
         status: 'OK',
@@ -127,7 +127,7 @@ async function processAllAccounts() {
         profileName: true,
         unipileId: true,
       },
-    });
+    }));
 
     if (accounts.length === 0) {
       console.log('[Catchup Cron] No active LinkedIn accounts found');

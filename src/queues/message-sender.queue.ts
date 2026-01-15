@@ -11,6 +11,9 @@ export interface SendMessageJobData {
   triggeredBy: 'CRON' | 'MANUAL' | string;
 }
 
+// Track if Redis error has been logged to avoid spam
+let messageSenderQueueErrorLogged = false;
+
 export const messageSenderQueue = new Queue('message-sender', {
   connection: redisConnection,
   defaultJobOptions: {
@@ -28,6 +31,26 @@ export const messageSenderQueue = new Queue('message-sender', {
       age: 60 * 24 * 3600,
     },
   },
+});
+
+// Handle queue errors silently for Redis connection issues
+messageSenderQueue.on('error', (err: any) => {
+  const isRedisError = err.code === 'ECONNREFUSED' || 
+                       err.code === 'ETIMEDOUT' ||
+                       err.errorno === 'ETIMEDOUT' ||
+                       err.message?.includes('ECONNREFUSED') ||
+                       err.message?.includes('ETIMEDOUT') ||
+                       err.message?.includes('timeout') ||
+                       err.message?.includes('connect ETIMEDOUT') ||
+                       err.name === 'AggregateError';
+  if (isRedisError) {
+    if (!messageSenderQueueErrorLogged) {
+      console.error('[Message Sender Queue] Redis connection/timeout error - will retry automatically');
+      messageSenderQueueErrorLogged = true;
+    }
+  } else {
+    console.error('[Message Sender Queue] Error:', err);
+  }
 });
 
 export async function enqueueSendMessage(data: SendMessageJobData, delayMs: number = 0) {
