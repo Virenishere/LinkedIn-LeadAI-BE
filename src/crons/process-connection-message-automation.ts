@@ -82,6 +82,7 @@ async function processNewConnections() {
   // Find prospects that need Message 1:
   // 1. Connection accepted but no message sent yet
   // 2. Connection accepted AFTER the cutoff date (January 13, 2026 16:00 UTC)
+  // 3. NOT pending Soul Scan review (to prevent duplicate messages)
   const newConnections = await prisma.prospect.findMany({
     where: {
       status: 'ACCEPTED_REQUEST',
@@ -92,6 +93,12 @@ async function processNewConnections() {
       },
       hasReplied: false,
       pausedAutomation: false,
+      // CRITICAL: Skip prospects that have Soul Scan messages pending review
+      // This prevents duplicate messages when both systems process the same prospect
+      reviewRequired: false, // Don't process if Soul Scan message is pending approval
+      adjustedMessage1: null, // Don't process if Soul Scan has already generated a message
+      sentFirstMessage: false, // Don't process if message was already sent (via Soul Scan or other)
+      firstMessageSentAt: null, // Additional check to ensure no message was sent
     },
     take: BATCH_SIZE,
     orderBy: { connectionAcceptedAt: 'asc' },

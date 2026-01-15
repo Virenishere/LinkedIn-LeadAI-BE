@@ -20,12 +20,15 @@ export function startAutomationTriggerCron() {
     
     try {
       // Find prospects ready to start automation
+      // IMPORTANT: Exclude Soul Scan messages that require review (reviewRequired: true)
+      // Soul Scan messages must be approved by users before automation can start
       const readyProspects = await prisma.prospect.findMany({
         where: {
           adjustedMessage1: { not: null }, // Has messages generated
           pausedAutomation: false,
           hasReplied: false,
           followUpStage: 'NO_MESSAGE_SENT', // Not started yet
+          reviewRequired: false, // Exclude Soul Scan messages pending review
           status: {
             in: ['READY_TO_SEND', 'ACCEPTED_REQUEST', 'CONNECTED'], // Ready states
           },

@@ -12,9 +12,10 @@ import type { ProspectStatus } from '../types/prisma.js';
 import { updateDailyStats } from '../modules/linkedin/linkedin-scraping.controller.js';
 
 /**
- * Soul Scan Auto-Message System
+ * Soul Scan Message Generation System
  * 
- * Automatically sends personalized, soulful welcome messages to NEWLY accepted connections.
+ * GENERATES personalized, soulful welcome messages for NEWLY accepted connections.
+ * IMPORTANT: Messages are NOT automatically sent - they require user review and approval.
  * 
  * IMPORTANT: Only processes connections accepted AFTER the cutoff date.
  * Previous connections are NOT processed automatically.
@@ -23,15 +24,18 @@ import { updateDailyStats } from '../modules/linkedin/linkedin-scraping.controll
  * 1. FINDS accepted connections that haven't received a message yet (after cutoff date)
  * 2. SOUL SCANS their profile (analyzes tone, worldview, brilliance, essence)
  * 3. GENERATES a poetic, pitch-free message that creates emotional resonance
- * 4. STORES the message and marks it as pending review (requires user approval)
- * 5. USER reviews and approves the message via UI
- * 6. MESSAGE is sent via LinkedIn API after approval
+ * 4. STORES the message and marks it as pending review (reviewRequired: true)
+ * 5. USER reviews and approves the message via UI (POST /api/v1/soul-scan/approve/:prospectId)
+ * 6. MESSAGE is ONLY sent via LinkedIn API AFTER user approval
  * 
  * The Soul Scan message is designed to:
  * - Mirror their communication style
  * - Reflect their brilliance, not their résumé
  * - Create emotional gravity without selling
  * - Make them feel deeply seen and understood
+ * 
+ * CRITICAL: Messages are NEVER sent automatically by this cron job.
+ * All messages must be reviewed and approved by users before sending.
  * 
  * Schedule: Every 15 minutes
  */
@@ -180,8 +184,12 @@ export async function runAcceptedConnectionMessageProcessing(): Promise<{
         results.messagesGenerated++;
         console.log(`[Soul Scan] ✅ Message crafted for ${prospect.fullName} (${message.length} chars)`);
 
-        // Step 3: Store message and mark as pending review (instead of sending immediately)
+        // Step 3: Store message and mark as pending review (NEVER send automatically)
         console.log(`[Soul Scan] 📋 Marking message for review for ${prospect.fullName}...`);
+        console.log(`[Soul Scan] 🔒 Message will NOT be sent until user approves via review interface`);
+        
+        // IMPORTANT: We ONLY store the message here. We NEVER send it automatically.
+        // Messages can ONLY be sent via POST /api/v1/soul-scan/approve/:prospectId after user approval.
         
         // Update prospect with generated message and mark as requiring review
         const updateResult = await prisma.prospect.updateMany({
@@ -193,9 +201,10 @@ export async function runAcceptedConnectionMessageProcessing(): Promise<{
           },
           data: {
             adjustedMessage1: message,
-            reviewRequired: true, // Mark as pending review
+            reviewRequired: true, // Mark as pending review - REQUIRED before sending
             messagesGeneratedAt: new Date(),
             // Keep status as ACCEPTED_REQUEST until user approves
+            // DO NOT set sentFirstMessage, firstMessageSentAt, or status here
           },
         });
         
@@ -513,11 +522,21 @@ async function generateWelcomeMessage(prospect: any, customPrompt?: string): Pro
 
 /**
  * Send welcome message via LinkedIn (Unipile API)
+ * 
+ * NOTE: This function is NOT called by the cron job.
+ * Messages are ONLY sent after user approval via the /api/v1/soul-scan/approve/:prospectId endpoint.
+ * This function exists for reference but should NOT be used for automatic sending.
+ * 
+ * @deprecated Do not use this function for automatic message sending. Use the approval endpoint instead.
  */
 async function sendWelcomeMessage(
   prospect: any,
   message: string
 ): Promise<{ success: boolean; error?: string; notConnected?: boolean }> {
+  // This function is intentionally not called by the cron job.
+  // Messages must be approved via the API endpoint before sending.
+  console.warn('[Soul Scan] ⚠️ sendWelcomeMessage should not be called directly. Use the approval endpoint instead.');
+  
   try {
     const attendeeId = prospect.attendeeId || prospect.attendeeProviderId || prospect.linkedInId;
     

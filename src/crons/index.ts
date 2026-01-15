@@ -107,7 +107,8 @@ export function startAllCronJobs() {
   startRejectedConnectionInmailRouter(); // Step 9E: Routes rejected/failed connections to PAID InMail (runs daily at 11:00 AM)
 
   // Soul Scan Welcome Messages - ENABLED for NEW connections only (after cutoff date)
-  startAcceptedConnectionMessageCron(); // Analyzes profile + sends Soul Scan message to newly accepted connections
+  // IMPORTANT: Messages are GENERATED and require user review/approval - NOT auto-sent
+  startAcceptedConnectionMessageCron(); // Analyzes profile + GENERATES Soul Scan messages (requires user approval before sending)
 
   // Automation Lifecycle Monitor - Recovery cron for stuck jobs
   startAutomationMonitorCron(); // Runs every 15 minutes
@@ -125,7 +126,10 @@ export function startAllCronJobs() {
   console.log('💰 Step 9D: Closed Profile InMail (PAID credits) is now ACTIVE');
   console.log('🔄 Step 9E: Rejected Connection → PAID InMail Router is now ACTIVE');
   console.log(
-    '🔮 Soul Scan Auto-Message is ENABLED for NEW connections only (after Jan 13, 2026 16:00 UTC)',
+    '🔮 Soul Scan Message Generation is ENABLED for NEW connections only (after Jan 13, 2026 16:00 UTC)',
+  );
+  console.log(
+    '   ⚠️  Soul Scan messages require user review/approval before sending - NOT auto-sent',
   );
 }
 

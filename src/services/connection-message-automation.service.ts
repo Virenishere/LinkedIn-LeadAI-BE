@@ -76,6 +76,23 @@ export class ConnectionMessageAutomationService {
       return { success: false, reason: 'Message 1 already sent' };
     }
 
+    // CRITICAL: Skip if Soul Scan message is pending review or already generated
+    // This prevents duplicate messages when both systems process the same prospect
+    if (prospect.reviewRequired === true) {
+      console.log(`[Message Automation] Soul Scan message pending review for prospect ${data.prospectId}, skipping automation`);
+      return { success: false, reason: 'Soul Scan message pending review' };
+    }
+
+    if (prospect.adjustedMessage1 !== null) {
+      console.log(`[Message Automation] Soul Scan message already generated for prospect ${data.prospectId}, skipping automation`);
+      return { success: false, reason: 'Soul Scan message already generated' };
+    }
+
+    if (prospect.sentFirstMessage === true || prospect.firstMessageSentAt !== null) {
+      console.log(`[Message Automation] First message already sent for prospect ${data.prospectId} (via Soul Scan or other), skipping automation`);
+      return { success: false, reason: 'First message already sent' };
+    }
+
     // Step 1: Analyze profile with AI
     console.log(`[Message Automation] Analyzing profile for prospect: ${prospect.fullName}`);
     const profileAnalysis = await this.analyzeProfile(prospect);
@@ -138,19 +155,33 @@ export class ConnectionMessageAutomationService {
       console.log(`[Message Automation] ✅ Message 1 sent via send API`);
 
       // Step 5: Update prospect and schedule Message 2 (after 2 days)
+      // Use updateMany with conditions to prevent race conditions if Soul Scan or other system already sent
       const message2Date = new Date();
       message2Date.setDate(message2Date.getDate() + 2);
       message2Date.setHours(9, 0, 0, 0); // 9 AM
 
-      await prisma.prospect.update({
-        where: { id: data.prospectId },
+      const updateResult = await prisma.prospect.updateMany({
+        where: { 
+          id: data.prospectId,
+          messagesSentCount: 0, // Only update if no messages sent yet (prevents duplicate updates)
+          sentFirstMessage: false, // Additional check
+          firstMessageSentAt: null, // Ensure no first message was sent
+        },
         data: {
           messagesSentCount: 1,
+          sentFirstMessage: true,
+          firstMessageSentAt: new Date(),
           lastMessageSentAt: new Date(),
           followUpStage: 'MESSAGE_1_SENT',
           nextFollowUpAt: message2Date,
+          status: 'MESSAGE_1_SENT' as ProspectStatus,
         },
       });
+
+      if (updateResult.count === 0) {
+        console.warn(`[Message Automation] ⚠️ Could not update prospect ${data.prospectId} - message may have been sent by another system`);
+        return { success: false, reason: 'Message already sent by another system', retry: false };
+      }
 
       // Schedule Message 2
       await enqueueFollowUpSchedule({
