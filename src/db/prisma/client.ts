@@ -122,9 +122,24 @@ function isTransientConnectionError(error: unknown): boolean {
       message.includes('econnrefused') ||
       message.includes('etimedout') ||
       message.includes('network') ||
-      message.includes('socket hang up')
+      message.includes('socket hang up') ||
+      message.includes('socket timeout') ||
+      message.includes('sockettimeout') ||
+      message.includes('unknown variant') && message.includes('timeout')
     );
   }
+  
+  // Check for Prisma error codes that indicate connection issues
+  if (error && typeof error === 'object' && 'code' in error) {
+    const code = String(error.code);
+    return (
+      code === 'P1001' || // Can't reach database server
+      code === 'P1002' || // Connection timeout
+      code === 'P1008' || // Operations timed out
+      code === 'P1017'    // Server has closed the connection
+    );
+  }
+  
   return false;
 }
 

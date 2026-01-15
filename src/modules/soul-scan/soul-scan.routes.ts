@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { authMiddleware } from '../../middlewares/auth.middleware.js';
-import { prisma } from '../../db/prisma/client.js';
+import { prisma, withRetry } from '../../db/prisma/client.js';
 import { linkedinService } from '../linkedin/linkedin.service.js';
 import { updateDailyStats } from '../linkedin/linkedin-scraping.controller.js';
 import type { ProspectStatus } from '../../types/prisma.js';
@@ -42,8 +42,9 @@ router.get('/pending', async (req, res) => {
     const offset = parseInt(req.query.offset as string) || 0;
 
     // Find prospects with generated messages pending review
+    // Use withRetry to handle transient connection errors (e.g., SocketTimeout)
     const [prospects, total] = await Promise.all([
-      prisma.prospect.findMany({
+      withRetry(() => prisma.prospect.findMany({
         where: {
           tenantId,
           status: 'ACCEPTED_REQUEST',
@@ -72,8 +73,8 @@ router.get('/pending', async (req, res) => {
         },
         take: limit,
         skip: offset,
-      }),
-      prisma.prospect.count({
+      })),
+      withRetry(() => prisma.prospect.count({
         where: {
           tenantId,
           status: 'ACCEPTED_REQUEST',
@@ -83,7 +84,7 @@ router.get('/pending', async (req, res) => {
           firstMessageSentAt: null,
           hasReplied: false,
         },
-      }),
+      })),
     ]);
 
     return res.json({
@@ -455,9 +456,10 @@ router.get('/stats', async (req, res) => {
       });
     }
 
+    // Use withRetry to handle transient connection errors (e.g., SocketTimeout)
     const [pending, sent, totalAccepted] = await Promise.all([
       // Pending review
-      prisma.prospect.count({
+      withRetry(() => prisma.prospect.count({
         where: {
           tenantId,
           status: 'ACCEPTED_REQUEST',
@@ -466,22 +468,22 @@ router.get('/stats', async (req, res) => {
           sentFirstMessage: false,
           firstMessageSentAt: null,
         },
-      }),
+      })),
       // Already sent
-      prisma.prospect.count({
+      withRetry(() => prisma.prospect.count({
         where: {
           tenantId,
           sentFirstMessage: true,
           firstMessageSentAt: { not: null },
         },
-      }),
+      })),
       // Total accepted connections
-      prisma.prospect.count({
+      withRetry(() => prisma.prospect.count({
         where: {
           tenantId,
           status: 'ACCEPTED_REQUEST',
         },
-      }),
+      })),
     ]);
 
     return res.json({

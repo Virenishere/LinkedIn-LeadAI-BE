@@ -392,6 +392,15 @@ class ConnectionService {
         tenantId,
         isActive: true,
       },
+      select: {
+        id: true,
+        unipileId: true,
+        profileName: true,
+        connectionSyncCursor: true,
+        connectionSyncPage: true,
+        connectionSyncTotalPages: true,
+        lastConnectionSyncAt: true,
+      },
     });
 
     if (!linkedInAccount) {
@@ -406,19 +415,20 @@ class ConnectionService {
       console.log(`[Step 5] 🔄 Starting connection sync for account: ${linkedInAccount.profileName || linkedInAccountId}`);
 
       // Step 1: Incremental sync - only fetch new connections since last sync
-      const lastSyncCursor = (linkedInAccount as any).connectionSyncCursor;
-      const lastSyncPage = (linkedInAccount as any).connectionSyncPage || 0;
-      const lastSyncTotalPages = (linkedInAccount as any).connectionSyncTotalPages || 0;
+      const lastSyncCursor = linkedInAccount.connectionSyncCursor;
+      const lastSyncPage = linkedInAccount.connectionSyncPage || 0;
+      const lastSyncTotalPages = linkedInAccount.connectionSyncTotalPages || 0;
 
       console.log(`[Step 5] 📊 Last sync state for account ${linkedInAccountId}:`, {
         lastSyncPage,
         lastSyncTotalPages,
         hasCursor: !!lastSyncCursor,
         cursorPreview: lastSyncCursor ? lastSyncCursor.substring(0, 50) + '...' : null,
+        lastSyncAt: linkedInAccount.lastConnectionSyncAt?.toISOString() || 'never',
         rawFields: {
-          connectionSyncCursor: (linkedInAccount as any).connectionSyncCursor,
-          connectionSyncPage: (linkedInAccount as any).connectionSyncPage,
-          connectionSyncTotalPages: (linkedInAccount as any).connectionSyncTotalPages,
+          connectionSyncCursor: linkedInAccount.connectionSyncCursor,
+          connectionSyncPage: linkedInAccount.connectionSyncPage,
+          connectionSyncTotalPages: linkedInAccount.connectionSyncTotalPages,
         },
       });
 
@@ -426,8 +436,49 @@ class ConnectionService {
       let currentPage = lastSyncPage; // Start from last processed page
       let fetchCursor: string | null = lastSyncCursor;
       let pagesFetched = 0;
-      const MAX_PAGES_PER_SYNC = 10; // Limit pages per sync to avoid rate limits
+      
+      // Configuration
+      const isFirstSync = !lastSyncCursor && lastSyncTotalPages === 0;
+      const MAX_PAGES_PER_INCREMENTAL_SYNC = 10; // Limit for incremental syncs
+      const MAX_PAGES_FIRST_SYNC = 1000; // Very high limit for first sync (safety net)
+      const DELAY_BETWEEN_PAGES_MS = 3000; // 3 seconds delay between page fetches to avoid rate limits
+      const SAVE_STATE_EVERY_N_PAGES = 5; // Save state every N pages for resumability (reduced for better persistence)
+      
       let currentTotalPages = lastSyncTotalPages;
+      const maxPagesForThisSync = isFirstSync ? MAX_PAGES_FIRST_SYNC : MAX_PAGES_PER_INCREMENTAL_SYNC;
+
+      // Helper function to add delay between requests
+      const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+      // Helper function to save state periodically
+      const saveStatePeriodically = async (page: number, cursor: string | null, totalPages: number) => {
+        try {
+          const updateResult = await prisma.linkedInAccount.update({
+            where: { id: linkedInAccountId },
+            data: {
+              connectionSyncCursor: cursor,
+              connectionSyncPage: page,
+              connectionSyncTotalPages: totalPages,
+              lastConnectionSyncAt: new Date(),
+            },
+            select: {
+              connectionSyncCursor: true,
+              connectionSyncPage: true,
+              connectionSyncTotalPages: true,
+            },
+          });
+          console.log(`[Step 5] 💾 Progress saved: page ${page}/${totalPages || '?'}, cursor: ${cursor ? 'exists' : 'none'}`);
+          console.log(`[Step 5] ✅ Verified saved state:`, {
+            savedPage: updateResult.connectionSyncPage,
+            savedTotalPages: updateResult.connectionSyncTotalPages,
+            savedCursor: updateResult.connectionSyncCursor ? 'exists' : 'none',
+          });
+        } catch (error: any) {
+          console.error(`[Step 5] ❌ Failed to save progress state:`, error.message);
+          console.error(`[Step 5] ❌ Error details:`, error);
+          // Don't throw - continue syncing even if state save fails
+        }
+      };
 
       // Step 1: Fetch new connections starting from last cursor
       // If we have a last cursor, start from there (incremental)
@@ -435,13 +486,21 @@ class ConnectionService {
       if (lastSyncCursor) {
         // Incremental sync - start from next page after last processed
         console.log(`[Step 5] 🔄 Incremental sync - starting from page ${lastSyncPage + 1} (cursor exists)`);
+        console.log(`[Step 5] ⏱️ Will fetch up to ${maxPagesForThisSync} pages`);
       } else {
         // First sync or no cursor - start from beginning
-        console.log(`[Step 5] 🔄 First sync or no cursor - starting from beginning`);
+        console.log(`[Step 5] 🔄 First sync detected - will sync all connections until the end`);
+        console.log(`[Step 5] ⏱️ Will fetch up to ${maxPagesForThisSync} pages with ${DELAY_BETWEEN_PAGES_MS}ms delay between pages`);
         currentPage = 0; // Will be incremented to 1 on first fetch
       }
 
-      while (pagesFetched < MAX_PAGES_PER_SYNC) {
+      while (pagesFetched < maxPagesForThisSync) {
+        // Add delay before fetching (except for first page)
+        if (pagesFetched > 0) {
+          console.log(`[Step 5] ⏳ Waiting ${DELAY_BETWEEN_PAGES_MS / 1000}s before fetching next page...`);
+          await delay(DELAY_BETWEEN_PAGES_MS);
+        }
+
         const relationsResult = await linkedinService.getRelations({
           tenantId,
           accountId: linkedInAccount.unipileId,
@@ -458,7 +517,7 @@ class ConnectionService {
         currentPage++; // Increment to current page number
         pagesFetched++;
 
-        console.log(`[Step 5] 📥 Got ${items.length} connections on page ${currentPage}`);
+        console.log(`[Step 5] 📥 Got ${items.length} connections on page ${currentPage} (${pagesFetched}/${maxPagesForThisSync} pages fetched)`);
         allConnections = [...allConnections, ...items];
 
         // Update cursor for next iteration
@@ -470,16 +529,34 @@ class ConnectionService {
           console.log(`[Step 5] 📊 Reached end - total pages: ${currentTotalPages}`);
           break;
         }
+
+        // Save state periodically during first sync for resumability
+        // Also save after every page if we're close to the limit or if it's been a while
+        if (isFirstSync) {
+          if (pagesFetched % SAVE_STATE_EVERY_N_PAGES === 0 || pagesFetched === maxPagesForThisSync - 1) {
+            await saveStatePeriodically(currentPage, fetchCursor, currentTotalPages);
+          }
+        } else {
+          // For incremental syncs, save state every few pages too
+          if (pagesFetched % 5 === 0) {
+            await saveStatePeriodically(currentPage, fetchCursor, currentTotalPages);
+          }
+        }
       }
 
       // If we stopped due to limit but still have cursor, we know there are more pages
-      if (fetchCursor && pagesFetched >= MAX_PAGES_PER_SYNC) {
+      if (fetchCursor && pagesFetched >= maxPagesForThisSync) {
         // We don't know exact total, but we know we haven't reached the end
         // Update total pages to at least current page (we know there are more)
         if (currentPage > currentTotalPages) {
           currentTotalPages = currentPage;
         }
-        console.log(`[Step 5] ⚠️ Reached sync limit (${MAX_PAGES_PER_SYNC} pages) - more pages may exist`);
+        if (isFirstSync) {
+          console.log(`[Step 5] ⚠️ Reached safety limit (${maxPagesForThisSync} pages) - more pages exist`);
+          console.log(`[Step 5] 💡 Next sync will continue from page ${currentPage + 1}`);
+        } else {
+          console.log(`[Step 5] ⚠️ Reached sync limit (${maxPagesForThisSync} pages) - more pages may exist`);
+        }
       }
 
       console.log(`[Step 5] 📥 Fetched ${allConnections.length} total connections from ${pagesFetched} page(s)`);
