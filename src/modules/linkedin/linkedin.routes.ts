@@ -441,6 +441,26 @@ router.get('/linkedin/catchup/anniversaries', authMiddleware(true), (req, res) =
 );
 
 /**
+ * POST /api/v1/unipile/linkedin/catchup/get-prospect-id
+ * Get or create prospect ID for an anniversary (for use with soul-scan approve API)
+ * Body: { anniversaryId: string, accountId: string, message?: string }
+ * Requires authentication
+ */
+router.post('/linkedin/catchup/get-prospect-id', authMiddleware(true), (req, res) =>
+  catchupController.getProspectIdForAnniversary(req, res),
+);
+
+/**
+ * POST /api/v1/unipile/linkedin/catchup/update-status
+ * Update anniversary wish status (called after soul-scan approve succeeds)
+ * Body: { anniversaryId: string, wishStatus: string, wishMessage?: string }
+ * Requires authentication
+ */
+router.post('/linkedin/catchup/update-status', authMiddleware(true), (req, res) =>
+  catchupController.updateAnniversaryStatus(req, res),
+);
+
+/**
  * POST /api/v1/unipile/linkedin/catchup/wish
  * Send a wish message for an anniversary
  * Body: { anniversaryId: string, message: string, accountId: string }

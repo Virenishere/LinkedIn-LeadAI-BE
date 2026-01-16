@@ -312,8 +312,8 @@ export class CatchupController {
     }
   }
 
-  /* ================= WISH ANNIVERSARY ================= */
-  async wishAnniversary(req: AuthRequest, res: Response) {
+  /* ================= GET PROSPECT ID FOR ANNIVERSARY ================= */
+  async getProspectIdForAnniversary(req: AuthRequest, res: Response) {
     try {
       const user = req.user;
 
@@ -324,29 +324,40 @@ export class CatchupController {
         });
       }
 
-      const { anniversaryId, message, accountId } = req.body;
+      const { anniversaryId, accountId, message } = req.body;
 
-      if (!anniversaryId || !message || !accountId) {
+      if (!anniversaryId || !accountId) {
         return res.status(400).json({
           success: false,
-          message: 'anniversaryId, message, and accountId are required',
+          message: 'anniversaryId and accountId are required',
         });
       }
 
-        // Get the anniversary
-        const anniversary = await withRetry(() =>
-          prisma.catchupAnniversary.findFirst({
-            where: {
-              id: anniversaryId,
-              tenantId: user.tenantId,
-            },
-          })
-        );
+      // Get the anniversary
+      const anniversary = await withRetry(() =>
+        prisma.catchupAnniversary.findFirst({
+          where: {
+            id: anniversaryId,
+            tenantId: user.tenantId,
+          },
+        })
+      );
 
       if (!anniversary) {
         return res.status(404).json({
           success: false,
           message: 'Anniversary not found',
+        });
+      }
+
+      // Get LinkedIn profile ID from anniversary
+      let linkedInProfileId = anniversary.linkedInId || anniversary.linkedInUrl?.split('/in/')[1]?.split('/')[0];
+      const linkedInUrl = anniversary.linkedInUrl || (linkedInProfileId ? `https://linkedin.com/in/${linkedInProfileId}` : null);
+      
+      if (!linkedInProfileId) {
+        return res.status(400).json({
+          success: false,
+          message: 'LinkedIn profile ID not found for this anniversary',
         });
       }
 
@@ -369,149 +380,454 @@ export class CatchupController {
         }
       }
 
-      // Send message via LinkedIn API/Unipile
-      try {
-        // Get LinkedIn profile ID from anniversary
-        let linkedInProfileId = anniversary.linkedInId || anniversary.linkedInUrl?.split('/in/')[1]?.split('/')[0];
-        
-        if (!linkedInProfileId) {
-          return res.status(400).json({
-            success: false,
-            message: 'LinkedIn profile ID not found for this anniversary',
+      // Find or create prospect
+      let prospect = await withRetry(() =>
+        prisma.prospect.findFirst({
+          where: {
+            tenantId: user.tenantId,
+            OR: [
+              { linkedInId: linkedInProfileId },
+              { linkedInUrl: linkedInUrl || undefined },
+              { attendeeId: linkedInProfileId },
+              { attendeeProviderId: linkedInProfileId },
+            ],
+          },
+        })
+      );
+
+      // Get active LinkedIn account for Unipile API calls
+      const linkedInAccount = await withRetry(() =>
+        prisma.linkedInAccount.findFirst({
+          where: {
+            id: resolvedAccountId,
+            tenantId: user.tenantId,
+            isActive: true,
+          },
+        })
+      );
+
+      if (!linkedInAccount || !linkedInAccount.unipileId) {
+        return res.status(400).json({
+          success: false,
+          message: 'No active LinkedIn account found',
+        });
+      }
+
+      // If prospect doesn't exist or doesn't have attendeeId/attendeeProviderId, fetch from Unipile
+      let needsProfileFetch = !prospect || (!prospect.attendeeId && !prospect.attendeeProviderId);
+      let attendeeId: string | null = null;
+      let attendeeProviderId: string | null = null;
+
+      if (needsProfileFetch) {
+        try {
+          console.log(`[Get Prospect ID] Fetching profile from Unipile for ${linkedInProfileId}...`);
+          
+          // Try to get profile using the LinkedIn ID
+          const profileData = await linkedinService.getUserProfile({
+            providerId: linkedInProfileId,
+            accountId: linkedInAccount.unipileId,
           });
+
+          if (profileData.success && profileData.profile) {
+            // Extract attendeeId and attendeeProviderId from various possible fields
+            attendeeId = profileData.profile.attendee_id || profileData.profile.attendeeId || null;
+            attendeeProviderId = profileData.profile.attendee_provider_id || profileData.profile.attendeeProviderId || null;
+            
+            // The provider_id field contains the fsd_profile ID (starts with ACo/ACw) which is what we need
+            // Check both the nested structure and direct fields
+            const providerId = profileData.profile.provider_id || 
+                              profileData.profile.providerId ||
+                              (profileData.profile as any)?.object?.provider_id ||
+                              null;
+            
+            console.log(`[Get Prospect ID] Profile data keys:`, Object.keys(profileData.profile || {}));
+            console.log(`[Get Prospect ID] Raw provider_id:`, providerId);
+            
+            if (providerId && providerId.startsWith('AC')) {
+              // provider_id is the fsd_profile ID format (ACo... or ACw...)
+              // This is what Unipile expects for messaging
+              attendeeId = providerId;
+              attendeeProviderId = providerId;
+              console.log(`[Get Prospect ID] ✅ Using provider_id as attendeeId: ${attendeeId}`);
+            } else if (!attendeeId && !attendeeProviderId) {
+              // Also check if profile.id is in the correct format (ACo/ACw)
+              const profileId = profileData.profile.id;
+              if (profileId && profileId.startsWith('AC')) {
+                attendeeId = profileId;
+                attendeeProviderId = profileId;
+                console.log(`[Get Prospect ID] ✅ Using profile.id as attendeeId: ${attendeeId}`);
+              }
+            }
+
+            console.log(`[Get Prospect ID] ✅ Final - attendeeId: ${attendeeId}, attendeeProviderId: ${attendeeProviderId}`);
+          }
+        } catch (profileError: any) {
+          console.warn(`[Get Prospect ID] Failed to fetch profile:`, profileError.message);
+          // Continue anyway - will use linkedInId as fallback
+        }
+      } else {
+        // Use existing prospect's IDs
+        attendeeId = prospect.attendeeId;
+        attendeeProviderId = prospect.attendeeProviderId;
+      }
+
+      // If prospect doesn't exist, create one
+      if (!prospect) {
+        prospect = await withRetry(() =>
+          prisma.prospect.create({
+            data: {
+              tenantId: user.tenantId,
+              linkedInAccountId: linkedInAccount.id,
+              linkedInId: linkedInProfileId,
+              linkedInUrl: linkedInUrl,
+              fullName: anniversary.fullName,
+              firstName: anniversary.firstName,
+              lastName: anniversary.lastName,
+              headline: anniversary.headline || null,
+              location: anniversary.location || null,
+              company: anniversary.company || null,
+              position: anniversary.position || null,
+              avatarUrl: anniversary.avatarUrl || null,
+              status: 'CONNECTED',
+              attendeeId: attendeeId || null,
+              attendeeProviderId: attendeeProviderId || null,
+              reviewRequired: true,
+              adjustedMessage1: message || `Happy ${anniversary.anniversaryType === 'BIRTHDAY' ? 'Birthday' : 'Anniversary'}! 🎉`,
+              sentFirstMessage: false,
+              firstMessageSentAt: null,
+            },
+          })
+        );
+      } else {
+        // Update prospect to meet soul-scan approve requirements and add attendeeId if we fetched it
+        const updateData: any = {
+          reviewRequired: true,
+          adjustedMessage1: message || prospect.adjustedMessage1 || `Happy ${anniversary.anniversaryType === 'BIRTHDAY' ? 'Birthday' : 'Anniversary'}! 🎉`,
+          sentFirstMessage: false, // Reset to allow sending
+          firstMessageSentAt: null, // Reset to allow sending
+        };
+
+        // Update attendeeId/attendeeProviderId if we fetched them
+        // Always update if we have a new value (even if prospect already has one, use the fetched one)
+        if (attendeeId) {
+          updateData.attendeeId = attendeeId;
+        }
+        if (attendeeProviderId) {
+          updateData.attendeeProviderId = attendeeProviderId;
         }
 
-        // Try to find the correct attendeeId/fsd_profile ID from prospects or connections
-        // This ensures we use the correct format that Unipile API accepts
-        let finalProfileId = linkedInProfileId;
-        
-        // Check if we have a prospect with this LinkedIn ID that has attendeeId
-        const prospect = await withRetry(() =>
-          prisma.prospect.findFirst({
+        prospect = await withRetry(() =>
+          prisma.prospect.update({
+            where: { id: prospect.id },
+            data: updateData,
+          })
+        );
+      }
+
+      // Verify prospect meets soul-scan approve requirements
+      if (!prospect.reviewRequired || !prospect.adjustedMessage1) {
+        return res.status(400).json({
+          success: false,
+          message: 'Prospect does not meet requirements. Please try again.',
+        });
+      }
+
+      // Verify we have a valid attendeeId or attendeeProviderId (not just numeric linkedInId)
+      const finalAttendeeId = prospect.attendeeId || prospect.attendeeProviderId || prospect.linkedInId;
+      const isNumericId = /^\d+$/.test(finalAttendeeId || '');
+      
+      if (!finalAttendeeId || (isNumericId && !prospect.attendeeId && !prospect.attendeeProviderId)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Cannot send message: Invalid LinkedIn profile ID format. The system needs attendeeId or attendeeProviderId to send messages.',
+          error: 'The profile ID appears to be a numeric LinkedIn ID, which is not supported for sending messages via Unipile API.',
+          help: 'Please ensure the prospect has been synced with Unipile to get the correct attendeeId format. You may need to search for this profile using the LinkedIn search feature first.',
+        });
+      }
+
+      return res.json({
+        success: true,
+        prospectId: prospect.id,
+        message: 'Prospect ready for soul-scan approve',
+        hasAttendeeId: !!prospect.attendeeId,
+        hasAttendeeProviderId: !!prospect.attendeeProviderId,
+      });
+    } catch (err: any) {
+      console.error('❌ Error getting prospect ID:', err);
+      return res.status(500).json({
+        success: false,
+        message: err.message,
+      });
+    }
+  }
+
+  /* ================= UPDATE ANNIVERSARY STATUS ================= */
+  async updateAnniversaryStatus(req: AuthRequest, res: Response) {
+    try {
+      const user = req.user;
+
+      if (!user || !user.tenantId) {
+        return res.status(401).json({
+          success: false,
+          message: 'Unauthorized',
+        });
+      }
+
+      const { anniversaryId, wishStatus, wishMessage } = req.body;
+
+      if (!anniversaryId || !wishStatus) {
+        return res.status(400).json({
+          success: false,
+          message: 'anniversaryId and wishStatus are required',
+        });
+      }
+
+      const updated = await withRetry(() =>
+        prisma.catchupAnniversary.update({
+          where: {
+            id: anniversaryId,
+            tenantId: user.tenantId,
+          },
+          data: {
+            wishStatus,
+            wishMessage: wishMessage || undefined,
+            wishedAt: wishStatus === 'SENT' ? new Date() : undefined,
+          },
+        })
+      );
+
+      return res.json({
+        success: true,
+        data: updated,
+      });
+    } catch (err: any) {
+      console.error('❌ Error updating anniversary status:', err);
+      return res.status(500).json({
+        success: false,
+        message: err.message,
+      });
+    }
+  }
+
+  /* ================= WISH ANNIVERSARY ================= */
+  async wishAnniversary(req: AuthRequest, res: Response) {
+    try {
+      const user = req.user;
+
+      if (!user || !user.tenantId) {
+        return res.status(401).json({
+          success: false,
+          message: 'Unauthorized',
+        });
+      }
+
+      const { anniversaryId, message, accountId } = req.body;
+
+      if (!anniversaryId || !message || !accountId) {
+        return res.status(400).json({
+          success: false,
+          message: 'anniversaryId, message, and accountId are required',
+        });
+      }
+
+      // Get the anniversary
+      const anniversary = await withRetry(() =>
+        prisma.catchupAnniversary.findFirst({
+          where: {
+            id: anniversaryId,
+            tenantId: user.tenantId,
+          },
+        })
+      );
+
+      if (!anniversary) {
+        return res.status(404).json({
+          success: false,
+          message: 'Anniversary not found',
+        });
+      }
+
+      // Get LinkedIn profile ID from anniversary
+      let linkedInProfileId = anniversary.linkedInId || anniversary.linkedInUrl?.split('/in/')[1]?.split('/')[0];
+      const linkedInUrl = anniversary.linkedInUrl || (linkedInProfileId ? `https://linkedin.com/in/${linkedInProfileId}` : null);
+      
+      if (!linkedInProfileId) {
+        return res.status(400).json({
+          success: false,
+          message: 'LinkedIn profile ID not found for this anniversary',
+        });
+      }
+
+      // Resolve account ID to get linkedInAccountId
+      let resolvedAccountId = accountId;
+      const isUUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(accountId);
+
+      if (!isUUID) {
+        const linkedInAccount = await withRetry(() =>
+          prisma.linkedInAccount.findFirst({
             where: {
+              OR: [{ unipileId: accountId }, { id: accountId }],
               tenantId: user.tenantId,
-              OR: [
-                { linkedInId: linkedInProfileId },
-                { linkedInUrl: { contains: linkedInProfileId } },
-                { attendeeId: linkedInProfileId },
-                { attendeeProviderId: linkedInProfileId },
-              ],
-            },
-            select: {
-              attendeeId: true,
-              attendeeProviderId: true,
-              linkedInId: true,
-              status: true,
-              connectionAcceptedAt: true,
             },
           })
         );
 
-        if (prospect) {
-          // Use attendeeId if available (most reliable format)
-          if (prospect.attendeeId) {
-            finalProfileId = prospect.attendeeId;
-            console.log(`[Wish Anniversary] Using attendeeId from prospect: ${finalProfileId}`);
-          } else if (prospect.attendeeProviderId) {
-            finalProfileId = prospect.attendeeProviderId;
-            console.log(`[Wish Anniversary] Using attendeeProviderId from prospect: ${finalProfileId}`);
-          } else if (prospect.linkedInId && prospect.linkedInId.startsWith('AC')) {
-            // fsd_profile format (starts with AC)
-            finalProfileId = prospect.linkedInId;
-            console.log(`[Wish Anniversary] Using fsd_profile ID from prospect: ${finalProfileId}`);
-          }
+        if (linkedInAccount) {
+          resolvedAccountId = linkedInAccount.id;
+        }
+      }
 
-          // Check if user is connected (status is CONNECTED or connectionAcceptedAt is set)
-          const isConnected = prospect.status === 'CONNECTED' || prospect.connectionAcceptedAt !== null;
-          if (!isConnected) {
-            return res.status(400).json({
-              success: false,
-              message: 'Cannot send message: You are not connected with this person on LinkedIn. Please connect first before sending anniversary wishes.',
-            });
-          }
-        } else {
-          // No prospect found - try to get attendeeId from Unipile API using public identifier from URL
-          const publicIdentifier = anniversary.linkedInUrl?.split('/in/')[1]?.split('/')[0] || 
-                                   (anniversary.linkedInId && anniversary.linkedInId.includes('-') ? anniversary.linkedInId : null);
-          
-          const isNumericId = /^\d+$/.test(finalProfileId);
-          const isPublicIdentifier = publicIdentifier && publicIdentifier.includes('-');
+      // Find or create prospect for soul-scan approve API
+      // The soul-scan approve API requires: reviewRequired=true, adjustedMessage1, sentFirstMessage=false
+      let prospect = await withRetry(() =>
+        prisma.prospect.findFirst({
+          where: {
+            tenantId: user.tenantId,
+            OR: [
+              { linkedInId: linkedInProfileId },
+              { linkedInUrl: linkedInUrl || undefined },
+              { attendeeId: linkedInProfileId },
+              { attendeeProviderId: linkedInProfileId },
+            ],
+          },
+          include: {
+            linkedInAccount: true,
+          },
+        })
+      );
 
-          // If we have a numeric ID or public identifier, try to get attendeeId using the public identifier
-          if ((isNumericId || isPublicIdentifier) && publicIdentifier) {
-            try {
-              // Get active LinkedIn account
-              const account = await withRetry(() =>
-                prisma.linkedInAccount.findFirst({
-                  where: {
-                    id: resolvedAccountId,
-                    tenantId: user.tenantId,
-                    isActive: true,
-                  },
-                  select: { unipileId: true },
-                })
-              );
+      // If prospect doesn't exist, create one with required fields
+      if (!prospect) {
+        console.log(`[Wish Anniversary] Creating new prospect for ${anniversary.fullName}...`);
+        
+        // Get active LinkedIn account
+        const linkedInAccount = await withRetry(() =>
+          prisma.linkedInAccount.findFirst({
+            where: {
+              id: resolvedAccountId,
+              tenantId: user.tenantId,
+              isActive: true,
+            },
+          })
+        );
 
-              if (account?.unipileId) {
-                console.log(`[Wish Anniversary] Trying to get attendeeId using public identifier: ${publicIdentifier}`);
-                
-                // Try to get profile using public identifier (username) - this works better than numeric ID
-                const profileData = await linkedinService.getUserProfile({
-                  providerId: publicIdentifier, // Use username from URL, not numeric ID
-                  accountId: account.unipileId,
-                });
-
-                if (profileData.success && profileData.profile?.attendee_id) {
-                  finalProfileId = profileData.profile.attendee_id;
-                  console.log(`[Wish Anniversary] ✅ Found attendeeId: ${finalProfileId}`);
-                } else if (profileData.profile?.id && profileData.profile.id.startsWith('AC')) {
-                  // Use fsd_profile ID if available
-                  finalProfileId = profileData.profile.id;
-                  console.log(`[Wish Anniversary] ✅ Found fsd_profile ID: ${finalProfileId}`);
-                } else if (profileData.profile?.id && !/^\d+$/.test(profileData.profile.id)) {
-                  // Use any non-numeric ID from profile
-                  finalProfileId = profileData.profile.id;
-                  console.log(`[Wish Anniversary] ✅ Found profile ID: ${finalProfileId}`);
-                } else if (isPublicIdentifier && !profileData.success) {
-                  // Public identifier and couldn't get profile
-                  return res.status(400).json({
-                    success: false,
-                    message: 'Cannot send message: Unable to retrieve profile information.',
-                    error: 'The profile could not be found or accessed via Unipile API. The profile may be locked or inaccessible.',
-                    help: 'Please verify that you are connected with this person on LinkedIn and their profile is accessible.',
-                  });
-                }
-              }
-            } catch (profileError: any) {
-              console.warn(`[Wish Anniversary] Failed to get profile for ${publicIdentifier}:`, profileError.message);
-              // If it's a 422 error, the profile might be locked or not accessible
-              if (profileError.response?.status === 422) {
-                return res.status(400).json({
-                  success: false,
-                  message: 'Cannot send message: Profile is not accessible.',
-                  error: 'The LinkedIn profile cannot be reached. The profile may be locked, private, or you may not be connected with this person.',
-                  help: 'Please verify that you are connected with this person on LinkedIn and try again.',
-                });
-              }
-              // Continue with original ID - will try to send anyway
-            }
-          } else if (isPublicIdentifier && !publicIdentifier) {
-            // Public identifier format but no URL available
-            return res.status(400).json({
-              success: false,
-              message: 'Cannot send message: Invalid LinkedIn profile ID format detected.',
-              error: 'The profile ID appears to be a public identifier (username), which is not supported for sending messages via Unipile API.',
-              help: 'To send messages, the system needs the correct LinkedIn ID format (fsd_profile ID starting with "AC", attendeeId, or member_urn). Please search for this profile using the LinkedIn search feature first to get the correct ID format, then try sending the wish again.',
-            });
-          }
+        if (!linkedInAccount) {
+          return res.status(400).json({
+            success: false,
+            message: 'No active LinkedIn account found',
+          });
         }
 
-        // Send message via LinkedIn service
+        // Create prospect with required fields for soul-scan approve
+        prospect = await withRetry(() =>
+          prisma.prospect.create({
+            data: {
+              tenantId: user.tenantId,
+              linkedInAccountId: linkedInAccount.id,
+              linkedInId: linkedInProfileId,
+              linkedInUrl: linkedInUrl,
+              fullName: anniversary.fullName,
+              firstName: anniversary.firstName,
+              lastName: anniversary.lastName,
+              headline: anniversary.headline || null,
+              location: anniversary.location || null,
+              company: anniversary.company || null,
+              position: anniversary.position || null,
+              avatarUrl: anniversary.avatarUrl || null,
+              status: 'CONNECTED', // Assume connected if we're sending wishes
+              reviewRequired: true, // Required for soul-scan approve
+              adjustedMessage1: message, // Set the wish message
+              sentFirstMessage: false, // Required for soul-scan approve
+              firstMessageSentAt: null, // Required for soul-scan approve
+            },
+            include: {
+              linkedInAccount: true,
+            },
+          })
+        );
+      } else {
+        // Prospect exists - update it to meet soul-scan approve requirements
+        console.log(`[Wish Anniversary] Updating prospect ${prospect.id} for soul-scan approve...`);
+        
+        prospect = await withRetry(() =>
+          prisma.prospect.update({
+            where: { id: prospect.id },
+            data: {
+              // Update fields if needed
+              reviewRequired: true, // Required for soul-scan approve
+              adjustedMessage1: message, // Set the wish message
+              sentFirstMessage: false, // Reset if already sent (for retry)
+              firstMessageSentAt: null, // Reset if already sent
+              // Update anniversary-related fields
+              fullName: prospect.fullName || anniversary.fullName,
+              firstName: prospect.firstName || anniversary.firstName,
+              lastName: prospect.lastName || anniversary.lastName,
+              headline: prospect.headline || anniversary.headline || null,
+              linkedInId: prospect.linkedInId || linkedInProfileId,
+              linkedInUrl: prospect.linkedInUrl || linkedInUrl,
+            },
+            include: {
+              linkedInAccount: true,
+            },
+          })
+        );
+      }
+
+      // Verify prospect has required fields for soul-scan approve
+      if (!prospect.reviewRequired || !prospect.adjustedMessage1 || prospect.sentFirstMessage) {
+        return res.status(400).json({
+          success: false,
+          message: 'Prospect does not meet requirements for sending message',
+          error: 'Prospect must have reviewRequired=true, adjustedMessage1 set, and sentFirstMessage=false',
+        });
+      }
+
+      if (!prospect.linkedInAccount?.unipileId) {
+        return res.status(400).json({
+          success: false,
+          message: 'No active LinkedIn account found for prospect',
+        });
+      }
+
+      // Use the same ID selection logic as soul-scan approve API
+      const attendeeId = prospect.attendeeId || prospect.attendeeProviderId || prospect.linkedInId;
+      
+      if (!attendeeId) {
+        return res.status(400).json({
+          success: false,
+          message: 'No attendee ID found - cannot send message',
+        });
+      }
+
+      console.log(`[Wish Anniversary] 📤 Sending wish message via soul-scan approve logic to ${prospect.fullName} using attendeeId: ${attendeeId}`);
+
+      // Send message using the same method as soul-scan approve API (linkedinService.sendMessageToConnectedUser)
+      try {
         await linkedinService.sendMessageToConnectedUser({
           tenantId: user.tenantId,
-          linkedinProfileId: finalProfileId,
+          linkedinProfileId: attendeeId,
           message: message,
         });
+
+        // Update prospect status (same as soul-scan approve)
+        await withRetry(() =>
+          prisma.prospect.updateMany({
+            where: { 
+              id: prospect.id,
+              sentFirstMessage: false, // Only update if not already sent
+              firstMessageSentAt: null,
+            },
+            data: {
+              status: 'MESSAGE_1_SENT' as any,
+              sentFirstMessage: true,
+              firstMessageSentAt: new Date(),
+              lastMessageAt: new Date(),
+              reviewRequired: false, // Clear review flag
+              messagesSentCount: { increment: 1 },
+              totalMessageCount: { increment: 1 },
+            },
+          })
+        );
 
         // Update anniversary with wish status
         const updated = await withRetry(() =>
@@ -528,35 +844,33 @@ export class CatchupController {
         return res.json({
           success: true,
           message: 'Wish sent successfully',
-          data: updated,
+          data: {
+            ...updated,
+            prospectId: prospect.id, // Return prospect ID for reference
+          },
         });
       } catch (sendError: any) {
         console.error('❌ Error sending wish message:', sendError);
         
-        // Extract more helpful error message
+        // Extract error message (same error handling as soul-scan approve)
         let errorMessage = sendError.message || 'Failed to send wish message';
-        let helpText = 'Make sure you are connected with this person on LinkedIn and their profile is accessible.';
+        let helpText = 'Make sure you are connected with this person on LinkedIn.';
         
-        // Check for specific Unipile API errors
+        // Check for "not connected" errors (same as soul-scan approve)
+        const errorMessageStr = errorMessage.toLowerCase();
+        const isNotConnected = errorMessageStr.includes('not to be first degree') || 
+                               errorMessageStr.includes('no_connection_with_recipient') ||
+                               errorMessageStr.includes('not connected');
+        
+        if (isNotConnected) {
+          errorMessage = 'Cannot send message: You are not connected with this person on LinkedIn. Please connect first before sending anniversary wishes.';
+          helpText = 'You need to be connected (1st degree) with this person on LinkedIn to send messages.';
+        }
+        
+        // Check for specific errors from Unipile API
         if (sendError.response?.data) {
           const errorData = sendError.response.data;
-          
-          if (errorData.type === 'errors/invalid_recipient' || errorData.detail?.includes('Recipient cannot be reached')) {
-            // Check if we used a public identifier
-            // Get the original LinkedIn ID from anniversary since linkedInProfileId is out of scope in catch block
-            const originalLinkedInId = anniversary.linkedInId || anniversary.linkedInUrl?.split('/in/')[1]?.split('/')[0] || '';
-            const usedPublicId = originalLinkedInId && originalLinkedInId.includes('-') && 
-                                 !originalLinkedInId.startsWith('urn:li:') && 
-                                 !originalLinkedInId.startsWith('AC');
-            
-            if (usedPublicId) {
-              errorMessage = 'Cannot send message: Invalid LinkedIn profile ID format. The profile ID appears to be a public identifier (username), which is not supported for sending messages.';
-              helpText = 'The system needs the correct LinkedIn ID format (fsd_profile ID starting with "AC", attendeeId, or member_urn) to send messages. Please search for this profile using the LinkedIn search feature first to get the correct ID format, then try sending the wish again.';
-            } else {
-              errorMessage = 'Cannot send message: The recipient profile may be locked, invalid, or you may not be connected with this person. Please verify the connection status on LinkedIn.';
-              helpText = 'Make sure you are connected with this person on LinkedIn and their profile is accessible. You may need to search for this profile first using the search feature to get the correct ID format.';
-            }
-          } else if (errorData.detail) {
+          if (errorData.detail) {
             errorMessage = `Failed to send message: ${errorData.detail}`;
           } else if (errorData.message) {
             errorMessage = `Failed to send message: ${errorData.message}`;
@@ -569,7 +883,7 @@ export class CatchupController {
             where: { id: anniversaryId },
             data: {
               wishStatus: 'FAILED',
-              wishMessage: message, // Store the message even if sending failed
+              wishMessage: message,
             },
           })
         );
