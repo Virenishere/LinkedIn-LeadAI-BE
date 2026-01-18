@@ -68,6 +68,18 @@ import {
   triggerRejectedConnectionInmailRouting,
 } from './process-rejected-connection-inmail.js';
 
+// NEW: Master InMail Automation System
+import {
+  startInmailAutomationMasterCron,
+  triggerInmailAutomation,
+} from './inmail-automation-master.cron.js';
+
+// NEW: InMail Limit Reset
+import {
+  startResetInmailLimitsCron,
+  triggerInmailLimitReset,
+} from './reset-inmail-limits.js';
+
 import {
   startAcceptedConnectionMessageCron,
   triggerAcceptedConnectionMessageProcessing,
@@ -105,6 +117,12 @@ export function startAllCronJobs() {
 
   // Step 9E: Rejected Connection → PAID InMail Router - NEW
   startRejectedConnectionInmailRouter(); // Step 9E: Routes rejected/failed connections to PAID InMail (runs daily at 11:00 AM)
+
+  // NEW: Master InMail Automation System (comprehensive workflow)
+  startInmailAutomationMasterCron(); // Master InMail Automation: Profile detection, connections, InMails, follow-ups (runs every 2 hours)
+
+  // NEW: InMail Limit Reset
+  startResetInmailLimitsCron(); // Reset daily InMail limits (runs hourly)
 
   // Soul Scan Welcome Messages - ENABLED for NEW connections only (after cutoff date)
   // IMPORTANT: Messages are GENERATED and require user review/approval - NOT auto-sent
@@ -175,6 +193,12 @@ export {
   // Step 9E: Rejected Connection → PAID InMail Router exports - NEW
   startRejectedConnectionInmailRouter,
   triggerRejectedConnectionInmailRouting,
+  // NEW: Master InMail Automation exports
+  startInmailAutomationMasterCron,
+  triggerInmailAutomation,
+  // NEW: InMail Limit Reset exports
+  startResetInmailLimitsCron,
+  triggerInmailLimitReset,
   // Step 10: Daily Flow Assignment exports
   startDailyFlowAssignmentCron,
   triggerFlowAssignment,

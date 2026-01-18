@@ -15,17 +15,80 @@ import {
   checkFollowUps,
   sendFollowUpInmail,
 } from './inmail.controller.js';
+import * as inmailWorkflowController from './inmail-workflow.controller.js';
 
 /**
- * Step 9: InMail Routes
+ * InMail Routes
  * 
- * All routes for managing InMails to Open Profile prospects
+ * Comprehensive routes for LinkedIn InMail automation workflow
  */
 
 const router = Router();
 
 // Apply auth middleware to all routes
 router.use(authMiddleware);
+
+// ================== WORKFLOW ENDPOINTS ==================
+
+/**
+ * POST /api/v1/inmail/detect-profile/:prospectId
+ * Detect if profile is Open or Closed
+ */
+router.post('/detect-profile/:prospectId', inmailWorkflowController.detectProfileType);
+
+/**
+ * POST /api/v1/inmail/connection/:prospectId
+ * Send connection request to Closed Profile
+ */
+router.post('/connection/:prospectId', inmailWorkflowController.sendConnectionRequest);
+
+/**
+ * GET /api/v1/inmail/workflow-stats
+ * Get comprehensive workflow statistics
+ */
+router.get('/workflow-stats', inmailWorkflowController.getWorkflowStats);
+
+/**
+ * GET /api/v1/inmail/limit/:linkedInAccountId
+ * Check daily InMail limit for account
+ */
+router.get('/limit/:linkedInAccountId', inmailWorkflowController.checkDailyLimit);
+
+/**
+ * POST /api/v1/inmail/trigger-automation
+ * Manually trigger InMail automation cycle
+ */
+router.post('/trigger-automation', inmailWorkflowController.triggerAutomation);
+
+/**
+ * POST /api/v1/inmail/reset-limits
+ * Manually reset daily InMail limits
+ */
+router.post('/reset-limits', inmailWorkflowController.resetLimits);
+
+/**
+ * GET /api/v1/inmail/follow-up-prospects
+ * Get prospects needing 7-day follow-up InMail
+ */
+router.get('/follow-up-prospects', inmailWorkflowController.getFollowUpProspects);
+
+/**
+ * GET /api/v1/inmail/rejected-prospects
+ * Get rejected prospects needing InMail
+ */
+router.get('/rejected-prospects', inmailWorkflowController.getRejectedProspects);
+
+/**
+ * GET /api/v1/inmail/inmail-follow-ups
+ * Get InMails needing follow-up (no reply after 7 days)
+ */
+router.get('/inmail-follow-ups', inmailWorkflowController.getInMailFollowUps);
+
+/**
+ * POST /api/v1/inmail/generate-follow-up/:prospectId
+ * Generate follow-up InMail content
+ */
+router.post('/generate-follow-up/:prospectId', inmailWorkflowController.generateFollowUpInMail);
 
 // ================== GET Routes ==================
 

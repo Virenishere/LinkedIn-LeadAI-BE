@@ -150,10 +150,17 @@ model LinkedInAccount {
   connectionSyncPage    Int?                   // Last page number processed
   connectionSyncTotalPages Int?                // Total pages at last sync
   lastConnectionSyncAt  DateTime?              // Timestamp of last connection sync
+  // InMail daily limit tracking
+  hasSalesNavigator     Boolean                @default(true)
+  dailyInmailLimit      Int                    @default(10)
+  inmailsSentToday      Int                    @default(0)
+  lastInmailResetAt     DateTime               @default(now())
   aiChats               AIChat[]
   catchupAnniversaries  CatchupAnniversary[]
   connectionAutomations ConnectionAutomation[]
+  connectionRequests    ConnectionRequest[]
   dailyUsage            DailyAccountUsage[]
+  inmailMessages        InMailMessage[]
   keywordSearchCursors  KeywordSearchCursor[]
   tenant                Tenant                 @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   LinkedInMessageQueue  LinkedInMessageQueue[]
@@ -163,6 +170,8 @@ model LinkedInAccount {
 
   @@index([tenantId])
   @@index([unipileId])
+  @@index([inmailsSentToday])
+  @@index([lastInmailResetAt])
 }
 
 model Prospect {
@@ -241,8 +250,15 @@ model Prospect {
   lastMessageSentAt         DateTime?
   leadStatus                String?                @default("UNQUALIFIED")
   reviewRequired            Boolean                @default(false)
+  // Enhanced InMail tracking fields
+  connectionStatus          ConnectionStatus       @default(NOT_CONNECTED)
+  profileAnalyzed           Boolean                @default(false)
+  inmailFollowUpAt          DateTime?
+  inmailReplied             Boolean                @default(false)
   aiChats                   AIChat[]
+  connectionRequests        ConnectionRequest[]
   conversations             Conversation[]
+  inmailMessages            InMailMessage[]
   LinkedInMessageQueue      LinkedInMessageQueue[]
   messages                  Message[]
   campaign                  Campaign?              @relation(fields: [campaignId], references: [id])
@@ -275,6 +291,9 @@ model Prospect {
   @@index([followUpStage])
   @@index([nextFollowUpAt])
   @@index([leadStatus])
+  @@index([connectionStatus])
+  @@index([profileAnalyzed])
+  @@index([inmailFollowUpAt])
 }
 
 model Campaign {
@@ -787,4 +806,71 @@ enum MessageQueueStatus {
   FAILED
   CANCELLED
   SKIPPED
+}
+
+enum ConnectionStatus {
+  NOT_CONNECTED
+  REQUEST_SENT
+  CONNECTED
+  REJECTED
+}
+
+enum InMailStatus {
+  DRAFT
+  READY_TO_SEND
+  SENT
+  FOLLOW_UP
+  REPLIED
+  FAILED
+}
+
+model ConnectionRequest {
+  id                String           @id @default(uuid())
+  prospectId        String
+  linkedInAccountId String
+  tenantId          String
+  sentAt            DateTime         @default(now())
+  status            ConnectionStatus @default(REQUEST_SENT)
+  acceptedAt        DateTime?
+  rejectedAt        DateTime?
+  message           String?
+  unipileRequestId  String?
+  errorMessage      String?
+  createdAt         DateTime         @default(now())
+  updatedAt         DateTime         @updatedAt
+  linkedInAccount   LinkedInAccount  @relation(fields: [linkedInAccountId], references: [id], onDelete: Cascade)
+  prospect          Prospect         @relation(fields: [prospectId], references: [id], onDelete: Cascade)
+
+  @@index([prospectId])
+  @@index([linkedInAccountId])
+  @@index([tenantId])
+  @@index([status])
+  @@index([sentAt])
+}
+
+model InMailMessage {
+  id                String           @id @default(uuid())
+  prospectId        String
+  linkedInAccountId String
+  tenantId          String
+  subject           String
+  message           String
+  status            InMailStatus     @default(DRAFT)
+  sentAt            DateTime?
+  followUpAt        DateTime?
+  repliedAt         DateTime?
+  unipileMessageId  String?
+  errorMessage      String?
+  isFollowUp        Boolean          @default(false)
+  createdAt         DateTime         @default(now())
+  updatedAt         DateTime         @updatedAt
+  linkedInAccount   LinkedInAccount  @relation(fields: [linkedInAccountId], references: [id], onDelete: Cascade)
+  prospect          Prospect         @relation(fields: [prospectId], references: [id], onDelete: Cascade)
+
+  @@index([prospectId])
+  @@index([linkedInAccountId])
+  @@index([tenantId])
+  @@index([status])
+  @@index([sentAt])
+  @@index([followUpAt])
 }

@@ -71,20 +71,24 @@ const app = express();
 const PORT = process.env.PORT || 8000;
 
 // MIDDLEWARES -------------------
+
+// CORS must be first, before any other middleware
+const corsOptions = {
+  origin: process.env.CORS_ORIGIN || process.env.CLIENT_URL || 'http://localhost:3000',
+  credentials: true,
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Accept'],
+  exposedHeaders: ['Content-Range', 'X-Content-Range'],
+  maxAge: 86400, // 24 hours
+  preflightContinue: false,
+  optionsSuccessStatus: 204,
+};
+
+app.use(cors(corsOptions));
+
 app.use(express.json());
 app.use(cookieParser());
-app.use(limiter);
-
-app.use(
-  cors({
-    origin: process.env.CORS_ORIGIN || process.env.CLIENT_URL || '*', // Allow all origins in development
-    credentials: true,
-    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
-  }),
-);
-
-// Handle preflight
+app.use(limiter)
 
 // ROUTES --------------------------
 app.get('/', (req, res) => {

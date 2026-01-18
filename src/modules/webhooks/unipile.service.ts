@@ -287,8 +287,25 @@ class UnipileWebhookService {
         hasReplied: true,
         lastContactedByProspectAt: new Date(),
         nextFollowUpDate,
+        // InMail reply tracking
+        inmailReplied: prospect.inmailSent ? true : prospect.inmailReplied,
       },
     });
+
+    // Update InMailMessage record if this is a reply to InMail
+    if (prospect.inmailSent) {
+      await prisma.inMailMessage.updateMany({
+        where: {
+          prospectId: prospect.id,
+          status: { in: ['SENT', 'FOLLOW_UP'] },
+        },
+        data: {
+          status: 'REPLIED',
+          repliedAt: new Date(),
+        },
+      });
+      console.log(`📧 [InMail] Marked InMail as replied for ${prospect.fullName}`);
+    }
 
     console.log(`📥 [Step 1] Message RECEIVED from ${prospect.fullName}:`, {
       direction: 'RECEIVED',
@@ -417,6 +434,20 @@ class UnipileWebhookService {
       },
     });
 
+    // Update ConnectionRequest record if exists
+    if (prospect) {
+      await prisma.connectionRequest.updateMany({
+        where: {
+          prospectId: prospect.id,
+          status: 'REQUEST_SENT',
+        },
+        data: {
+          status: 'CONNECTED',
+          acceptedAt: new Date(),
+        },
+      });
+    }
+
     // Calculate initial follow-up date for accepted connection (1 day)
     const nextFollowUpDate = followUpCalculatorService.calculateNextFollowUpDate('ACCEPTED_REQUEST');
 
@@ -495,9 +526,22 @@ class UnipileWebhookService {
         where: { id: prospect.id },
         data: {
           status: 'ACCEPTED_REQUEST' as ProspectStatus,
+          connectionStatus: 'CONNECTED',
           connectionAcceptedAt: new Date(),
           // Step 1: Set initial follow-up
           nextFollowUpDate,
+        },
+      });
+
+      // Update ConnectionRequest record
+      await prisma.connectionRequest.updateMany({
+        where: {
+          prospectId: prospect.id,
+          status: 'REQUEST_SENT',
+        },
+        data: {
+          status: 'CONNECTED',
+          acceptedAt: new Date(),
         },
       });
 
@@ -682,24 +726,31 @@ class UnipileWebhookService {
       return;
     }
 
-    // Only route closed profiles to InMail (open profiles can get free InMail)
-    if (prospect.isOpenProfile) {
-      console.log(`[Webhook] ${prospect.fullName} is an open profile, skipping InMail routing (can use free InMail)`);
-      return;
-    }
-
-    // Update status to CONNECTION_REQUEST_FAILED
+    // Update prospect and ConnectionRequest
     await prisma.prospect.update({
       where: { id: prospect.id },
       data: {
         status: 'CONNECTION_REQUEST_FAILED',
+        connectionStatus: 'REJECTED',
       },
     });
 
-    console.log(`[Webhook] ✅ Marked ${prospect.fullName} as CONNECTION_REQUEST_FAILED (will be routed to PAID InMail)`);
+    // Update ConnectionRequest record
+    await prisma.connectionRequest.updateMany({
+      where: {
+        prospectId: prospect.id,
+        status: 'REQUEST_SENT',
+      },
+      data: {
+        status: 'REJECTED',
+        rejectedAt: new Date(),
+      },
+    });
+
+    console.log(`[Webhook] ✅ Marked ${prospect.fullName} as REJECTED`);
+    console.log(`[Webhook] ${prospect.isOpenProfile ? 'Open' : 'Closed'} profile - will be routed to InMail flow`);
     
-    // Note: The cron job will pick this up and generate InMail content
-    // We don't generate it here to avoid blocking the webhook handler
+    // Note: The InMail automation cron will pick this up and generate/send InMail
   }
 
   /**
