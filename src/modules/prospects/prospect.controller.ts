@@ -408,21 +408,18 @@ export async function getCatchupProspects(req: Request, res: Response) {
       });
     }
 
-    // Get today's date range for filtering anniversaries (today only)
+    // Get today's date for filtering anniversaries (today and future)
     const today = new Date();
     today.setHours(0, 0, 0, 0);
-    const tomorrow = new Date(today);
-    tomorrow.setDate(tomorrow.getDate() + 1);
 
-    // Get catchup anniversaries that are pending and connected, specifically for today
+    // Get catchup anniversaries that are pending and connected, for today and future dates
     const catchupAnniversaries = await prisma.catchupAnniversary.findMany({
       where: {
         tenantId,
         wishStatus: 'PENDING',
         isConnected: true,
         anniversaryDate: {
-          gte: today, // Start of today
-          lt: tomorrow, // Before tomorrow (i.e., today only)
+          gte: today, // Today and future anniversaries
         },
       },
       select: {

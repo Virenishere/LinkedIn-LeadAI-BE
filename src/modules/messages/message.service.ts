@@ -7,6 +7,7 @@ interface SendMessageOptions {
   messageId: string; // Can be a messageId or chatId - will be resolved to conversation_id
   message: string;
   tenantId: string;
+  prospectId?: string; // Optional prospectId to ensure we update the correct prospect
 }
 
 class MessagesService {
@@ -15,7 +16,7 @@ class MessagesService {
    */
 
   async sendMessage(options: SendMessageOptions): Promise<any> {
-    const { messageId, message, tenantId } = options;
+    const { messageId, message, tenantId, prospectId } = options;
     // messageId can actually be a messageId or chatId - we'll resolve it
     const chatId = messageId;
 
@@ -727,14 +728,45 @@ class MessagesService {
           const payload = chatWebhook.payload as any;
           const attendeeId = payload.attendees?.[0]?.attendee_provider_id;
 
-          const prospect = await prisma.prospect.findFirst({
-            where: {
-              tenantId,
-              OR: [{ linkedInId: attendeeId }, { linkedInUrl: { contains: attendeeId } }],
-            },
-          });
+          // If prospectId was provided, use it directly to ensure we update the correct prospect
+          let prospect = null;
+          
+          if (prospectId) {
+            prospect = await prisma.prospect.findFirst({
+              where: {
+                id: prospectId,
+                tenantId, // Ensure it belongs to this tenant
+              },
+            });
+            
+            if (prospect) {
+              console.log('✅ Found prospect by provided prospectId:', prospectId);
+            } else {
+              console.warn('⚠️ Prospect not found with provided prospectId:', prospectId);
+            }
+          }
+          
+          // Fall back to finding by LinkedIn ID if prospectId wasn't provided or didn't find one
+          if (!prospect && attendeeId) {
+            prospect = await prisma.prospect.findFirst({
+              where: {
+                tenantId,
+                OR: [{ linkedInId: attendeeId }, { linkedInUrl: { contains: attendeeId } }],
+              },
+            });
+          }
 
           if (prospect) {
+            // Update prospect's chatId if we found a conversationId
+            const conversationId = payload?.chat_id || payload?.conversation_id || payload?.thread_id;
+            if (conversationId && conversationId !== prospect.chatId) {
+              await prisma.prospect.update({
+                where: { id: prospect.id },
+                data: { chatId: conversationId },
+              });
+              console.log('✅ Updated prospect chatId:', { prospectId: prospect.id, chatId: conversationId });
+            }
+            
             await prisma.message.create({
               data: {
                 prospectId: prospect.id,
@@ -748,7 +780,7 @@ class MessagesService {
               },
             });
 
-            console.log('✅ Message record created in database');
+            console.log('✅ Message record created in database for prospect:', prospect.id);
           }
         }
       } catch (dbError) {

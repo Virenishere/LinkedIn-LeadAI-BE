@@ -119,8 +119,8 @@ export async function sendMessage(req: Request, res: Response) {
       bodyKeys: Object.keys(req.body),
     });
 
-    // Accept multiple formats: messageId, chatId, profileUrl, or profileId
-    const { messageId, chatId, profileUrl, profileId, message } = req.body;
+    // Accept multiple formats: messageId, chatId, profileUrl, profileId, or prospectId
+    const { messageId, chatId, profileUrl, profileId, prospectId, message } = req.body;
 
     // Validation - need at least one identifier
     if (!messageId && !chatId && !profileUrl && !profileId) {
@@ -157,24 +157,51 @@ export async function sendMessage(req: Request, res: Response) {
           finalMessageId = conversationId;
           console.log('✅ Found conversation_id:', conversationId);
         } else {
-          // Try to find from prospect record
-          const prospect = await prisma.prospect.findFirst({
-            where: {
-              tenantId,
-              OR: [
-                ...(linkedInId ? [
-                  { linkedInId: linkedInId },
-                  { linkedInUrl: { contains: linkedInId } },
-                ] : []),
-                ...(profileUrl ? [{ linkedInUrl: profileUrl }] : []),
-              ],
-            },
-            select: { chatId: true, linkedInId: true },
-          });
+          // Try to find from prospect record - prioritize prospectId if provided
+          let prospect = null;
+          
+          if (prospectId) {
+            // If prospectId is provided, use it directly to ensure we get the correct prospect
+            console.log('🔍 ProspectId provided, fetching prospect directly:', prospectId);
+            prospect = await prisma.prospect.findFirst({
+              where: {
+                id: prospectId,
+                tenantId, // Ensure it belongs to this tenant
+              },
+              select: { id: true, chatId: true, linkedInId: true, linkedInUrl: true },
+            });
+            
+            if (!prospect) {
+              console.warn('⚠️ Prospect not found with provided prospectId:', prospectId);
+            } else {
+              console.log('✅ Found prospect by prospectId:', {
+                id: prospect.id,
+                chatId: prospect.chatId,
+                linkedInId: prospect.linkedInId,
+              });
+            }
+          }
+          
+          // If prospectId wasn't provided or didn't find a prospect, fall back to search by LinkedIn ID/URL
+          if (!prospect) {
+            prospect = await prisma.prospect.findFirst({
+              where: {
+                tenantId,
+                OR: [
+                  ...(linkedInId ? [
+                    { linkedInId: linkedInId },
+                    { linkedInUrl: { contains: linkedInId } },
+                  ] : []),
+                  ...(profileUrl ? [{ linkedInUrl: profileUrl }] : []),
+                ],
+              },
+              select: { id: true, chatId: true, linkedInId: true, linkedInUrl: true },
+            });
+          }
 
           if (prospect?.chatId) {
             finalMessageId = prospect.chatId;
-            console.log('✅ Found conversation_id from prospect chatId:', finalMessageId);
+            console.log('✅ Found conversation_id from prospect chatId:', finalMessageId, 'for prospect:', prospect.id);
           } else {
             return res.status(404).json({
               success: false,
@@ -246,10 +273,12 @@ export async function sendMessage(req: Request, res: Response) {
     }
 
     // Send message using messageId (service will resolve it to conversation_id)
+    // Pass prospectId if available so webhook processing can update the correct prospect
     const result = await messagesService.sendMessage({
       messageId: finalMessageId,
       message: message.trim(),
       tenantId,
+      prospectId: prospectId, // Pass prospectId if provided
     });
 
     res.json({

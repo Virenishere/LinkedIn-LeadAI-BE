@@ -154,24 +154,166 @@ export async function getProspectMessageTracking(req: Request, res: Response) {
     }
 
     // Get message history from webhooks
-    const messageHistory = await prisma.webhookEvent.findMany({
-      where: {
-        source: 'UNIPILE',
-        type: {
-          in: ['MESSAGE_SENT', 'MESSAGE_RECEIVED', 'message.sent', 'message.received'],
+    // The Prisma array_contains query might not work, so we fetch all and filter
+    let messageHistory: any[] = [];
+    
+    try {
+      // Try the Prisma query first (might work in some cases)
+      messageHistory = await prisma.webhookEvent.findMany({
+        where: {
+          source: 'UNIPILE',
+          type: {
+            in: ['MESSAGE_SENT', 'MESSAGE_RECEIVED', 'message.sent', 'message.received'],
+          },
+          payload: {
+            path: ['object', 'attendees'],
+            array_contains: [
+              {
+                attendee_provider_id: prospect.linkedInId,
+              },
+            ],
+          },
         },
-        payload: {
-          path: ['object', 'attendees'],
-          array_contains: [
-            {
-              attendee_provider_id: prospect.linkedInId,
+        orderBy: { createdAt: 'desc' },
+        take: 50,
+      });
+    } catch (queryError) {
+      console.warn('[Message Tracking] Prisma query failed, using fallback method:', queryError);
+    }
+    
+    // If query returned no results or failed, use fallback method
+    if (!messageHistory || messageHistory.length === 0) {
+      console.log('[Message Tracking] Using fallback method to find webhooks for LinkedIn ID:', prospect.linkedInId);
+      console.log('[Message Tracking] Prospect tenantId:', user.tenantId);
+      
+      // Get LinkedIn accounts for this tenant to filter webhooks by account_id
+      const linkedInAccounts = await prisma.linkedInAccount.findMany({
+        where: { tenantId: user.tenantId },
+        select: { unipileId: true },
+      });
+      
+      const accountIds = linkedInAccounts
+        .map((acc) => acc.unipileId)
+        .filter((id): id is string => Boolean(id));
+      
+      console.log('[Message Tracking] Found', accountIds.length, 'LinkedIn accounts for tenant');
+      
+      if (accountIds.length === 0) {
+        console.warn('[Message Tracking] No LinkedIn accounts found for tenant, cannot filter webhooks');
+      } else {
+        // Fetch all recent webhooks for this tenant and filter in JavaScript
+        // We'll search through webhooks that match the tenant's account IDs
+        const allWebhooks = await prisma.webhookEvent.findMany({
+          where: {
+            source: 'UNIPILE',
+            type: {
+              in: ['MESSAGE_SENT', 'MESSAGE_RECEIVED', 'message.sent', 'message.received'],
             },
-          ],
-        },
-      },
-      orderBy: { createdAt: 'desc' },
-      take: 50,
-    });
+            OR: accountIds.map((accountId) => ({
+              payload: {
+                path: ['account_id'],
+                equals: accountId,
+              },
+            })),
+          },
+          orderBy: { createdAt: 'desc' },
+          take: 2000, // Increase limit to search more webhooks
+        });
+        
+        console.log('[Message Tracking] Fetched', allWebhooks.length, 'webhooks from tenant accounts');
+        
+        // Filter webhooks that match the prospect's LinkedIn ID
+        messageHistory = allWebhooks.filter((w: any) => {
+          if (!prospect.linkedInId) return false;
+          
+          const payload = w.payload as any;
+          const object = payload?.object || payload?.data || payload;
+          
+          // Check attendees array (most common location)
+          const attendees = object?.attendees || payload?.attendees || [];
+          const attendeeMatch = attendees.some((a: any) => 
+            a?.attendee_provider_id === prospect.linkedInId ||
+            a?.attendee_id === prospect.linkedInId ||
+            a?.id === prospect.linkedInId ||
+            a?.provider_id === prospect.linkedInId ||
+            a?.linkedin_id === prospect.linkedInId
+          );
+          
+          // Check sender/receiver fields
+          const senderMatch = 
+            object?.sender?.id === prospect.linkedInId ||
+            object?.sender?.provider_id === prospect.linkedInId ||
+            object?.sender?.attendee_provider_id === prospect.linkedInId ||
+            object?.sender?.linkedin_id === prospect.linkedInId ||
+            payload?.sender?.id === prospect.linkedInId ||
+            payload?.sender?.provider_id === prospect.linkedInId ||
+            payload?.sender?.linkedin_id === prospect.linkedInId;
+          
+          const receiverMatch = 
+            object?.receiver?.id === prospect.linkedInId ||
+            object?.receiver?.provider_id === prospect.linkedInId ||
+            object?.receiver?.linkedin_id === prospect.linkedInId ||
+            payload?.receiver?.id === prospect.linkedInId ||
+            payload?.receiver?.provider_id === prospect.linkedInId;
+          
+          // Check message sender/receiver (nested)
+          const messageSenderMatch = 
+            object?.message?.sender?.id === prospect.linkedInId ||
+            object?.message?.sender?.provider_id === prospect.linkedInId ||
+            object?.message?.sender?.linkedin_id === prospect.linkedInId ||
+            payload?.message?.sender?.id === prospect.linkedInId;
+          
+          const messageReceiverMatch = 
+            object?.message?.receiver?.id === prospect.linkedInId ||
+            object?.message?.receiver?.provider_id === prospect.linkedInId ||
+            payload?.message?.receiver?.id === prospect.linkedInId;
+          
+          const matches = attendeeMatch || senderMatch || receiverMatch || messageSenderMatch || messageReceiverMatch;
+          
+          if (matches) {
+            console.log('[Message Tracking] Found matching webhook:', {
+              id: w.id,
+              type: w.type,
+              createdAt: w.createdAt,
+              hasAttendees: !!attendees.length,
+              hasSender: !!(object?.sender || payload?.sender),
+            });
+          }
+          
+          return matches;
+        }).slice(0, 50); // Limit to 50 most recent
+        
+        console.log(`[Message Tracking] Found ${messageHistory.length} matching webhooks using fallback method for LinkedIn ID: ${prospect.linkedInId}`);
+        
+        if (messageHistory.length === 0) {
+          console.warn('[Message Tracking] No webhooks found matching LinkedIn ID:', prospect.linkedInId);
+          console.warn('[Message Tracking] Prospect status:', prospect.status);
+          console.warn('[Message Tracking] Prospect chatId:', prospect.chatId);
+          console.warn('[Message Tracking] Searched', allWebhooks.length, 'webhooks total');
+          
+          // If prospect has a chatId, try to find webhooks by chatId instead
+          if (prospect.chatId && prospect.chatId !== 'MISSING') {
+            console.log('[Message Tracking] Trying to find webhooks by chatId:', prospect.chatId);
+            const chatIdWebhooks = allWebhooks.filter((w: any) => {
+              const payload = w.payload as any;
+              const object = payload?.object || payload?.data || payload;
+              const chatId = object?.chat_id || object?.conversation_id || object?.thread_id ||
+                           payload?.chat_id || payload?.conversation_id || payload?.thread_id;
+              return chatId === prospect.chatId;
+            });
+            
+            if (chatIdWebhooks.length > 0) {
+              console.log(`[Message Tracking] Found ${chatIdWebhooks.length} webhooks by chatId`);
+              messageHistory = chatIdWebhooks.slice(0, 50);
+            }
+          }
+          
+          if (messageHistory.length === 0) {
+            console.warn('[Message Tracking] This might indicate that no messages have been sent/received yet for this prospect, or webhooks are not being stored correctly');
+          }
+        }
+      }
+    }
 
     return res.json({
       success: true,
