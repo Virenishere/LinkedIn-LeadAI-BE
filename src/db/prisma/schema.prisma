@@ -256,7 +256,7 @@ model Prospect {
   reviewRequired            Boolean                @default(false)
   // Enhanced InMail tracking fields
   connectionStatus          ConnectionStatus       @default(NOT_CONNECTED)
-  profileAnalyzed           Boolean                @default(false)
+  // Note: profileAnalyzed removed - infer from profileSummary existence instead
   inmailFollowUpAt          DateTime?
   inmailReplied             Boolean                @default(false)
   aiChats                   AIChat[]
@@ -296,7 +296,6 @@ model Prospect {
   @@index([nextFollowUpAt])
   @@index([leadStatus])
   @@index([connectionStatus])
-  @@index([profileAnalyzed])
   @@index([inmailFollowUpAt])
 }
 

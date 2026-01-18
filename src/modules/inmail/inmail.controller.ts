@@ -14,6 +14,7 @@ import {
   processFollowUpInmail,
   getFollowUpStats,
 } from '../../crons/process-inmail-followup.js';
+import { prisma } from '../../db/prisma/client.js';
 
 /**
  * Step 9: InMail Controller
@@ -364,10 +365,21 @@ export async function updateInmail(req: Request, res: Response) {
  */
 export async function sendInmail(req: Request, res: Response) {
   try {
+    console.log('[InMail Controller] ===========================================');
+    console.log('[InMail Controller] POST /send/:prospectId - Request received');
+    console.log('[InMail Controller] Request params:', req.params);
+    console.log('[InMail Controller] Request body:', req.body);
+    console.log('[InMail Controller] Request method:', req.method);
+    console.log('[InMail Controller] Request URL:', req.url);
+    
     const tenantId = (req as AuthRequest).user?.tenantId;
     const { prospectId } = req.params;
 
+    console.log('[InMail Controller] Prospect ID:', prospectId);
+    console.log('[InMail Controller] Tenant ID:', tenantId);
+
     if (!tenantId) {
+      console.error('[InMail Controller] ❌ Tenant not found in token');
       return res.status(401).json({
         success: false,
         error: 'Tenant not found in token',
@@ -375,30 +387,39 @@ export async function sendInmail(req: Request, res: Response) {
     }
 
     if (!prospectId) {
+      console.error('[InMail Controller] ❌ prospectId is required');
       return res.status(400).json({
         success: false,
         error: 'prospectId is required',
       });
     }
 
+    console.log('[InMail Controller] Calling sendSingleInmail...');
     const result = await sendSingleInmail(prospectId, tenantId);
+    console.log('[InMail Controller] sendSingleInmail result:', result);
 
     if (result.success) {
+      console.log('[InMail Controller] ✅ InMail sent successfully');
       return res.json({
         success: true,
         message: result.message,
         data: {
           messageId: result.messageId,
+          prospect: {
+            id: prospectId,
+          },
         },
       });
     } else {
+      console.error('[InMail Controller] ❌ InMail send failed:', result.message);
       return res.status(400).json({
         success: false,
         error: result.message,
       });
     }
   } catch (error: any) {
-    console.error('[InMail Controller] Error sending InMail:', error.message);
+    console.error('[InMail Controller] ❌ Error sending InMail:', error.message);
+    console.error('[InMail Controller] Error stack:', error.stack);
     return res.status(500).json({
       success: false,
       error: error.message,
@@ -461,6 +482,166 @@ export async function checkFollowUps(req: Request, res: Response) {
     });
   } catch (error: any) {
     console.error('[InMail Controller] Error in follow-up check:', error.message);
+    return res.status(500).json({
+      success: false,
+      error: error.message,
+    });
+  }
+}
+
+/**
+ * GET /api/v1/inmail/prospect/:prospectId
+ * Get InMail data (profile analysis + InMail subject/message) for a single prospect
+ * Similar to soul scan endpoint
+ */
+export async function getInmailProspect(req: Request, res: Response) {
+  try {
+    console.log('[InMail Controller] ===========================================');
+    console.log('[InMail Controller] GET /prospect/:prospectId - Request received');
+    console.log('[InMail Controller] Request params:', req.params);
+    console.log('[InMail Controller] Request query:', req.query);
+    console.log('[InMail Controller] Request headers:', req.headers.authorization ? 'Authorization present' : 'No authorization');
+    
+    const tenantId = (req as AuthRequest).user?.tenantId;
+    const { prospectId } = req.params;
+
+    console.log('[InMail Controller] Prospect ID:', prospectId);
+    console.log('[InMail Controller] Tenant ID:', tenantId);
+
+    if (!tenantId) {
+      console.error('[InMail Controller] No tenant ID found in token');
+      return res.status(401).json({
+        success: false,
+        error: 'Tenant not found in token',
+      });
+    }
+
+    if (!prospectId) {
+      console.error('[InMail Controller] No prospect ID provided');
+      return res.status(400).json({
+        success: false,
+        error: 'prospectId is required',
+      });
+    }
+
+    console.log('[InMail Controller] Querying database for prospect...');
+    // Get prospect with InMail data
+    const prospect = await prisma.prospect.findFirst({
+      where: {
+        id: prospectId,
+        tenantId,
+      },
+      select: {
+        id: true,
+        fullName: true,
+        headline: true,
+        company: true,
+        position: true,
+        location: true,
+        avatarUrl: true,
+        linkedInUrl: true,
+        profileSummary: true,
+        inmailSubject: true,
+        inmailMessage: true,
+        inmailGeneratedAt: true,
+        inmailSent: true,
+        inmailSentAt: true,
+        status: true,
+        isOpenProfile: true,
+      },
+    });
+
+    if (!prospect) {
+      console.error('[InMail Controller] Prospect not found:', prospectId);
+      return res.status(404).json({
+        success: false,
+        error: 'Prospect not found',
+      });
+    }
+
+    console.log('[InMail Controller] Prospect found:', prospect.fullName);
+    console.log('[InMail Controller] Has profile summary:', !!prospect.profileSummary);
+    console.log('[InMail Controller] Has InMail subject:', !!prospect.inmailSubject);
+    console.log('[InMail Controller] Has InMail message:', !!prospect.inmailMessage);
+
+    const responseData = {
+      success: true,
+      data: {
+        prospect: {
+          id: prospect.id,
+          fullName: prospect.fullName,
+          headline: prospect.headline,
+          company: prospect.company,
+          position: prospect.position,
+          location: prospect.location,
+          avatarUrl: prospect.avatarUrl,
+          linkedInUrl: prospect.linkedInUrl,
+          status: prospect.status,
+          isOpenProfile: prospect.isOpenProfile,
+          profileAnalyzed: !!prospect.profileSummary, // Infer from profileSummary existence
+        },
+        analysis: prospect.profileSummary,
+        subject: prospect.inmailSubject,
+        message: prospect.inmailMessage,
+        inmailGeneratedAt: prospect.inmailGeneratedAt,
+        inmailSent: prospect.inmailSent,
+        inmailSentAt: prospect.inmailSentAt,
+      },
+    };
+
+    console.log('[InMail Controller] ✅ Sending response');
+    return res.json(responseData);
+  } catch (error: any) {
+    console.error('[InMail Controller] ❌ Error getting prospect InMail data:', error);
+    console.error('[InMail Controller] Error stack:', error.stack);
+    return res.status(500).json({
+      success: false,
+      error: error.message || 'Internal server error',
+    });
+  }
+}
+
+/**
+ * POST /api/v1/inmail/regenerate/:prospectId
+ * Regenerate InMail content (subject + message) for a prospect
+ */
+export async function regenerateInmail(req: Request, res: Response) {
+  try {
+    const tenantId = (req as AuthRequest).user?.tenantId;
+    const { prospectId } = req.params;
+
+    if (!tenantId) {
+      return res.status(401).json({
+        success: false,
+        error: 'Tenant not found in token',
+      });
+    }
+
+    if (!prospectId) {
+      return res.status(400).json({
+        success: false,
+        error: 'prospectId is required',
+      });
+    }
+
+    const result = await inmailService.generateInmailContent(prospectId, tenantId);
+
+    if (result.success) {
+      return res.json({
+        success: true,
+        data: {
+          subject: result.subject,
+          message: result.message,
+        },
+      });
+    } else {
+      return res.status(400).json({
+        success: false,
+        error: result.error,
+      });
+    }
+  } catch (error: any) {
+    console.error('[InMail Controller] Error regenerating InMail:', error.message);
     return res.status(500).json({
       success: false,
       error: error.message,

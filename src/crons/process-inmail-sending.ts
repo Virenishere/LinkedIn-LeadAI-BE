@@ -247,21 +247,30 @@ export async function sendSingleInmail(
   messageId?: string;
 }> {
   try {
+    console.log('[sendSingleInmail] Starting InMail send process...');
+    console.log('[sendSingleInmail] Prospect ID:', prospectId);
+    console.log('[sendSingleInmail] Tenant ID:', tenantId);
+    
     const result = await inmailService.sendInmail(prospectId, tenantId);
+    console.log('[sendSingleInmail] inmailService.sendInmail result:', result);
 
     if (result.success) {
+      console.log('[sendSingleInmail] ✅ InMail sent successfully');
       return {
         success: true,
         message: 'InMail sent successfully',
         messageId: result.messageId,
       };
     } else {
+      console.error('[sendSingleInmail] ❌ InMail send failed:', result.error);
       return {
         success: false,
         message: result.error || 'Failed to send InMail',
       };
     }
   } catch (error: any) {
+    console.error('[sendSingleInmail] ❌ Exception during InMail send:', error.message);
+    console.error('[sendSingleInmail] Error stack:', error.stack);
     return {
       success: false,
       message: `Error: ${error.message}`,

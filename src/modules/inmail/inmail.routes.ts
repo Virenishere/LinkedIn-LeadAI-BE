@@ -14,6 +14,8 @@ import {
   sendBatch,
   checkFollowUps,
   sendFollowUpInmail,
+  getInmailProspect,
+  regenerateInmail,
 } from './inmail.controller.js';
 import * as inmailWorkflowController from './inmail-workflow.controller.js';
 
@@ -26,7 +28,7 @@ import * as inmailWorkflowController from './inmail-workflow.controller.js';
 const router = Router();
 
 // Apply auth middleware to all routes
-router.use(authMiddleware);
+router.use(authMiddleware());
 
 // ================== WORKFLOW ENDPOINTS ==================
 
@@ -122,6 +124,18 @@ router.get('/ready-to-send', getReadyToSend);
  */
 router.get('/needing-followup', getNeedingFollowUp);
 
+/**
+ * GET /api/v1/inmail/prospect/:prospectId
+ * Get InMail data (profile analysis + InMail subject/message) for a single prospect
+ * 
+ * IMPORTANT: This route must be placed AFTER all other GET routes to avoid route conflicts
+ */
+router.get('/prospect/:prospectId', async (req, res, next) => {
+  console.log('[InMail Routes] Route /prospect/:prospectId matched');
+  console.log('[InMail Routes] Prospect ID from params:', req.params.prospectId);
+  next();
+}, getInmailProspect);
+
 // ================== POST Routes ==================
 
 /**
@@ -129,6 +143,12 @@ router.get('/needing-followup', getNeedingFollowUp);
  * Generate InMail content for a specific prospect
  */
 router.post('/generate/:prospectId', generateInmail);
+
+/**
+ * POST /api/v1/inmail/regenerate/:prospectId
+ * Regenerate InMail content (subject + message) for a prospect
+ */
+router.post('/regenerate/:prospectId', regenerateInmail);
 
 /**
  * POST /api/v1/inmail/generate-batch
@@ -145,8 +165,14 @@ router.post('/approve/:prospectId', approveInmail);
 /**
  * POST /api/v1/inmail/send/:prospectId
  * Send a single InMail
+ * IMPORTANT: This route must be placed BEFORE /prospect/:prospectId to avoid route conflicts
  */
-router.post('/send/:prospectId', sendInmail);
+router.post('/send/:prospectId', (req, res, next) => {
+  console.log('[InMail Routes] Route /send/:prospectId matched');
+  console.log('[InMail Routes] Method:', req.method);
+  console.log('[InMail Routes] Prospect ID from params:', req.params.prospectId);
+  next();
+}, sendInmail);
 
 /**
  * POST /api/v1/inmail/send-batch

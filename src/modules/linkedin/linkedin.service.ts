@@ -2774,6 +2774,31 @@ class LinkedInService {
       prisma.linkedInAccount.findMany({
         where: whereClause,
         orderBy: { createdAt: 'desc' },
+        select: {
+          id: true,
+          unipileId: true,
+          profileName: true,
+          isActive: true,
+          createdAt: true,
+          updatedAt: true,
+          accountType: true,
+          avatarUrl: true,
+          lastSyncAt: true,
+          profileUrl: true,
+          status: true,
+          tenantId: true,
+          userId: true,
+          unipileToken: true,
+          connectionSyncCursor: true,
+          connectionSyncPage: true,
+          connectionSyncTotalPages: true,
+          lastConnectionSyncAt: true,
+          // InMail fields - exclude if migration not applied yet
+          hasSalesNavigator: true,
+          dailyInmailLimit: true,
+          inmailsSentToday: true,
+          lastInmailResetAt: true,
+        },
       })
     );
 

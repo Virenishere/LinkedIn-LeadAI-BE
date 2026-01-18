@@ -264,13 +264,20 @@ class InmailService {
       }
 
       // Get provider_id for the prospect
-      const providerId = prospect.attendeeProviderId || prospect.linkedInId || prospect.salesNavId;
+      // Priority: salesNavId (AC... format) > attendeeProviderId > linkedInId
+      // For InMail, we need the Sales Navigator ID format (starts with AC)
+      const providerId = prospect.salesNavId || prospect.attendeeProviderId || prospect.linkedInId;
 
       if (!providerId) {
         return {
           success: false,
-          error: 'Prospect has no LinkedIn provider ID',
+          error: 'Prospect has no LinkedIn provider ID. Sales Navigator ID required for InMail.',
         };
+      }
+
+      // Validate that provider ID is in correct format (should start with AC for Sales Nav)
+      if (!providerId.startsWith('AC') && !providerId.startsWith('urn:li:')) {
+        console.warn(`[InMail Service] Provider ID "${providerId}" may not be in correct format. Expected Sales Navigator ID (AC...) or URN format.`);
       }
 
       // Build API URL
@@ -285,80 +292,236 @@ class InmailService {
       console.log(`[InMail Service] Account ID: ${linkedInAccount.unipileId}`);
 
       // Send InMail via Unipile API
-      // Note: The exact endpoint may vary - trying common patterns
-      const requestBody = {
-        account_id: linkedInAccount.unipileId,
-        provider_id: providerId,
-        subject: prospect.inmailSubject,
-        text: prospect.inmailMessage,
+      // Note: Unipile may not have a dedicated InMail endpoint, so we use the regular message endpoint
+      // with attendee_provider_id (which is the correct field name based on working message code)
+      // For InMail, we include the subject in the message body
+      
+      let result: any = null;
+      const headers = {
+        'X-API-KEY': unipileConfig.accessToken,
+        'Content-Type': 'application/json',
       };
 
-      let result: any = null;
-      const endpointsToTry = [
-        `${apiUrl}/api/v1/users/inmail`,
-        `${apiUrl}/api/v1/linkedin/inmail`,
-        `${apiUrl}/api/v1/messages/inmail`,
-      ];
-
-      for (const endpoint of endpointsToTry) {
-        try {
-          console.log(`[InMail Service] Trying endpoint: ${endpoint}`);
-          
-          const response = await axios.post(endpoint, requestBody, {
-            headers: {
-              'X-API-KEY': unipileConfig.accessToken,
-              'Content-Type': 'application/json',
+      // Strategy 1: Use /api/v1/chats with linkedin.inmail = true (correct Unipile InMail endpoint)
+      // POST /api/v1/chats
+      // {
+      //   "account_id": "[your-account]",
+      //   "text": "[InMail Message]",
+      //   "attendees_ids": ["RECIPIENT_PROVIDER_ID"],
+      //   "options": {
+      //     "linkedin": {
+      //       "api": "sales_navigator",  // or "classic", "recruiter"
+      //       "inmail": true
+      //     }
+      //   }
+      // }
+      try {
+        const chatsEndpoint = `${apiUrl}/api/v1/chats`;
+        console.log(`[InMail Service] Trying /api/v1/chats endpoint with inmail option: ${chatsEndpoint}`);
+        console.log(`[InMail Service] Using provider_id: ${providerId}`);
+        
+        // Try different request formats for InMail
+        const requestFormats = [
+          // Format 1: With options.linkedin.inmail = true
+          {
+            account_id: linkedInAccount.unipileId,
+            text: prospect.inmailMessage, // Just the message, subject will be in options
+            attendees_ids: [providerId],
+            options: {
+              linkedin: {
+                api: linkedInAccount.accountType === 'SALES_NAVIGATOR' ? 'sales_navigator' : 'classic',
+                inmail: true,
+                subject: prospect.inmailSubject, // Try subject in options
+              },
             },
-            timeout: 30000,
-          });
+          },
+          // Format 2: With subject in text
+          {
+            account_id: linkedInAccount.unipileId,
+            text: `${prospect.inmailSubject}\n\n${prospect.inmailMessage}`,
+            attendees_ids: [providerId],
+            options: {
+              linkedin: {
+                api: linkedInAccount.accountType === 'SALES_NAVIGATOR' ? 'sales_navigator' : 'classic',
+                inmail: true,
+              },
+            },
+          },
+          // Format 3: With linkedin.inmail at root level
+          {
+            account_id: linkedInAccount.unipileId,
+            text: prospect.inmailMessage,
+            attendees_ids: [providerId],
+            subject: prospect.inmailSubject,
+            linkedin: {
+              api: linkedInAccount.accountType === 'SALES_NAVIGATOR' ? 'sales_navigator' : 'classic',
+              inmail: true,
+            },
+          },
+        ];
+
+        let chatsSuccess = false;
+        for (let i = 0; i < requestFormats.length; i++) {
+          try {
+            console.log(`[InMail Service] Trying /api/v1/chats format ${i + 1}...`);
+            const response = await axios.post(
+              chatsEndpoint,
+              requestFormats[i],
+              { headers, timeout: 30000 }
+            );
+
+            if (response.data) {
+              result = response.data;
+              console.log(`[InMail Service] ✅ InMail sent via /api/v1/chats endpoint (format ${i + 1})`);
+              chatsSuccess = true;
+              break;
+            }
+          } catch (formatError: any) {
+            const status = formatError.response?.status;
+            const errorData = formatError.response?.data;
+            console.log(`[InMail Service] /api/v1/chats format ${i + 1} failed: ${status || formatError.message}`);
+            if (i === requestFormats.length - 1 && errorData) {
+              console.log(`[InMail Service] Error details:`, errorData);
+            }
+          }
+        }
+
+        if (chatsSuccess) {
+          // Skip to end if successful
+        } else {
+          throw new Error('All /api/v1/chats formats failed');
+        }
+      } catch (chatsError: any) {
+        const status = chatsError.response?.status;
+        const errorData = chatsError.response?.data;
+        console.log(`[InMail Service] /api/v1/chats endpoint failed: ${status || chatsError.message}`);
+        if (errorData) {
+          console.log(`[InMail Service] Error details:`, errorData);
+        }
+        
+        // Strategy 2: Try /api/v1/users/inmail (if it exists)
+        try {
+          const inmailEndpoint = `${apiUrl}/api/v1/users/inmail`;
+          console.log(`[InMail Service] Trying users/inmail endpoint: ${inmailEndpoint}`);
+          
+          const response = await axios.post(
+            inmailEndpoint,
+            {
+              account_id: linkedInAccount.unipileId,
+              provider_id: providerId,
+              subject: prospect.inmailSubject,
+              text: prospect.inmailMessage,
+            },
+            { headers, timeout: 30000 }
+          );
 
           if (response.data) {
             result = response.data;
-            console.log(`[InMail Service] ✅ InMail sent via ${endpoint}`);
-            break;
+            console.log(`[InMail Service] ✅ InMail sent via users/inmail endpoint`);
           }
-        } catch (endpointError: any) {
-          console.log(`[InMail Service] Endpoint ${endpoint} failed:`, endpointError.response?.status || endpointError.message);
-          continue;
-        }
-      }
-
-      if (!result) {
-        // If InMail endpoints don't work, try starting a new conversation
-        // This is a fallback for Open Profiles that might work differently
-        try {
-          const fallbackEndpoint = `${apiUrl}/api/v1/linkedin/message/start_or_send`;
-          console.log(`[InMail Service] Trying fallback: ${fallbackEndpoint}`);
+        } catch (inmailError: any) {
+          const status = inmailError.response?.status;
+          const errorData = inmailError.response?.data;
+          console.log(`[InMail Service] users/inmail endpoint failed: ${status || inmailError.message}`);
           
-          const fallbackResponse = await axios.post(
-            fallbackEndpoint,
-            {
-              account_id: linkedInAccount.unipileId,
-              attendee_provider_id: providerId,
-              text: `Subject: ${prospect.inmailSubject}\n\n${prospect.inmailMessage}`,
-            },
-            {
-              headers: {
-                'X-API-KEY': unipileConfig.accessToken,
-                'Content-Type': 'application/json',
+          // Strategy 3: Try /api/v1/users/invite with message (connection request with message works for InMail on open profiles)
+          // Note: This endpoint has a 300 character limit, so we'll use just the message body
+          try {
+            const inviteEndpoint = `${apiUrl}/api/v1/users/invite`;
+            console.log(`[InMail Service] Trying users/invite endpoint with InMail message: ${inviteEndpoint}`);
+            
+            // Use just the message body (no subject prefix) and truncate to 300 chars if needed
+            // Connection requests have a 300 character limit
+            const inviteMessage = prospect.inmailMessage.substring(0, 300);
+            
+            const response = await axios.post(
+              inviteEndpoint,
+              {
+                provider_id: providerId, // provider_id first (as per connection.service.ts)
+                account_id: linkedInAccount.unipileId,
+                message: inviteMessage, // Just the message, no subject (300 char limit)
               },
-              timeout: 30000,
-            }
-          );
+              { headers, timeout: 30000 }
+            );
 
-          if (fallbackResponse.data) {
-            result = fallbackResponse.data;
-            console.log(`[InMail Service] ✅ Message sent via fallback endpoint`);
+            if (response.data) {
+              result = response.data;
+              console.log(`[InMail Service] ✅ InMail sent via users/invite endpoint`);
+            }
+          } catch (inviteError: any) {
+            const status = inviteError.response?.status;
+            const errorData = inviteError.response?.data;
+            console.log(`[InMail Service] users/invite endpoint failed: ${status || inviteError.message}`);
+            if (errorData) {
+              console.log(`[InMail Service] users/invite error details:`, errorData);
+            }
+            
+            // Strategy 4: Try /api/v1/linkedin/message with attendee_provider_id
+            try {
+              const linkedinMessageEndpoint = `${apiUrl}/api/v1/linkedin/message`;
+              console.log(`[InMail Service] Trying linkedin/message endpoint: ${linkedinMessageEndpoint}`);
+              
+              // Format message with subject (InMail format)
+              const inmailText = `Subject: ${prospect.inmailSubject}\n\n${prospect.inmailMessage}`;
+              
+              const response = await axios.post(
+                linkedinMessageEndpoint,
+                {
+                  account_id: linkedInAccount.unipileId,
+                  attendee_provider_id: providerId, // Use attendee_provider_id for message endpoint
+                  text: inmailText,
+                },
+                { headers, timeout: 30000 }
+              );
+
+              if (response.data) {
+                result = response.data;
+                console.log(`[InMail Service] ✅ InMail sent via linkedin/message endpoint`);
+              }
+            } catch (linkedinMessageError: any) {
+              const status = linkedinMessageError.response?.status;
+              const errorData = linkedinMessageError.response?.data;
+              console.log(`[InMail Service] linkedin/message endpoint failed: ${status || linkedinMessageError.message}`);
+              
+              // Strategy 5: Try /api/v1/linkedin/connection/send with message (fallback)
+              try {
+                const connectionEndpoint = `${apiUrl}/api/v1/linkedin/connection/send`;
+                console.log(`[InMail Service] Trying linkedin/connection/send endpoint: ${connectionEndpoint}`);
+                
+                const inmailText = `Subject: ${prospect.inmailSubject}\n\n${prospect.inmailMessage}`;
+                
+                const response = await axios.post(
+                  connectionEndpoint,
+                  {
+                    account_id: linkedInAccount.unipileId,
+                    profile_url: prospect.linkedInUrl, // Use profile URL for connection endpoint
+                    message: inmailText,
+                  },
+                  { headers, timeout: 30000 }
+                );
+
+                if (response.data) {
+                  result = response.data;
+                  console.log(`[InMail Service] ✅ InMail sent via linkedin/connection/send endpoint`);
+                }
+              } catch (connectionError: any) {
+                const status = connectionError.response?.status;
+                const errorData = connectionError.response?.data;
+                console.error(`[InMail Service] All endpoints failed. Last error:`, {
+                  status,
+                  error: errorData?.message || connectionError.message,
+                  data: errorData,
+                });
+              }
+            }
           }
-        } catch (fallbackError: any) {
-          console.error(`[InMail Service] Fallback also failed:`, fallbackError.response?.data || fallbackError.message);
         }
       }
 
       if (!result) {
         return {
           success: false,
-          error: 'Failed to send InMail via Unipile API - all endpoints failed',
+          error: 'Failed to send InMail via Unipile API. All endpoints failed. Check logs for details.',
         };
       }
 

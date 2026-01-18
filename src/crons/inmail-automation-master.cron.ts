@@ -154,7 +154,7 @@ async function processProfileDetection(tenantId: string, results: any): Promise<
     const prospects = await prisma.prospect.findMany({
       where: {
         tenantId,
-        profileAnalyzed: false,
+        profileSummary: null, // Infer profileAnalyzed: false from profileSummary being null
         linkedInUrl: { not: '' },
         status: { in: ['SCRAPED', 'ENRICHED', 'IN_PIPELINE'] },
       },
@@ -234,7 +234,7 @@ async function processOpenProfileInMails(tenantId: string, results: any): Promis
       where: {
         tenantId,
         isOpenProfile: true,
-        profileAnalyzed: true,
+        profileSummary: { not: null }, // Infer profileAnalyzed from profileSummary
         inmailSent: false,
         status: { in: ['OPEN_PROFILE', 'INMAIL_READY_TO_REVIEW', 'READY_TO_SEND_INMAIL'] },
         linkedInUrl: { not: '' },
@@ -302,7 +302,7 @@ async function processClosedProfileConnections(tenantId: string, results: any): 
       where: {
         tenantId,
         isOpenProfile: false,
-        profileAnalyzed: true,
+        profileSummary: { not: null }, // Infer profileAnalyzed from profileSummary
         connectionStatus: 'NOT_CONNECTED',
         connectionSentAt: null,
         linkedInUrl: { not: '' },
