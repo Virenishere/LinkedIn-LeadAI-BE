@@ -67,6 +67,21 @@ class AutomationService {
 
     console.log('LinkedIn account found:', account.id, account.profileName);
 
+    // Check weekly connection limit before creating automation
+    const { getWeeklyLimit, getWeeklyConnectionsSent } = await import('../../crons/process-connection-automations.js');
+    const weeklyLimit = await getWeeklyLimit(data.linkedInAccountId);
+    const weeklySent = await getWeeklyConnectionsSent(data.linkedInAccountId);
+    const remainingWeekly = Math.max(0, weeklyLimit - weeklySent);
+
+    if (remainingWeekly <= 0) {
+      throw new Error(
+        `Cannot create automation: Weekly connection limit reached (${weeklySent}/${weeklyLimit}). ` +
+        `LinkedIn allows connecting with only a certain number of people weekly. Please wait until next week.`
+      );
+    }
+
+    console.log(`Weekly limit check: ${weeklySent}/${weeklyLimit} sent, ${remainingWeekly} remaining`);
+
     // Validate dates
     if (data.startDate >= data.endDate) {
       throw new Error('End date must be after start date');
