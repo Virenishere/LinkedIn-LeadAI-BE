@@ -2693,11 +2693,13 @@ class LinkedInService {
         update: {
           profileName: username,
           isActive: true,
+          userId: userId || null, // Update userId if provided
         },
         create: {
           unipileId: linked.account_id,
           profileName: username,
           tenantId,
+          userId: userId || null, // Set userId if provided
           isActive: true,
         },
       });
@@ -2746,12 +2748,31 @@ class LinkedInService {
     });
   }
 
-  async getTenantLinkedInAccounts(tenantId: string) {
-    console.log(`[getTenantLinkedInAccounts] Querying accounts for tenantId: ${tenantId}`);
+  async getTenantLinkedInAccounts(tenantId: string, userId?: string) {
+    console.log(`[getTenantLinkedInAccounts] Querying accounts for tenantId: ${tenantId}, userId: ${userId || 'all users'}`);
+
+    // Build where clause to show:
+    // 1. Accounts owned by this user (userId matches)
+    // 2. Accounts with null userId in this tenant (backward compatibility for existing accounts)
+    //    - Only show null userId accounts if userId is provided (for logged-in users)
+    //    - This allows legacy accounts to show up until they're backfilled
+    const whereClause: any = {
+      tenantId,
+    };
+
+    if (userId) {
+      // For logged-in users, show their accounts OR legacy accounts (null userId)
+      // This ensures backward compatibility while new accounts are properly tracked
+      whereClause.OR = [
+        { userId: userId }, // User's own accounts
+        { userId: null }, // Legacy accounts with no userId (will be backfilled)
+      ];
+    }
+    // If no userId provided, just filter by tenantId (for admin/system queries)
 
     const accounts = await withRetry(() =>
       prisma.linkedInAccount.findMany({
-        where: { tenantId },
+        where: whereClause,
         orderBy: { createdAt: 'desc' },
       })
     );
@@ -2771,14 +2792,16 @@ class LinkedInService {
 
     if (tenantId) {
       console.log(`[getUserLinkedInAccounts] Using provided tenantId: ${tenantId}`);
-      return this.getTenantLinkedInAccounts(tenantId);
+      // Always filter by userId to ensure users only see their own accounts
+      return this.getTenantLinkedInAccounts(tenantId, userId);
     }
 
     if (isAdmin) {
       console.log(`[getUserLinkedInAccounts] Admin user, getting/creating admin tenant`);
       const adminTenantId = await this.getOrCreateAdminTenant(userId);
       console.log(`[getUserLinkedInAccounts] Admin tenantId: ${adminTenantId}`);
-      return this.getTenantLinkedInAccounts(adminTenantId);
+      // For admins, still filter by userId to see only their accounts
+      return this.getTenantLinkedInAccounts(adminTenantId, userId);
     }
 
     const user = await withRetry(() =>
@@ -2798,7 +2821,8 @@ class LinkedInService {
       return [];
     }
 
-    return this.getTenantLinkedInAccounts(user.tenantId);
+    // Always filter by userId to ensure users only see their own accounts
+    return this.getTenantLinkedInAccounts(user.tenantId, userId);
   }
 
   async getUserLinkedInAccountsWithDetails(
@@ -3141,6 +3165,9 @@ class LinkedInService {
 
         if (existing) {
           // Update existing account
+          // Only update userId if it's not set (for backward compatibility with existing accounts)
+          const accountUserId = existing.userId || (isAdmin ? null : userId);
+          
           const updated = await prisma.linkedInAccount.update({
             where: { unipileId: accountId },
             data: {
@@ -3150,6 +3177,7 @@ class LinkedInService {
               accountType: accountType || existing.accountType,
               status: status || existing.status,
               isActive: status === 'OK',
+              userId: accountUserId, // Update userId if not already set
               lastSyncAt: new Date(),
             },
           });
@@ -3163,6 +3191,7 @@ class LinkedInService {
             data: {
               unipileId: accountId,
               tenantId: finalTenantId,
+              userId: isAdmin ? null : userId, // Set userId for regular users, null for admins
               profileName: profileName,
               profileUrl: profileUrl || null,
               avatarUrl: avatarUrl || null,
@@ -3289,6 +3318,9 @@ class LinkedInService {
           ? profileName.trim()
           : existingAccount.profileName || `LinkedIn Account ${accountId.slice(0, 8)}`;
 
+      // Determine userId - use the userId parameter if it's a user, null if admin
+      const accountUserId = isAdmin ? null : userId;
+      
       const updated = await prisma.linkedInAccount.update({
         where: { unipileId: accountId },
         data: {
@@ -3299,6 +3331,7 @@ class LinkedInService {
           accountType: accountType || existingAccount.accountType || 'BASIC',
           isActive: true,
           status: 'OK',
+          userId: accountUserId, // Update userId to track account ownership
           lastSyncAt: new Date(),
         },
       });
@@ -3316,10 +3349,14 @@ class LinkedInService {
         ? profileName.trim()
         : `LinkedIn Account ${accountId.slice(0, 8)}`;
 
+    // Determine userId - use the userId parameter if it's a user, null if admin
+    const accountUserId = isAdmin ? null : userId;
+    
     const newAccount = await prisma.linkedInAccount.create({
       data: {
         unipileId: accountId,
         tenantId: tenantId,
+        userId: accountUserId, // Set userId to track account ownership
         profileName: cleanProfileName,
         profileUrl: profileUrl && profileUrl !== 'undefined' ? profileUrl : null,
         avatarUrl: avatarUrl && avatarUrl !== 'undefined' ? avatarUrl : null,
@@ -3414,6 +3451,9 @@ class LinkedInService {
           ? profileName.trim()
           : existingAccount.profileName || `LinkedIn Account ${account_id.slice(0, 8)}`;
 
+      // Determine userId - use the userId from callback if it's a user, null if admin
+      const accountUserId = admin ? null : userId;
+      
       const updated = await prisma.linkedInAccount.update({
         where: { unipileId: account_id },
         data: {
@@ -3424,6 +3464,7 @@ class LinkedInService {
           accountType: accountType || existingAccount.accountType,
           isActive: status === 'CREATION_SUCCESS' || status === 'RECONNECTED',
           status: status === 'CREATION_SUCCESS' || status === 'RECONNECTED' ? 'OK' : 'CREDENTIALS',
+          userId: accountUserId, // Update userId
           lastSyncAt: new Date(),
         },
       });
@@ -3441,10 +3482,14 @@ class LinkedInService {
         ? profileName.trim()
         : `LinkedIn Account ${account_id.slice(0, 8)}`;
 
+    // Determine userId - use the userId from callback if it's a user, null if admin
+    const accountUserId = admin ? null : userId;
+    
     const newAccount = await prisma.linkedInAccount.create({
       data: {
         unipileId: account_id,
         tenantId: tenantId,
+        userId: accountUserId, // Set userId to track account ownership
         profileName: cleanProfileName,
         profileUrl: profileUrl && profileUrl !== 'undefined' ? profileUrl : null,
         avatarUrl: avatarUrl && avatarUrl !== 'undefined' ? avatarUrl : null,

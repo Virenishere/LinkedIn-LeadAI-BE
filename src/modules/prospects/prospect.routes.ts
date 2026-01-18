@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { authenticateToken } from '../../middlewares/auth.middleware.js';
-import { getProspects, getProspectsWithMessages, getProspectsWithTracking, getProspectThread } from './prospect.controller.js';
+import { getProspects, getProspectsWithMessages, getProspectsWithTracking, getProspectThread, updateProspectStatus } from './prospect.controller.js';
 import * as automationController from './prospect-automation.controller.js';
 
 const router = Router();
@@ -25,6 +25,12 @@ router.get('/tracking', authenticateToken, getProspectsWithTracking);
  * Get the full conversation thread for a specific prospect
  */
 router.get('/:id/thread', authenticateToken, getProspectThread);
+
+/**
+ * PATCH /api/v1/prospects/:id/status
+ * Update prospect status (for Kanban board)
+ */
+router.patch('/:id/status', authenticateToken, updateProspectStatus);
 
 // ============================================================================
 // AUTOMATION LIFECYCLE ROUTES

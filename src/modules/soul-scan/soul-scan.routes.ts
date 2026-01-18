@@ -18,6 +18,89 @@ const router = Router();
 router.use(authMiddleware());
 
 /**
+ * GET /api/v1/soul-scan/prospect/:prospectId
+ * Get soul scan data (analysis + message) for a single prospect
+ * 
+ * Params: prospectId
+ * 
+ * Returns: Prospect soul scan data including profile analysis and generated message
+ */
+router.get('/prospect/:prospectId', async (req, res) => {
+  try {
+    const tenantId = (req as any).user?.tenantId;
+    const { prospectId } = req.params;
+    
+    if (!tenantId) {
+      return res.status(401).json({
+        success: false,
+        message: 'Tenant ID not found',
+      });
+    }
+
+    // Get prospect with soul scan data
+    const prospect = await prisma.prospect.findFirst({
+      where: {
+        id: prospectId,
+        tenantId,
+      },
+      select: {
+        id: true,
+        fullName: true,
+        headline: true,
+        company: true,
+        position: true,
+        location: true,
+        avatarUrl: true,
+        linkedInUrl: true,
+        profileSummary: true,
+        adjustedMessage1: true,
+        status: true,
+        connectionAcceptedAt: true,
+        messagesGeneratedAt: true,
+        sentFirstMessage: true,
+        firstMessageSentAt: true,
+      },
+    });
+
+    if (!prospect) {
+      return res.status(404).json({
+        success: false,
+        message: 'Prospect not found',
+      });
+    }
+
+    return res.json({
+      success: true,
+      data: {
+        prospect: {
+          id: prospect.id,
+          fullName: prospect.fullName,
+          headline: prospect.headline,
+          company: prospect.company,
+          position: prospect.position,
+          location: prospect.location,
+          avatarUrl: prospect.avatarUrl,
+          linkedInUrl: prospect.linkedInUrl,
+          status: prospect.status,
+          connectionAcceptedAt: prospect.connectionAcceptedAt,
+          messagesGeneratedAt: prospect.messagesGeneratedAt,
+          sentFirstMessage: prospect.sentFirstMessage,
+          firstMessageSentAt: prospect.firstMessageSentAt,
+        },
+        analysis: prospect.profileSummary,
+        message: prospect.adjustedMessage1,
+      },
+    });
+  } catch (error: any) {
+    console.error('[Soul Scan] Error getting prospect soul scan data:', error.message);
+    return res.status(500).json({
+      success: false,
+      message: `Failed to get soul scan data: ${error.message}`,
+    });
+  }
+});
+
+/**
  * GET /api/v1/soul-scan/pending
  * Get list of prospects with pending soul scan messages awaiting review
  * 
@@ -751,6 +834,204 @@ router.post('/generate', async (req, res) => {
     return res.status(500).json({
       success: false,
       message: `Failed to generate messages: ${error.message}`,
+    });
+  }
+});
+
+/**
+ * POST /api/v1/soul-scan/regenerate/:prospectId
+ * Regenerate soul scan message for a specific prospect
+ * 
+ * Params: prospectId
+ * 
+ * Returns: Success confirmation with regenerated message
+ */
+router.post('/regenerate/:prospectId', async (req, res) => {
+  try {
+    const tenantId = (req as any).user?.tenantId;
+    const { prospectId } = req.params;
+    
+    if (!tenantId) {
+      return res.status(401).json({
+        success: false,
+        message: 'Tenant ID not found',
+      });
+    }
+
+    // Check if AI is available
+    if (!aiConfig.enabled || !openai) {
+      return res.status(400).json({
+        success: false,
+        message: 'AI features not configured',
+      });
+    }
+
+    // Get prospect
+    const prospect = await prisma.prospect.findFirst({
+      where: {
+        id: prospectId,
+        tenantId,
+        status: 'ACCEPTED_REQUEST',
+        sentFirstMessage: false,
+        firstMessageSentAt: null,
+      },
+      include: {
+        linkedInAccount: {
+          where: {
+            isActive: true,
+            status: 'OK',
+          },
+        },
+        connectionAutomation: {
+          select: {
+            id: true,
+            welcomeMessagePrompt: true,
+          },
+        },
+      },
+    });
+
+    if (!prospect) {
+      return res.status(404).json({
+        success: false,
+        message: 'Prospect not found or already sent message',
+      });
+    }
+
+    if (!prospect.linkedInAccount) {
+      return res.status(400).json({
+        success: false,
+        message: 'No active LinkedIn account',
+      });
+    }
+
+    try {
+      // Step 1: Analyze profile if not already analyzed (or regenerate analysis)
+      const profileData = {
+        firstName: prospect.firstName,
+        lastName: prospect.lastName,
+        fullName: prospect.fullName,
+        headline: prospect.headline ?? undefined,
+        location: prospect.location ?? undefined,
+        company: prospect.company ?? undefined,
+        position: prospect.position ?? undefined,
+        summary: prospect.summary ?? undefined,
+        jobDescription: prospect.jobDescription ?? undefined,
+      };
+
+      const analysisPrompt = profileAnalysisPrompt(profileData);
+      
+      const analysisResponse = await openai.chat.completions.create({
+        model: aiConfig.model,
+        messages: [
+          {
+            role: 'system',
+            content: 'You are an expert at analyzing LinkedIn profiles to understand a person\'s essence, communication style, and what makes them unique.',
+          },
+          {
+            role: 'user',
+            content: analysisPrompt,
+          },
+        ],
+        temperature: 0.7,
+        max_tokens: 800,
+      });
+
+      const analysisContent = analysisResponse.choices[0]?.message?.content?.trim() || '';
+      const fullSummary = analysisContent;
+
+      // Step 2: Generate new soul scan message
+      const customPrompt = prospect.connectionAutomation?.welcomeMessagePrompt || undefined;
+      
+      // Helper to convert JsonArray to string[]
+      const toStringArray = (value: any): string[] | undefined => {
+        if (!value) return undefined;
+        if (Array.isArray(value)) {
+          return value.filter((item): item is string => typeof item === 'string');
+        }
+        if (typeof value === 'string') {
+          return [value];
+        }
+        return undefined;
+      };
+
+      const prospectData: WelcomeMessageProspectData = {
+        firstName: prospect.firstName,
+        lastName: prospect.lastName,
+        fullName: prospect.fullName,
+        headline: prospect.headline || undefined,
+        company: prospect.company || undefined,
+        position: prospect.position || undefined,
+        location: prospect.location || undefined,
+        summary: prospect.summary || undefined,
+        profileSummary: fullSummary || undefined,
+        painPoints: toStringArray(prospect.painPoints),
+        interests: toStringArray(prospect.interests),
+      };
+
+      const prompt = welcomeMessagePrompt(prospectData, customPrompt);
+
+      const messageResponse = await openai.chat.completions.create({
+        model: aiConfig.model,
+        messages: [
+          {
+            role: 'system',
+            content: WELCOME_MESSAGE_SYSTEM_PROMPT,
+          },
+          {
+            role: 'user',
+            content: prompt,
+          },
+        ],
+        temperature: 0.8,
+        max_tokens: 300,
+      });
+
+      const generatedMessage = messageResponse.choices[0]?.message?.content?.trim() || '';
+
+      if (!generatedMessage) {
+        return res.status(500).json({
+          success: false,
+          message: 'Failed to generate message',
+        });
+      }
+
+      // Step 3: Update prospect with new analysis and message
+      await prisma.prospect.update({
+        where: { id: prospect.id },
+        data: {
+          profileSummary: fullSummary,
+          adjustedMessage1: generatedMessage,
+          reviewRequired: true,
+          messagesGeneratedAt: new Date(),
+        },
+      });
+
+      return res.json({
+        success: true,
+        message: 'Message regenerated successfully',
+        data: {
+          prospect: {
+            id: prospect.id,
+            fullName: prospect.fullName,
+          },
+          analysis: fullSummary,
+          message: generatedMessage,
+        },
+      });
+
+    } catch (error: any) {
+      console.error(`[Soul Scan Regenerate] Error processing ${prospect.fullName}:`, error.message);
+      return res.status(500).json({
+        success: false,
+        message: `Failed to regenerate message: ${error.message}`,
+      });
+    }
+  } catch (error: any) {
+    console.error('[Soul Scan Regenerate] Error:', error.message);
+    return res.status(500).json({
+      success: false,
+      message: `Failed to regenerate message: ${error.message}`,
     });
   }
 });

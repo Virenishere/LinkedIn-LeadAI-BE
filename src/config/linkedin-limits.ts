@@ -6,18 +6,21 @@
 export const LINKEDIN_LIMITS = {
   SALES_NAVIGATOR: {
     dailyConnectionRequests: 20,
+    weeklyConnectionRequests: 100, // LinkedIn weekly limit for Sales Navigator
     dailyInMails: 10,
     dailyMessages: 50,
     description: "Sales Navigator Premium"
   },
   PREMIUM: {
     dailyConnectionRequests: 20,
+    weeklyConnectionRequests: 80, // LinkedIn weekly limit for Premium
     dailyInMails: 5,
     dailyMessages: 30,
     description: "LinkedIn Premium"
   },
   BASIC: {
     dailyConnectionRequests: 15,
+    weeklyConnectionRequests: 60, // LinkedIn weekly limit for Basic
     dailyInMails: 0,
     dailyMessages: 20,
     description: "Basic LinkedIn"

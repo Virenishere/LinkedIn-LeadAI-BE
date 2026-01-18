@@ -5,6 +5,7 @@ import { linkedinService } from '../modules/linkedin/linkedin.service.js';
 import { postEngagementService } from '../modules/linkedin/post-engagement.service.js';
 import { connectionService } from '../modules/connections/connection.service.js';
 import { updateDailyStats } from '../modules/linkedin/linkedin-scraping.controller.js';
+import { getLimitsForAccount } from '../config/linkedin-limits.js';
 
 /**
  * Step 4: Sending Connection Requests - The "Introducer"
@@ -73,11 +74,12 @@ function shuffleArray<T>(array: T[]): T[] {
 }
 
 /**
- * Check if it's a weekday (Mon-Sat, not Sunday)
+ * Check if it's a weekday (Mon-Sun, including Sunday)
+ * For testing: Allow automation to run on all days including Sunday
  */
 function isWeekday(): boolean {
-  const day = new Date().getDay();
-  return day >= 1 && day <= 6; // 1=Monday, 6=Saturday
+  // Allow all days including Sunday (0) for testing
+  return true; // 0=Sunday, 1=Monday, ..., 6=Saturday - all allowed now
 }
 
 /**
@@ -139,13 +141,62 @@ async function getOrCreateDailyUsage(linkedInAccountId: string) {
 }
 
 /**
- * Check if we can send more connection requests (hourly + daily limits)
+ * Get weekly connection requests sent (last 7 days)
+ * Exported for use in automation service
+ */
+export async function getWeeklyConnectionsSent(linkedInAccountId: string): Promise<number> {
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const sevenDaysAgo = new Date(today);
+  sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
+  
+  // Get all daily usage records for the last 7 days
+  const weeklyUsage = await prisma.dailyAccountUsage.findMany({
+    where: {
+      linkedInAccountId,
+      date: {
+        gte: sevenDaysAgo,
+        lte: today,
+      },
+    },
+    select: {
+      connectionsSent: true,
+    },
+  });
+  
+  // Sum all connections sent in the last 7 days
+  const weeklySent = weeklyUsage.reduce((sum, usage) => sum + (usage.connectionsSent || 0), 0);
+  
+  return weeklySent;
+}
+
+/**
+ * Get weekly connection limit for account type
+ * Exported for use in automation service
+ */
+export async function getWeeklyLimit(linkedInAccountId: string): Promise<number> {
+  const account = await prisma.linkedInAccount.findUnique({
+    where: { id: linkedInAccountId },
+    select: { accountType: true },
+  });
+  
+  if (!account) {
+    return 60; // Default to BASIC weekly limit
+  }
+  
+  const limits = getLimitsForAccount(account.accountType || 'BASIC');
+  return limits.weeklyConnectionRequests || 60;
+}
+
+/**
+ * Check if we can send more connection requests (hourly + daily + weekly limits)
  */
 async function canSendMoreRequests(linkedInAccountId: string): Promise<{
   canSend: boolean;
   reason?: string;
   remainingHourly: number;
   remainingDaily: number;
+  remainingWeekly: number;
 }> {
   const usage = await getOrCreateDailyUsage(linkedInAccountId);
   
@@ -154,8 +205,24 @@ async function canSendMoreRequests(linkedInAccountId: string): Promise<{
   const hourlySent = usage.hourlyConnectionsSent || 0;
   const dailySent = usage.connectionsSent || 0;
   
+  // Get weekly limits and usage
+  const weeklyLimit = await getWeeklyLimit(linkedInAccountId);
+  const weeklySent = await getWeeklyConnectionsSent(linkedInAccountId);
+  
   const remainingHourly = Math.max(0, hourlyLimit - hourlySent);
   const remainingDaily = Math.max(0, dailyLimit - dailySent);
+  const remainingWeekly = Math.max(0, weeklyLimit - weeklySent);
+  
+  // Check weekly limit FIRST (most restrictive)
+  if (remainingWeekly <= 0) {
+    return {
+      canSend: false,
+      reason: `Weekly limit reached (${weeklySent}/${weeklyLimit}). LinkedIn allows connecting with only a certain number of people weekly. Please wait until next week.`,
+      remainingHourly,
+      remainingDaily,
+      remainingWeekly: 0,
+    };
+  }
   
   if (remainingDaily <= 0) {
     return {
@@ -163,6 +230,7 @@ async function canSendMoreRequests(linkedInAccountId: string): Promise<{
       reason: `Daily limit reached (${dailySent}/${dailyLimit})`,
       remainingHourly,
       remainingDaily: 0,
+      remainingWeekly,
     };
   }
   
@@ -172,6 +240,7 @@ async function canSendMoreRequests(linkedInAccountId: string): Promise<{
       reason: `Hourly limit reached (${hourlySent}/${hourlyLimit}). Will reset next hour.`,
       remainingHourly: 0,
       remainingDaily,
+      remainingWeekly,
     };
   }
   
@@ -179,6 +248,7 @@ async function canSendMoreRequests(linkedInAccountId: string): Promise<{
     canSend: true,
     remainingHourly,
     remainingDaily,
+    remainingWeekly,
   };
 }
 
@@ -249,6 +319,13 @@ async function findProspectInQueue(tenantId: string, linkedInAccountId: string, 
 
 /**
  * Search LinkedIn for new prospects and save them to database
+ * 
+ * Flow:
+ * 1. Check if queue is empty (called from findProspectInQueue)
+ * 2. Search LinkedIn with current offset
+ * 3. Save all new prospects found
+ * 4. Return first eligible prospect
+ * 5. Always increment offset after searching (even if all were duplicates)
  */
 async function searchAndSaveNewProspect(automation: any): Promise<any | null> {
   try {
@@ -268,110 +345,195 @@ async function searchAndSaveNewProspect(automation: any): Promise<any | null> {
       return null;
     }
 
+    // Get fresh automation data to ensure we have latest offset
+    const freshAutomation = await prisma.connectionAutomation.findUnique({
+      where: { id: automation.id },
+      select: { searchOffset: true },
+    });
+
+    const currentOffset = freshAutomation?.searchOffset || 0;
     const searchFilters: any = {
       tenantId: automation.tenantId,
       limit: 20, // Get 20 prospects at a time
-      offset: automation.searchOffset || 0, // Track where we are in search results
+      offset: currentOffset, // Use fresh offset from database
     };
     
     if (hasKeywords) searchFilters.keywords = automation.keywords.trim();
     if (hasValidLocation) searchFilters.location = automation.locations;
     if (hasValidIndustry) searchFilters.industry = automation.industries;
 
-    console.log(`[Cron] Searching LinkedIn with offset ${searchFilters.offset}...`);
+    console.log(`[Cron] Searching LinkedIn with offset ${currentOffset}...`);
     const searchResult = await linkedinService.searchLeads(searchFilters);
 
     if (!searchResult || !searchResult.results || searchResult.results.length === 0) {
-      console.log(`[Cron] No new prospects found from LinkedIn search`);
+      console.log(`[Cron] No new prospects found from LinkedIn search (offset ${currentOffset})`);
+      // Even if no results, increment offset slightly to avoid infinite loops
+      if (searchResult?.results?.length === 0 && currentOffset < 1000) {
+        await prisma.connectionAutomation.update({
+          where: { id: automation.id },
+          data: { searchOffset: currentOffset + 20 },
+        });
+        console.log(`[Cron] Incremented offset to ${currentOffset + 20} (no results found)`);
+      }
       return null;
     }
 
-    console.log(`[Cron] Found ${searchResult.results.length} prospects from LinkedIn`);
+    console.log(`[Cron] Found ${searchResult.results.length} prospects from LinkedIn (offset ${currentOffset})`);
 
-    // Save all prospects and find one that hasn't been contacted
+    let foundEligibleProspect: any = null;
+    let newProspectsCreated = 0;
+
+    // Process all prospects in the batch: save new ones, track eligible ones
     for (const searchProspect of searchResult.results) {
       const prospectUrl = searchProspect.public_profile_url || searchProspect.profile_url;
       const prospectId = searchProspect.linkedInId || searchProspect.member_urn || searchProspect.fsd_profile_id;
 
-      // Check if already exists
+      if (!prospectUrl && !prospectId) {
+        console.log(`[Cron] Skipping prospect with no URL or ID`);
+        continue;
+      }
+
+      // Check if prospect already exists (unique constraint is on tenantId + linkedInUrl)
+      // Note: Database has unique constraint on (tenantId, linkedInUrl), not per automation
+      // So we need to check globally within tenant, then link to automation if needed
       const existingProspect = await prisma.prospect.findFirst({
         where: {
           tenantId: automation.tenantId,
           OR: [
-            { linkedInId: prospectId },
+            ...(prospectId ? [{ linkedInId: prospectId }] : []),
             { linkedInUrl: prospectUrl },
           ],
         },
       });
 
-      // Skip if already contacted
-      if (existingProspect && (
-        existingProspect.status === 'CONNECTION_PENDING' ||
-        existingProspect.status === 'CONNECTED' ||
-        existingProspect.connectionSentAt
-      )) {
-        continue;
-      }
+      // If prospect exists, check if it's already been contacted by THIS automation
+      if (existingProspect) {
+        // Check if already contacted (has connectionSentAt or is connected)
+        const alreadyContacted = existingProspect.connectionSentAt || 
+          existingProspect.status === 'CONNECTION_PENDING' ||
+          existingProspect.status === 'CONNECTED';
 
-      // Create new prospect if doesn't exist
-      if (!existingProspect) {
-        const newProspect = await prisma.prospect.create({
-          data: {
-            tenantId: automation.tenantId,
-            linkedInAccountId: automation.linkedInAccountId,
-            connectionAutomationId: automation.id, // Link to automation
-            linkedInUrl: prospectUrl,
-            linkedInId: prospectId,
-            firstName: searchProspect.first_name || searchProspect.firstName || '',
-            lastName: searchProspect.last_name || searchProspect.lastName || '',
-            fullName: searchProspect.full_name || searchProspect.fullName ||
-              `${searchProspect.first_name || ''} ${searchProspect.last_name || ''}`.trim(),
-            headline: searchProspect.headline || searchProspect.title,
-            location: searchProspect.location || searchProspect.geo_location,
-            company: searchProspect.company || searchProspect.company_name,
-            position: searchProspect.position || searchProspect.title,
-            avatarUrl: searchProspect.profile_picture_url || searchProspect.avatar_url,
-            status: 'SCRAPED',
-            source: 'AUTOMATION',
-          },
-        });
-        
-        console.log(`[Cron] Created new prospect: ${newProspect.fullName}`);
-        
-        // Update search offset for next time
-        await prisma.connectionAutomation.update({
-          where: { id: automation.id },
-          data: { searchOffset: (automation.searchOffset || 0) + searchResult.results.length },
-        });
-        
-        return newProspect;
-      }
+        // If already contacted, skip
+        if (alreadyContacted) {
+          // Log duplicate contacted prospect for debugging
+          if (newProspectsCreated === 0 && foundEligibleProspect === null) {
+            // Only log first duplicate to avoid spam
+            console.log(`[Cron] Duplicate contacted prospect for this automation: ${searchProspect.full_name || searchProspect.first_name} (${prospectUrl})`);
+          }
+          continue;
+        }
 
-      // Return existing prospect if it's eligible
-      if (existingProspect && !existingProspect.connectionSentAt) {
-        // Link to automation if not already linked
-        if (!existingProspect.connectionAutomationId) {
-          return await prisma.prospect.update({
-            where: { id: existingProspect.id },
+        // Prospect exists but hasn't been contacted - link to automation if needed
+        if (!existingProspect.connectionAutomationId || existingProspect.connectionAutomationId !== automation.id) {
+          try {
+            await prisma.prospect.update({
+              where: { id: existingProspect.id },
+              data: {
+                connectionAutomationId: automation.id,
+                linkedInAccountId: automation.linkedInAccountId, // Update account if different
+              },
+            });
+          } catch (updateError: any) {
+            console.log(`[Cron] Failed to update prospect automation link: ${updateError.message}`);
+          }
+        }
+
+        // Use existing prospect if we haven't found one yet
+        if (!foundEligibleProspect) {
+          foundEligibleProspect = existingProspect;
+        }
+      } else {
+        // Prospect doesn't exist - create new one
+        try {
+          const newProspect = await prisma.prospect.create({
             data: {
+              tenantId: automation.tenantId,
+              linkedInAccountId: automation.linkedInAccountId,
               connectionAutomationId: automation.id,
+              linkedInUrl: prospectUrl,
+              linkedInId: prospectId,
+              firstName: searchProspect.first_name || searchProspect.firstName || '',
+              lastName: searchProspect.last_name || searchProspect.lastName || '',
+              fullName: searchProspect.full_name || searchProspect.fullName ||
+                `${searchProspect.first_name || ''} ${searchProspect.last_name || ''}`.trim(),
+              headline: searchProspect.headline || searchProspect.title,
+              location: searchProspect.location || searchProspect.geo_location,
+              company: searchProspect.company || searchProspect.company_name,
+              position: searchProspect.position || searchProspect.title,
+              avatarUrl: searchProspect.profile_picture_url || searchProspect.avatar_url,
+              status: 'SCRAPED',
+              source: 'AUTOMATION',
             },
           });
+          
+          console.log(`[Cron] Created new prospect: ${newProspect.fullName}`);
+          newProspectsCreated++;
+          
+          // Return first new prospect found
+          if (!foundEligibleProspect) {
+            foundEligibleProspect = newProspect;
+          }
+        } catch (error: any) {
+          // Handle unique constraint violation - prospect might have been created by another process
+          if (error.code === 'P2002' || error.message?.includes('Unique constraint')) {
+            // Try to find the prospect that was just created (race condition)
+            const raceConditionProspect = await prisma.prospect.findFirst({
+              where: {
+                tenantId: automation.tenantId,
+                linkedInUrl: prospectUrl,
+              },
+            });
+
+            if (raceConditionProspect) {
+              // Link to automation if found
+              if (!raceConditionProspect.connectionAutomationId || raceConditionProspect.connectionAutomationId !== automation.id) {
+                try {
+                  await prisma.prospect.update({
+                    where: { id: raceConditionProspect.id },
+                    data: {
+                      connectionAutomationId: automation.id,
+                      linkedInAccountId: automation.linkedInAccountId,
+                    },
+                  });
+                } catch (updateError: any) {
+                  // Ignore update errors
+                }
+              }
+
+              // Use the prospect found via race condition if we haven't found one yet
+              if (!foundEligibleProspect && !raceConditionProspect.connectionSentAt) {
+                foundEligibleProspect = raceConditionProspect;
+              }
+            }
+          } else {
+            // Other errors - log but continue
+            console.log(`[Cron] Failed to create prospect: ${error.message}`);
+          }
+          continue;
         }
-        return existingProspect;
       }
     }
 
-    // Update offset even if no new prospects (to move past already-contacted ones)
+    // CRITICAL: Always increment offset after searching, regardless of whether we found prospects
+    // This ensures we don't keep searching the same batch of results
+    const newOffset = currentOffset + searchResult.results.length;
     await prisma.connectionAutomation.update({
       where: { id: automation.id },
-      data: { searchOffset: (automation.searchOffset || 0) + searchResult.results.length },
+      data: { searchOffset: newOffset },
     });
 
-    console.log(`[Cron] All prospects from this batch already contacted, will try next batch`);
+    console.log(`[Cron] Updated search offset: ${currentOffset} → ${newOffset} (processed ${searchResult.results.length} results, created ${newProspectsCreated} new prospects)`);
+
+    if (foundEligibleProspect) {
+      console.log(`[Cron] Returning eligible prospect: ${foundEligibleProspect.fullName}`);
+      return foundEligibleProspect;
+    }
+
+    console.log(`[Cron] All prospects from this batch already contacted, offset incremented to ${newOffset} for next search`);
     return null;
   } catch (error: any) {
     console.error(`[Cron] Error searching LinkedIn:`, error.message);
+    console.error(`[Cron] Error stack:`, error.stack);
     return null;
   }
 }
@@ -492,14 +654,41 @@ async function processSingleConnectionRequest(
     // Step 7: Failure - Update status to CONNECTION_REQUEST_FAILED
     console.error(`[Cron] ❌ Failed to send connection request:`, error.message || error.detail);
     
+    // Extract error details for logging
+    let errorMessage = error.message || error.detail || 'Unknown error';
+    let errorDetails = errorMessage;
+    
+    // Include API error details if available
+    if (error.response) {
+      const status = error.response.status;
+      const errorData = error.response.data;
+      
+      if (errorData?.detail) {
+        errorDetails = `API ${status}: ${errorData.detail}`;
+      } else if (errorData?.message) {
+        errorDetails = `API ${status}: ${errorData.message}`;
+      } else {
+        errorDetails = `API ${status}: ${errorMessage}`;
+      }
+    } else if (error.type) {
+      errorDetails = `${error.type}: ${errorMessage}`;
+    }
+    
     // Only mark as failed if it's a closed profile (open profiles can use free InMail)
     // Closed profiles will be automatically routed to PAID InMail by the cron job
     const shouldRouteToInmail = !prospect.isOpenProfile;
+    
+    // Store error details in notes field for debugging
+    const errorNote = `Connection request failed: ${errorDetails} (${new Date().toISOString()})`;
+    const updatedNotes = prospect.notes 
+      ? `${prospect.notes}\n${errorNote}`
+      : errorNote;
     
     await prisma.prospect.update({
       where: { id: prospect.id },
       data: {
         status: 'CONNECTION_REQUEST_FAILED',
+        notes: updatedNotes,
       },
     });
 
@@ -545,7 +734,7 @@ async function getAutomationDailySentCount(automationId: string): Promise<number
   return count;
 }
 
-async function processAutomation(automation: any): Promise<boolean> {
+async function processAutomation(automation: any): Promise<{ success: boolean; foundProspect: boolean }> {
   console.log(`[Cron] Processing automation ${automation.id}`);
   
   // Check if automation is within date range
@@ -557,7 +746,7 @@ async function processAutomation(automation: any): Promise<boolean> {
       });
       console.log(`[Cron] Automation ${automation.id} completed (end date reached)`);
     }
-    return false;
+    return { success: false, foundProspect: false };
   }
   
   // Check automation-specific daily limit FIRST
@@ -566,7 +755,7 @@ async function processAutomation(automation: any): Promise<boolean> {
   
   if (automationSentToday >= automationDailyLimit) {
     console.log(`[Cron] Automation ${automation.id} daily limit reached (${automationSentToday}/${automationDailyLimit}). Skipping until tomorrow.`);
-    return false;
+    return { success: false, foundProspect: false };
   }
   
   console.log(`[Cron] Automation daily limit: ${automationSentToday}/${automationDailyLimit} sent today`);
@@ -576,23 +765,27 @@ async function processAutomation(automation: any): Promise<boolean> {
   
   if (!limitCheck.canSend) {
     console.log(`[Cron] ${limitCheck.reason}`);
-    return false;
+    return { success: false, foundProspect: false };
   }
   
-  console.log(`[Cron] Account limits OK - Hourly: ${limitCheck.remainingHourly} remaining, Daily: ${limitCheck.remainingDaily} remaining`);
+  console.log(`[Cron] Account limits OK - Hourly: ${limitCheck.remainingHourly} remaining, Daily: ${limitCheck.remainingDaily} remaining, Weekly: ${limitCheck.remainingWeekly} remaining`);
   
   // B. Find ONE person in queue (Step 4B) - will search LinkedIn if queue is empty
   const prospect = await findProspectInQueue(automation.tenantId, automation.linkedInAccountId, automation);
   
   if (!prospect) {
     console.log(`[Cron] No prospects available for automation ${automation.id} (queue empty and no new LinkedIn results)`);
-    return false;
+    return { success: false, foundProspect: false };
   }
   
   // C + D: Process the connection request (send + like posts)
   const result = await processSingleConnectionRequest(automation, prospect);
   
-  return result.success;
+  // Return success status and whether we found a prospect
+  // This allows the caller to distinguish between:
+  // - No prospect found (should stop)
+  // - Prospect found but request failed (should continue to next prospect)
+  return { success: result.success, foundProspect: true };
 }
 
 /**
@@ -638,9 +831,10 @@ async function processConnectionAutomations(): Promise<void> {
     return;
   }
   
-  // Check if it's a weekday (Mon-Sat)
+  // Check if automation should run (all days including Sunday for testing)
+  // Note: isWeekday() now returns true for all days including Sunday
   if (!isWeekday()) {
-    console.log('[Cron] Sunday - skipping connection automation');
+    console.log('[Cron] Skipping connection automation');
     return;
   }
   
@@ -666,17 +860,30 @@ async function processConnectionAutomations(): Promise<void> {
     for (const automation of automations) {
       try {
         // Process ONE connection request
-        const shouldContinue = await processAutomation(automation);
+        const result = await processAutomation(automation);
         
-        // Step 11: Self-restart - if we successfully sent a request, continue processing
-        if (shouldContinue) {
+        // Track if a request was successfully sent (for sync trigger)
+        if (result.success) {
           requestsSentThisRun++;
           console.log(`[Cron] ✅ Request sent. Checking if we can process more...`);
-          
+        } else if (result.foundProspect) {
+          // Request failed but we found a prospect - should continue to next prospect
+          console.log(`[Cron] ⚠️ Request failed, but found prospect. Will try next prospect...`);
+        }
+        
+        // Step 11: Self-restart - continue processing if:
+        // 1. A request was successfully sent, OR
+        // 2. We found a prospect but request failed (should try next prospect)
+        // Only stop if: no prospect found, daily limit reached, or rate limits reached
+        const shouldScheduleNext = result.success || (result.foundProspect && !result.success);
+        
+        if (shouldScheduleNext) {
           // Check if we can send more (limits not reached)
           const limitCheck = await canSendMoreRequests(automation.linkedInAccountId);
+          const automationSentToday = await getAutomationDailySentCount(automation.id);
+          const automationDailyLimit = automation.requestsPerDay || 20;
           
-          if (limitCheck.canSend) {
+          if (limitCheck.canSend && automationSentToday < automationDailyLimit) {
             // Schedule self-restart after a short delay
             console.log(`[Cron] Scheduling next request...`);
             setTimeout(async () => {
@@ -685,16 +892,24 @@ async function processConnectionAutomations(): Promise<void> {
             }, 5000); // 5 second delay before processing next
             return; // Exit to let the timeout handle the next iteration
           } else {
-            console.log(`[Cron] ${limitCheck.reason} - stopping for now`);
+            if (!limitCheck.canSend) {
+              console.log(`[Cron] ${limitCheck.reason} - stopping for now`);
+            } else if (automationSentToday >= automationDailyLimit) {
+              console.log(`[Cron] Automation daily limit reached (${automationSentToday}/${automationDailyLimit}) - stopping for now`);
+            }
             
             // Step 5: Trigger sync when limits are reached (end of batch)
             if (requestsSentThisRun > 0) {
               await triggerConnectionSync(automations);
             }
           }
+        } else {
+          // No prospect found - stop processing this automation
+          console.log(`[Cron] No prospects available for automation ${automation.id}`);
         }
       } catch (error: any) {
         console.error(`[Cron] Error processing automation ${automation.id}:`, error.message);
+        // Continue with next automation even if one fails
       }
     }
     
@@ -720,34 +935,34 @@ async function processConnectionAutomations(): Promise<void> {
  * Mon-Sat = 1-6
  */
 export function startConnectionAutomationCron() {
-  // 9:00 AM (Mon-Sat)
-  cron.schedule('0 9 * * 1-6', async () => {
+  // 9:00 AM (Mon-Sun - including Sunday for testing)
+  cron.schedule('0 9 * * 0-6', async () => {
     console.log('[Cron] 9:00 AM trigger - Starting connection automation...');
     await processConnectionAutomations();
   });
   
-  // 12:30 PM (Mon-Sat)
-  cron.schedule('30 12 * * 1-6', async () => {
+  // 12:30 PM (Mon-Sun - including Sunday for testing)
+  cron.schedule('30 12 * * 0-6', async () => {
     console.log('[Cron] 12:30 PM trigger - Starting connection automation...');
     await processConnectionAutomations();
   });
   
-  // 3:58 PM (Mon-Sat)
-  cron.schedule('58 15 * * 1-6', async () => {
+  // 3:58 PM (Mon-Sun - including Sunday for testing)
+  cron.schedule('58 15 * * 0-6', async () => {
     console.log('[Cron] 3:58 PM trigger - Starting connection automation...');
     await processConnectionAutomations();
   });
   
-  // Also run every 15 minutes for testing/catch-up (Mon-Sat only)
+  // Also run every 15 minutes for testing/catch-up (Mon-Sun - including Sunday)
   // This ensures prospects get processed even if exact times are missed
-  cron.schedule('*/15 * * * 1-6', async () => {
+  cron.schedule('*/15 * * * 0-6', async () => {
     console.log('[Cron] Periodic check - Starting connection automation...');
     await processConnectionAutomations();
   });
   
   console.log('✅ Connection automation cron job started');
-  console.log('   Schedule: 9:00 AM, 12:30 PM, 3:58 PM (Mon-Sat)');
-  console.log('   Also runs every 15 minutes (Mon-Sat) for catch-up');
+  console.log('   Schedule: 9:00 AM, 12:30 PM, 3:58 PM (Mon-Sun - including Sunday for testing)');
+  console.log('   Also runs every 15 minutes (Mon-Sun) for catch-up');
 }
 
 /**

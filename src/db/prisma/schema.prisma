@@ -67,21 +67,22 @@ model LinkedInCookies {
 }
 
 model User {
-  id                 String         @id @default(uuid())
-  email              String         @unique
+  id                 String            @id @default(uuid())
+  email              String            @unique
   password           String?
   phone              String?
-  isVerified         Boolean        @default(false)
+  isVerified         Boolean           @default(false)
   signupToken        String?
   signupTokenExpires DateTime?
-  createdAt          DateTime       @default(now())
-  updatedAt          DateTime       @updatedAt
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
   firstName          String?
   lastName           String?
   tenantId           String
-  role               UserRole       @default(OPERATOR)
+  role               UserRole          @default(OPERATOR)
   refreshTokens      RefreshToken[]
-  tenant             Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  tenant             Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  linkedInAccounts   LinkedInAccount[]
 
   @@index([tenantId])
   @@index([email])
@@ -144,6 +145,7 @@ model LinkedInAccount {
   profileUrl            String?
   status                String                 @default("OK")
   tenantId              String
+  userId                String?                // Track which user owns this account
   unipileToken          String?
   // Connection sync cursor tracking for incremental sync
   connectionSyncCursor  String?                // Last cursor processed
@@ -163,12 +165,14 @@ model LinkedInAccount {
   inmailMessages        InMailMessage[]
   keywordSearchCursors  KeywordSearchCursor[]
   tenant                Tenant                 @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user                  User?                  @relation(fields: [userId], references: [id], onDelete: SetNull)
   LinkedInMessageQueue  LinkedInMessageQueue[]
   messages              Message[]
   prospects             Prospect[]
   searchAutomations     SearchAutomation[]
 
   @@index([tenantId])
+  @@index([userId])
   @@index([unipileId])
   @@index([inmailsSentToday])
   @@index([lastInmailResetAt])

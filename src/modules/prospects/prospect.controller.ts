@@ -336,6 +336,61 @@ export async function getProspectsWithMessages(req: Request, res: Response) {
   }
 }
 
+/**
+ * PATCH /api/v1/prospects/:id/status
+ * Update prospect status (for Kanban board)
+ */
+export async function updateProspectStatus(req: Request, res: Response) {
+  try {
+    const tenantId = (req as any).user.tenantId;
+    const { id } = req.params;
+    const { status } = req.body;
+
+    if (!id) {
+      return res.status(400).json({
+        success: false,
+        message: 'Prospect ID is required',
+      });
+    }
+
+    if (!status) {
+      return res.status(400).json({
+        success: false,
+        message: 'Status is required',
+      });
+    }
+
+    // Verify prospect belongs to tenant
+    const prospect = await prisma.prospect.findFirst({
+      where: { id, tenantId },
+    });
+
+    if (!prospect) {
+      return res.status(404).json({
+        success: false,
+        message: 'Prospect not found',
+      });
+    }
+
+    // Update prospect status
+    const updated = await prisma.prospect.update({
+      where: { id },
+      data: { status: status as any },
+    });
+
+    res.json({
+      success: true,
+      data: updated,
+    });
+  } catch (error: any) {
+    console.error('Error updating prospect status:', error);
+    res.status(500).json({
+      success: false,
+      error: error.message || 'Failed to update prospect status',
+    });
+  }
+}
+
 // import { Request, Response } from 'express';
 // import { prospectService } from './prospect.service.js';
 // import { AuthRequest } from '../../middlewares/auth.middleware.js';
