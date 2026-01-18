@@ -770,6 +770,7 @@ enum ProspectStatus {
   READY_TO_SEND_INMAIL
   INMAIL_SENT
   INMAIL_FOLLOW_UP
+  SOUL_SCAN_SENT
 }
 
 enum CampaignStatus {

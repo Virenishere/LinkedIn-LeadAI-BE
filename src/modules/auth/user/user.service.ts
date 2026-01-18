@@ -208,7 +208,8 @@ export class UserService {
 
     await tokenService.createRefreshToken(user.id, refreshToken, expiresAt);
 
-    // Trigger catchup fetch in background (non-blocking)
+    // Trigger catchup fetch in background (non-blocking) to fetch today's events
+    // This ensures catchup column shows today's anniversaries immediately after login
     this.triggerCatchupFetchForTenant(user.tenantId).catch((error) => {
       console.warn('[Login] Failed to trigger catchup fetch:', error.message);
       // Don't throw - login should succeed even if catchup fetch fails
@@ -220,11 +221,14 @@ export class UserService {
   /**
    * Trigger catchup fetch for all active LinkedIn accounts in a tenant
    * Runs in background, non-blocking - doesn't delay login response
+   * This fetches today's catchup/anniversary events to populate the catchup column
    */
   private async triggerCatchupFetchForTenant(tenantId: string) {
     // Run everything in background - don't block login
     setImmediate(async () => {
       try {
+        console.log(`[Login Catchup] 🚀 Starting catchup fetch for tenant ${tenantId} to get today's events...`);
+        
         // Get all active LinkedIn accounts for this tenant
         const accounts = await prisma.linkedInAccount.findMany({
           where: {
@@ -244,15 +248,20 @@ export class UserService {
           return;
         }
 
-        console.log(`[Login Catchup] Triggering catchup fetch for ${accounts.length} account(s) for tenant ${tenantId}`);
+        console.log(`[Login Catchup] Triggering catchup fetch for ${accounts.length} account(s) for tenant ${tenantId} to fetch today's events`);
 
-        // Process each account in parallel (but don't wait for completion)
-        for (const account of accounts) {
-          // Run in background - don't await
+        // Process each account - fetch catchup data to get today's anniversaries
+        const fetchPromises = accounts.map((account) =>
           this.fetchCatchupForAccount(account.id, account.tenantId, account.unipileId).catch((error) => {
             console.warn(`[Login Catchup] Failed to fetch catchup for account ${account.id}:`, error.message);
-          });
-        }
+            return null;
+          })
+        );
+
+        // Wait for all fetches to complete (but don't block login response)
+        const results = await Promise.allSettled(fetchPromises);
+        const successful = results.filter((r) => r.status === 'fulfilled' && r.value !== null).length;
+        console.log(`[Login Catchup] ✅ Completed: ${successful}/${accounts.length} accounts fetched catchup data successfully`);
       } catch (error: any) {
         console.warn('[Login Catchup] Error triggering catchup fetch:', error.message);
       }

@@ -471,6 +471,16 @@ router.post('/linkedin/catchup/wish', authMiddleware(true), (req, res) =>
 );
 
 /**
+ * POST /api/v1/unipile/linkedin/catchup/generate-wish
+ * Generate catchup wish with profile analysis
+ * Body: { prospectId: string, anniversaryId: string }
+ * Requires authentication
+ */
+router.post('/linkedin/catchup/generate-wish', authMiddleware(true), (req, res) =>
+  catchupController.generateCatchupWish(req, res),
+);
+
+/**
  * GET /api/v1/unipile/linkedin/catchup/stats
  * Get catchup statistics
  * Requires authentication

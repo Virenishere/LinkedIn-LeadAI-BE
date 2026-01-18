@@ -391,6 +391,133 @@ export async function updateProspectStatus(req: Request, res: Response) {
   }
 }
 
+/**
+ * GET /api/v1/prospects/catchup
+ * Get catchup prospects (prospects with pending catchup anniversaries)
+ * These are prospects that have a related CatchupAnniversary with wishStatus='PENDING' and isConnected=true
+ */
+export async function getCatchupProspects(req: Request, res: Response) {
+  try {
+    const authReq = req as AuthRequest;
+    const tenantId = authReq.user?.tenantId;
+
+    if (!tenantId) {
+      return res.status(401).json({
+        success: false,
+        message: 'Unauthorized',
+      });
+    }
+
+    // Get today's date range for filtering anniversaries (today only)
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const tomorrow = new Date(today);
+    tomorrow.setDate(tomorrow.getDate() + 1);
+
+    // Get catchup anniversaries that are pending and connected, specifically for today
+    const catchupAnniversaries = await prisma.catchupAnniversary.findMany({
+      where: {
+        tenantId,
+        wishStatus: 'PENDING',
+        isConnected: true,
+        anniversaryDate: {
+          gte: today, // Start of today
+          lt: tomorrow, // Before tomorrow (i.e., today only)
+        },
+      },
+      select: {
+        linkedInId: true,
+        linkedInUrl: true,
+        fullName: true,
+        anniversaryDate: true,
+        anniversaryType: true,
+        years: true,
+      },
+    });
+
+    // Get unique LinkedIn IDs/URLs from anniversaries
+    const linkedInIds = catchupAnniversaries
+      .map((a) => a.linkedInId)
+      .filter(Boolean) as string[];
+    const linkedInUrls = catchupAnniversaries
+      .map((a) => a.linkedInUrl)
+      .filter(Boolean) as string[];
+
+    if (linkedInIds.length === 0 && linkedInUrls.length === 0) {
+      return res.json({
+        success: true,
+        data: [],
+      });
+    }
+
+    // Find prospects that match these anniversaries
+    const prospects = await prisma.prospect.findMany({
+      where: {
+        tenantId,
+        AND: [
+          {
+            OR: [
+              ...(linkedInIds.length > 0 ? [{ linkedInId: { in: linkedInIds } }] : []),
+              ...(linkedInUrls.length > 0 ? [{ linkedInUrl: { in: linkedInUrls } }] : []),
+            ],
+          },
+          {
+            // Only get connected prospects
+            OR: [
+              { status: 'CONNECTED' },
+              { status: 'ACCEPTED_REQUEST' },
+              { connectionAcceptedAt: { not: null } },
+            ],
+          },
+        ],
+      },
+      select: {
+        id: true,
+        fullName: true,
+        headline: true,
+        company: true,
+        position: true,
+        location: true,
+        avatarUrl: true,
+        linkedInUrl: true,
+        status: true,
+        connectionAcceptedAt: true,
+        sentFirstMessage: true,
+        createdAt: true,
+        connectionAutomationId: true,
+        linkedInId: true,
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    // Map prospects with their anniversary data
+    const prospectsWithAnniversary = prospects.map((prospect) => {
+      const anniversary = catchupAnniversaries.find(
+        (a) =>
+          (a.linkedInId && a.linkedInId === prospect.linkedInId) ||
+          (a.linkedInUrl && a.linkedInUrl === prospect.linkedInUrl)
+      );
+      return {
+        ...prospect,
+        anniversaryDate: anniversary?.anniversaryDate,
+        anniversaryType: anniversary?.anniversaryType,
+        years: anniversary?.years,
+      };
+    });
+
+    return res.json({
+      success: true,
+      data: prospectsWithAnniversary,
+    });
+  } catch (error: any) {
+    console.error('Error getting catchup prospects:', error);
+    return res.status(500).json({
+      success: false,
+      error: error.message || 'Failed to get catchup prospects',
+    });
+  }
+}
+
 // import { Request, Response } from 'express';
 // import { prospectService } from './prospect.service.js';
 // import { AuthRequest } from '../../middlewares/auth.middleware.js';

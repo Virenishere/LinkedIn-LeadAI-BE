@@ -366,7 +366,7 @@ router.post('/approve/:prospectId', async (req, res) => {
           firstMessageSentAt: null,
         },
         data: {
-          status: 'MESSAGE_1_SENT' as ProspectStatus,
+          status: 'SOUL_SCAN_SENT' as ProspectStatus,
           sentFirstMessage: true,
           firstMessageSentAt: new Date(),
           lastMessageAt: new Date(),

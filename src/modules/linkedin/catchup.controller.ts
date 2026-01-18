@@ -903,6 +903,175 @@ export class CatchupController {
     }
   }
 
+  /* ================= GENERATE CATCHUP WISH ================= */
+  async generateCatchupWish(req: AuthRequest, res: Response) {
+    try {
+      const user = req.user;
+
+      if (!user || !user.tenantId) {
+        return res.status(401).json({
+          success: false,
+          message: 'Unauthorized',
+        });
+      }
+
+      const { prospectId, anniversaryId } = req.body;
+
+      if (!prospectId || !anniversaryId) {
+        return res.status(400).json({
+          success: false,
+          message: 'prospectId and anniversaryId are required',
+        });
+      }
+
+      // Get prospect
+      const prospect = await withRetry(() =>
+        prisma.prospect.findFirst({
+          where: {
+            id: prospectId,
+            tenantId: user.tenantId,
+          },
+        })
+      );
+
+      if (!prospect) {
+        return res.status(404).json({
+          success: false,
+          message: 'Prospect not found',
+        });
+      }
+
+      // Get anniversary
+      const anniversary = await withRetry(() =>
+        prisma.catchupAnniversary.findFirst({
+          where: {
+            id: anniversaryId,
+            tenantId: user.tenantId,
+          },
+        })
+      );
+
+      if (!anniversary) {
+        return res.status(404).json({
+          success: false,
+          message: 'Anniversary not found',
+        });
+      }
+
+      // Import AI functions
+      const { profileAnalysisPrompt } = await import('../ai/prompts/profile-analysis.js');
+      const { aiConfig, openai } = await import('../../config/openai.js');
+
+      if (!openai || !aiConfig.enabled) {
+        return res.status(500).json({
+          success: false,
+          message: 'AI service not available',
+        });
+      }
+
+      // Step 1: Analyze profile
+      const profileData = {
+        firstName: prospect.firstName,
+        lastName: prospect.lastName,
+        fullName: prospect.fullName,
+        headline: prospect.headline ?? undefined,
+        location: prospect.location ?? undefined,
+        company: prospect.company ?? undefined,
+        position: prospect.position ?? undefined,
+        summary: prospect.summary ?? undefined,
+        profileSummary: prospect.profileSummary ?? undefined,
+        jobDescription: prospect.jobDescription ?? undefined,
+      };
+
+      const analysisPrompt = profileAnalysisPrompt(profileData);
+      
+      const analysisResponse = await openai.chat.completions.create({
+        model: aiConfig.model,
+        messages: [
+          {
+            role: 'system',
+            content: 'You are an expert at analyzing LinkedIn profiles to understand a person\'s essence, communication style, and what makes them unique.',
+          },
+          {
+            role: 'user',
+            content: analysisPrompt,
+          },
+        ],
+        temperature: 0.7,
+        max_tokens: 800,
+      });
+
+      const analysisContent = analysisResponse.choices[0]?.message?.content?.trim() || '';
+
+      // Step 2: Generate catchup wish message
+      const catchupPrompt = `Generate a warm, personalized catchup/anniversary wish message for a LinkedIn connection.
+
+This is a ${anniversary.anniversaryType || 'anniversary'} message${anniversary.years ? ` celebrating ${anniversary.years} years` : ''}.
+
+The message should:
+1. Be warm, genuine, and celebratory
+2. Reference the specific anniversary type (${anniversary.anniversaryType || 'anniversary'})
+3. Be personalized based on the profile analysis
+4. Keep it concise (80-150 words)
+5. Feel authentic and human, not generic
+6. Start with their first name followed by a comma
+
+Profile Analysis:
+${analysisContent}
+
+Prospect Information:
+- Name: ${prospect.fullName}
+- Headline: ${prospect.headline || 'Not provided'}
+- Company: ${prospect.company || 'Not provided'}
+- Position: ${prospect.position || 'Not provided'}
+
+Generate the catchup wish message:`;
+
+      const wishResponse = await openai.chat.completions.create({
+        model: aiConfig.model,
+        messages: [
+          {
+            role: 'system',
+            content: 'You are a warm, genuine messaging artist who creates personalized anniversary and catchup wishes that make people feel truly seen and celebrated.',
+          },
+          {
+            role: 'user',
+            content: catchupPrompt,
+          },
+        ],
+        temperature: 0.8,
+        max_tokens: 300,
+      });
+
+      const generatedWish = wishResponse.choices[0]?.message?.content?.trim() || '';
+
+      // Update prospect with the generated wish
+      await withRetry(() =>
+        prisma.prospect.update({
+          where: { id: prospect.id },
+          data: {
+            adjustedMessage1: generatedWish,
+            profileSummary: analysisContent,
+          },
+        })
+      );
+
+      return res.json({
+        success: true,
+        data: {
+          analysis: analysisContent,
+          wish: generatedWish,
+        },
+      });
+    } catch (err: any) {
+      console.error('❌ Error generating catchup wish:', err);
+      return res.status(500).json({
+        success: false,
+        message: err.message,
+      });
+    }
+  }
+
   /* ================= GET STATS ================= */
   async getStats(req: AuthRequest, res: Response) {
     try {

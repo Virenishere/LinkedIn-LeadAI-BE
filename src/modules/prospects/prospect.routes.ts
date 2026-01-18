@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { authenticateToken } from '../../middlewares/auth.middleware.js';
-import { getProspects, getProspectsWithMessages, getProspectsWithTracking, getProspectThread, updateProspectStatus } from './prospect.controller.js';
+import { getProspects, getProspectsWithMessages, getProspectsWithTracking, getProspectThread, updateProspectStatus, getCatchupProspects } from './prospect.controller.js';
 import * as automationController from './prospect-automation.controller.js';
 
 const router = Router();
@@ -19,6 +19,12 @@ router.get('/with-messages', getProspectsWithMessages);
  * This endpoint is specifically for verifying the Step 1 implementation
  */
 router.get('/tracking', authenticateToken, getProspectsWithTracking);
+
+/**
+ * GET /api/v1/prospects/catchup
+ * Get catchup prospects (prospects with pending catchup anniversaries)
+ */
+router.get('/catchup', authenticateToken, getCatchupProspects);
 
 /**
  * GET /api/v1/prospects/:id/thread
