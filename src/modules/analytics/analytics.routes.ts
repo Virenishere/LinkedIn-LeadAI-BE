@@ -32,6 +32,12 @@ router.get('/messages', analyticsController.getMessageMetrics);
 router.get('/timeseries', analyticsController.getTimeSeriesData);
 
 /**
+ * GET /api/v1/analytics/daily-pipeline
+ * Get daily pipeline distribution for Daily Activity graph
+ */
+router.get('/daily-pipeline', analyticsController.getDailyPipelineDistribution);
+
+/**
  * GET /api/v1/analytics/campaigns/:id/stats
  * Get campaign statistics
  */

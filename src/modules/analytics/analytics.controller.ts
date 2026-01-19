@@ -138,6 +138,33 @@ export async function getTimeSeriesData(req: Request, res: Response) {
 }
 
 /**
+ * GET /api/v1/analytics/daily-pipeline
+ * Get daily pipeline distribution for Daily Activity graph
+ */
+export async function getDailyPipelineDistribution(req: Request, res: Response) {
+  try {
+    const tenantId = (req as AuthRequest).user!.tenantId;
+    const { days } = req.query;
+
+    const data = await analyticsService.getDailyPipelineDistribution(
+      tenantId,
+      days ? parseInt(days as string) : 30
+    );
+
+    res.json({
+      success: true,
+      data,
+    });
+  } catch (error: any) {
+    console.error('Get daily pipeline distribution error:', error);
+    res.status(500).json({
+      error: 'Internal Server Error',
+      message: error.message || 'Failed to get daily pipeline distribution',
+    });
+  }
+}
+
+/**
  * GET /api/v1/analytics/export
  * Export prospects to CSV
  */
