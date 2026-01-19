@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import { automationService } from './automation.service.js';
 import { AuthRequest } from '../../middlewares/auth.middleware.js';
 import { prisma, withRetry } from '../../db/prisma/client.js';
+import { searchAndSaveNewProspect } from '../../crons/process-connection-automations.js';
 
 /**
  * Automation Controller
@@ -534,6 +535,125 @@ export async function getAutomationProspects(req: Request, res: Response) {
     res.status(500).json({
       success: false,
       message: error.message || 'Failed to fetch automation prospects',
+    });
+  }
+}
+
+/**
+ * POST /api/v1/automations/:id/build-queue
+ * Check if scraped prospects count is below threshold (10) and trigger scraping if needed
+ * This can be called from frontend to ensure queue is always filled
+ */
+export async function buildQueueIfNeeded(req: Request, res: Response) {
+  try {
+    const user = (req as AuthRequest).user;
+    if (!user || !user.tenantId) {
+      return res.status(401).json({
+        success: false,
+        message: 'Unauthorized',
+      });
+    }
+
+    const { id } = req.params;
+    const MIN_QUEUE_SIZE = 10;
+
+    // Get the automation
+    const automation = await prisma.connectionAutomation.findFirst({
+      where: {
+        id,
+        tenantId: user.tenantId,
+        status: 'RUNNING',
+      },
+      include: {
+        linkedInAccount: true,
+      },
+    });
+
+    if (!automation) {
+      return res.status(404).json({
+        success: false,
+        message: 'Automation not found or not running',
+      });
+    }
+
+    // Count current SCRAPED prospects for this automation
+    const scrapedCount = await prisma.prospect.count({
+      where: {
+        tenantId: user.tenantId,
+        linkedInAccountId: automation.linkedInAccountId,
+        status: 'SCRAPED',
+        connectionAutomationId: automation.id,
+        connectionSentAt: null,
+      },
+    });
+
+    let searched = false;
+    let prospectsFound = 0;
+
+    // If queue is below threshold, trigger search
+    if (scrapedCount < MIN_QUEUE_SIZE) {
+      console.log(`[Build Queue API] Queue has ${scrapedCount} prospects. Triggering search to build buffer...`);
+      
+      try {
+        const result = await searchAndSaveNewProspect(automation);
+        searched = true;
+        prospectsFound = result ? 1 : 0;
+        
+        // Get updated count after search
+        const updatedCount = await prisma.prospect.count({
+          where: {
+            tenantId: user.tenantId,
+            linkedInAccountId: automation.linkedInAccountId,
+            status: 'SCRAPED',
+            connectionAutomationId: automation.id,
+            connectionSentAt: null,
+          },
+        });
+
+        return res.json({
+          success: true,
+          message: `Queue building triggered. Found ${prospectsFound} new prospect(s).`,
+          data: {
+            previousCount: scrapedCount,
+            currentCount: updatedCount,
+            searched,
+            prospectsFound,
+            threshold: MIN_QUEUE_SIZE,
+          },
+        });
+      } catch (searchError: any) {
+        console.error('[Build Queue API] Error during search:', searchError);
+        return res.status(500).json({
+          success: false,
+          message: `Queue building triggered but search failed: ${searchError.message}`,
+          data: {
+            previousCount: scrapedCount,
+            currentCount: scrapedCount,
+            searched: true,
+            prospectsFound: 0,
+            error: searchError.message,
+          },
+        });
+      }
+    }
+
+    // Queue is already sufficient
+    return res.json({
+      success: true,
+      message: `Queue has sufficient prospects (${scrapedCount}/${MIN_QUEUE_SIZE})`,
+      data: {
+        previousCount: scrapedCount,
+        currentCount: scrapedCount,
+        searched: false,
+        prospectsFound: 0,
+        threshold: MIN_QUEUE_SIZE,
+      },
+    });
+  } catch (error: any) {
+    console.error('[Build Queue API] Error:', error);
+    return res.status(500).json({
+      success: false,
+      message: error.message || 'Failed to build queue',
     });
   }
 }

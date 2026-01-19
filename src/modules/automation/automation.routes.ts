@@ -58,6 +58,13 @@ router.post('/:id/stop', automationController.stopAutomation);
 router.post('/:id/trigger', automationController.triggerAutomation);
 
 /**
+ * POST /api/v1/automations/:id/build-queue
+ * Check if scraped prospects count is below 10 and trigger scraping if needed
+ * This ensures the queue is always filled, even during cooldown periods
+ */
+router.post('/:id/build-queue', automationController.buildQueueIfNeeded);
+
+/**
  * DELETE /api/v1/automations/:id
  * Delete an automation
  */

@@ -133,43 +133,43 @@ model Payment {
 }
 
 model LinkedInAccount {
-  id                    String                 @id @default(uuid())
-  unipileId             String                 @unique
-  profileName           String?
-  isActive              Boolean                @default(true)
-  createdAt             DateTime               @default(now())
-  updatedAt             DateTime               @updatedAt
-  accountType           String                 @default("SALES_NAVIGATOR")
-  avatarUrl             String?
-  lastSyncAt            DateTime?
-  profileUrl            String?
-  status                String                 @default("OK")
-  tenantId              String
-  userId                String?                // Track which user owns this account
-  unipileToken          String?
+  id                       String                 @id @default(uuid())
+  unipileId                String                 @unique
+  profileName              String?
+  isActive                 Boolean                @default(true)
+  createdAt                DateTime               @default(now())
+  updatedAt                DateTime               @updatedAt
+  accountType              String                 @default("SALES_NAVIGATOR")
+  avatarUrl                String?
+  lastSyncAt               DateTime?
+  profileUrl               String?
+  status                   String                 @default("OK")
+  tenantId                 String
+  userId                   String? // Track which user owns this account
+  unipileToken             String?
   // Connection sync cursor tracking for incremental sync
-  connectionSyncCursor  String?                // Last cursor processed
-  connectionSyncPage    Int?                   // Last page number processed
-  connectionSyncTotalPages Int?                // Total pages at last sync
-  lastConnectionSyncAt  DateTime?              // Timestamp of last connection sync
+  connectionSyncCursor     String? // Last cursor processed
+  connectionSyncPage       Int? // Last page number processed
+  connectionSyncTotalPages Int? // Total pages at last sync
+  lastConnectionSyncAt     DateTime? // Timestamp of last connection sync
   // InMail daily limit tracking
-  hasSalesNavigator     Boolean                @default(true)
-  dailyInmailLimit      Int                    @default(10)
-  inmailsSentToday      Int                    @default(0)
-  lastInmailResetAt     DateTime               @default(now())
-  aiChats               AIChat[]
-  catchupAnniversaries  CatchupAnniversary[]
-  connectionAutomations ConnectionAutomation[]
-  connectionRequests    ConnectionRequest[]
-  dailyUsage            DailyAccountUsage[]
-  inmailMessages        InMailMessage[]
-  keywordSearchCursors  KeywordSearchCursor[]
-  tenant                Tenant                 @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  user                  User?                  @relation(fields: [userId], references: [id], onDelete: SetNull)
-  LinkedInMessageQueue  LinkedInMessageQueue[]
-  messages              Message[]
-  prospects             Prospect[]
-  searchAutomations     SearchAutomation[]
+  hasSalesNavigator        Boolean                @default(true)
+  dailyInmailLimit         Int                    @default(10)
+  inmailsSentToday         Int                    @default(0)
+  lastInmailResetAt        DateTime               @default(now())
+  aiChats                  AIChat[]
+  catchupAnniversaries     CatchupAnniversary[]
+  connectionAutomations    ConnectionAutomation[]
+  connectionRequests       ConnectionRequest[]
+  dailyUsage               DailyAccountUsage[]
+  inmailMessages           InMailMessage[]
+  keywordSearchCursors     KeywordSearchCursor[]
+  tenant                   Tenant                 @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user                     User?                  @relation(fields: [userId], references: [id], onDelete: SetNull)
+  LinkedInMessageQueue     LinkedInMessageQueue[]
+  messages                 Message[]
+  prospects                Prospect[]
+  searchAutomations        SearchAutomation[]
 
   @@index([tenantId])
   @@index([userId])
@@ -438,6 +438,7 @@ model ConnectionAutomation {
   welcomeMessagePrompt String?
   welcomeMessagesSent  Int              @default(0)
   searchOffset         Int              @default(0)
+  searchCursor         String? // Cursor for LinkedIn search pagination (more reliable than offset)
   linkedInAccount      LinkedInAccount  @relation(fields: [linkedInAccountId], references: [id], onDelete: Cascade)
   tenant               Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   prospects            Prospect[]
@@ -853,23 +854,23 @@ model ConnectionRequest {
 }
 
 model InMailMessage {
-  id                String           @id @default(uuid())
+  id                String          @id @default(uuid())
   prospectId        String
   linkedInAccountId String
   tenantId          String
   subject           String
   message           String
-  status            InMailStatus     @default(DRAFT)
+  status            InMailStatus    @default(DRAFT)
   sentAt            DateTime?
   followUpAt        DateTime?
   repliedAt         DateTime?
   unipileMessageId  String?
   errorMessage      String?
-  isFollowUp        Boolean          @default(false)
-  createdAt         DateTime         @default(now())
-  updatedAt         DateTime         @updatedAt
-  linkedInAccount   LinkedInAccount  @relation(fields: [linkedInAccountId], references: [id], onDelete: Cascade)
-  prospect          Prospect         @relation(fields: [prospectId], references: [id], onDelete: Cascade)
+  isFollowUp        Boolean         @default(false)
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+  linkedInAccount   LinkedInAccount @relation(fields: [linkedInAccountId], references: [id], onDelete: Cascade)
+  prospect          Prospect        @relation(fields: [prospectId], references: [id], onDelete: Cascade)
 
   @@index([prospectId])
   @@index([linkedInAccountId])

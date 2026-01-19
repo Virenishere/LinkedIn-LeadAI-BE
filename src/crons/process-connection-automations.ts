@@ -291,27 +291,71 @@ async function findProspectInQueue(tenantId: string, linkedInAccountId: string, 
   });
   
   // If no REQUEST_IN_QUEUE prospects, look for IN_PIPELINE or SCRAPED (legacy)
+  // Prioritize prospects linked to this automation, but also check others
   if (!prospect) {
+    const whereClause: any = {
+      tenantId,
+      OR: [
+        { linkedInAccountId, status: 'IN_PIPELINE' },
+        { linkedInAccountId, status: 'SCRAPED' },
+        { linkedInAccountId, status: 'ENRICHED' },
+      ],
+      linkedInUrl: { not: '' },
+      connectionSentAt: null, // Never sent a connection request
+    };
+
+    // Prefer prospects linked to this automation if automation is provided
+    if (automation) {
+      whereClause.OR = [
+        { linkedInAccountId, status: 'SCRAPED', connectionAutomationId: automation.id },
+        { linkedInAccountId, status: 'IN_PIPELINE', connectionAutomationId: automation.id },
+        { linkedInAccountId, status: 'ENRICHED', connectionAutomationId: automation.id },
+        { linkedInAccountId, status: 'SCRAPED' }, // Fallback to any SCRAPED
+        { linkedInAccountId, status: 'IN_PIPELINE' }, // Fallback to any IN_PIPELINE
+        { linkedInAccountId, status: 'ENRICHED' }, // Fallback to any ENRICHED
+      ];
+    }
+
     prospect = await prisma.prospect.findFirst({
-      where: {
-        tenantId,
-        OR: [
-          { linkedInAccountId, status: 'IN_PIPELINE' },
-          { linkedInAccountId, status: 'SCRAPED' },
-          { linkedInAccountId, status: 'ENRICHED' },
-        ],
-        linkedInUrl: { not: '' },
-        connectionSentAt: null, // Never sent a connection request
-      },
+      where: whereClause,
       orderBy: { createdAt: 'asc' },
       take: 1,
     });
   }
   
-  // If still no prospects and we have automation filters, search LinkedIn for new ones
-  if (!prospect && automation) {
-    console.log(`[Cron] No prospects in queue, searching LinkedIn for new prospects...`);
-    prospect = await searchAndSaveNewProspect(automation);
+  // Always check if we need to build up the queue buffer (even during cooldown)
+  // This ensures we have prospects ready when cooldown ends
+  if (automation) {
+    // Check how many SCRAPED prospects we have in queue for this automation
+    const scrapedCount = await prisma.prospect.count({
+      where: {
+        tenantId,
+        linkedInAccountId,
+        status: 'SCRAPED',
+        connectionAutomationId: automation.id,
+        connectionSentAt: null,
+      },
+    });
+
+    // If we found a prospect, return it. But also search in background if buffer is low
+    // If no prospect found, definitely search (unless buffer is already sufficient)
+    if (!prospect || scrapedCount < 10) {
+      if (scrapedCount < 10) {
+        console.log(`[Cron] Queue has ${scrapedCount} prospects. Building buffer - searching LinkedIn for new prospects...`);
+        const newlySearchedProspect = await searchAndSaveNewProspect(automation);
+        
+        // If we didn't have a prospect before, use the newly searched one
+        if (!prospect && newlySearchedProspect) {
+          prospect = newlySearchedProspect;
+        }
+        // If we already had a prospect, the search still runs to build buffer for next time
+      } else if (!prospect) {
+        console.log(`[Cron] No prospect found and queue has ${scrapedCount} prospects. Searching for more...`);
+        prospect = await searchAndSaveNewProspect(automation);
+      } else {
+        console.log(`[Cron] Found prospect and queue has ${scrapedCount} prospects. Sufficient buffer.`);
+      }
+    }
   }
   
   return prospect;
@@ -326,8 +370,10 @@ async function findProspectInQueue(tenantId: string, linkedInAccountId: string, 
  * 3. Save all new prospects found
  * 4. Return first eligible prospect
  * 5. Always increment offset after searching (even if all were duplicates)
+ * 
+ * Exported for use in API endpoints
  */
-async function searchAndSaveNewProspect(automation: any): Promise<any | null> {
+export async function searchAndSaveNewProspect(automation: any): Promise<any | null> {
   try {
     // Build search filters from automation settings
     const hasKeywords = automation.keywords && automation.keywords.trim().length > 0;
@@ -345,24 +391,33 @@ async function searchAndSaveNewProspect(automation: any): Promise<any | null> {
       return null;
     }
 
-    // Get fresh automation data to ensure we have latest offset
+    // Get fresh automation data to ensure we have latest offset and cursor
     const freshAutomation = await prisma.connectionAutomation.findUnique({
       where: { id: automation.id },
-      select: { searchOffset: true },
+      select: { searchOffset: true, searchCursor: true },
     });
 
     const currentOffset = freshAutomation?.searchOffset || 0;
+    const storedCursor = (freshAutomation as any)?.searchCursor || null;
+    
     const searchFilters: any = {
       tenantId: automation.tenantId,
       limit: 20, // Get 20 prospects at a time
-      offset: currentOffset, // Use fresh offset from database
     };
+    
+    // Use cursor if available (more reliable than offset), otherwise use offset
+    if (storedCursor) {
+      searchFilters.cursor = storedCursor;
+      console.log(`[Cron] Searching LinkedIn with cursor: ${storedCursor.substring(0, 20)}...`);
+    } else {
+      searchFilters.offset = currentOffset;
+      console.log(`[Cron] Searching LinkedIn with offset ${currentOffset}...`);
+    }
     
     if (hasKeywords) searchFilters.keywords = automation.keywords.trim();
     if (hasValidLocation) searchFilters.location = automation.locations;
     if (hasValidIndustry) searchFilters.industry = automation.industries;
 
-    console.log(`[Cron] Searching LinkedIn with offset ${currentOffset}...`);
     const searchResult = await linkedinService.searchLeads(searchFilters);
 
     if (!searchResult || !searchResult.results || searchResult.results.length === 0) {
@@ -408,17 +463,31 @@ async function searchAndSaveNewProspect(automation: any): Promise<any | null> {
 
       // If prospect exists, check if it's already been contacted by THIS automation
       if (existingProspect) {
-        // Check if already contacted (has connectionSentAt or is connected)
+        // Check if already contacted by THIS automation specifically
+        const alreadyContactedByThisAutomation = 
+          (existingProspect.connectionAutomationId === automation.id && existingProspect.connectionSentAt) ||
+          (existingProspect.connectionAutomationId === automation.id && (
+            existingProspect.status === 'CONNECTION_PENDING' ||
+            existingProspect.status === 'CONNECTED'
+          ));
+
+        // If already contacted by this automation, skip (but allow if contacted by different automation)
+        if (alreadyContactedByThisAutomation) {
+          // Log duplicate contacted prospect for debugging (only first few to avoid spam)
+          if (newProspectsCreated === 0 && foundEligibleProspect === null) {
+            console.log(`[Cron] Duplicate: ${searchProspect.full_name || searchProspect.first_name} already contacted by this automation`);
+          }
+          continue;
+        }
+        
+        // If contacted by different automation, also skip (to avoid duplicate connection requests)
         const alreadyContacted = existingProspect.connectionSentAt || 
           existingProspect.status === 'CONNECTION_PENDING' ||
           existingProspect.status === 'CONNECTED';
-
-        // If already contacted, skip
+        
         if (alreadyContacted) {
-          // Log duplicate contacted prospect for debugging
           if (newProspectsCreated === 0 && foundEligibleProspect === null) {
-            // Only log first duplicate to avoid spam
-            console.log(`[Cron] Duplicate contacted prospect for this automation: ${searchProspect.full_name || searchProspect.first_name} (${prospectUrl})`);
+            console.log(`[Cron] Duplicate: ${searchProspect.full_name || searchProspect.first_name} already contacted by different automation`);
           }
           continue;
         }
@@ -514,22 +583,50 @@ async function searchAndSaveNewProspect(automation: any): Promise<any | null> {
       }
     }
 
-    // CRITICAL: Always increment offset after searching, regardless of whether we found prospects
-    // This ensures we don't keep searching the same batch of results
-    const newOffset = currentOffset + searchResult.results.length;
+    // CRITICAL: Update pagination state (prefer cursor over offset for reliability)
+    const nextCursor = (searchResult as any)?.cursor || null;
+    const updateData: any = {};
+    let newOffset: number | null = null;
+    
+    if (nextCursor) {
+      // Use cursor-based pagination (more reliable, avoids duplicate results)
+      updateData.searchCursor = nextCursor;
+      updateData.searchOffset = 0; // Reset offset when using cursor
+      console.log(`[Cron] Storing cursor for next search (cursor-based pagination): ${nextCursor.substring(0, 30)}...`);
+    } else {
+      // Fall back to offset-based pagination when cursor not available
+      if (newProspectsCreated === 0 && !foundEligibleProspect) {
+        // All prospects were duplicates/contacted - skip ahead by larger amount
+        // This helps avoid overlapping results that LinkedIn might return
+        const skipAmount = Math.max(searchResult.results.length * 3, 50); // Skip at least 50 or 3x batch size
+        newOffset = currentOffset + skipAmount;
+        console.log(`[Cron] All prospects from this batch were duplicates/contacted. Skipping ahead by ${skipAmount} to avoid overlapping results.`);
+      } else {
+        // Found new prospects or eligible ones - increment normally
+        newOffset = currentOffset + searchResult.results.length;
+      }
+      updateData.searchOffset = newOffset;
+      // Clear cursor if we're falling back to offset
+      updateData.searchCursor = null;
+      console.log(`[Cron] Updated search offset: ${currentOffset} → ${newOffset} (processed ${searchResult.results.length} results, created ${newProspectsCreated} new prospects)`);
+    }
+
     await prisma.connectionAutomation.update({
       where: { id: automation.id },
-      data: { searchOffset: newOffset },
+      data: updateData,
     });
-
-    console.log(`[Cron] Updated search offset: ${currentOffset} → ${newOffset} (processed ${searchResult.results.length} results, created ${newProspectsCreated} new prospects)`);
 
     if (foundEligibleProspect) {
       console.log(`[Cron] Returning eligible prospect: ${foundEligibleProspect.fullName}`);
       return foundEligibleProspect;
     }
 
-    console.log(`[Cron] All prospects from this batch already contacted, offset incremented to ${newOffset} for next search`);
+    if (newProspectsCreated === 0 && newOffset !== null) {
+      console.log(`[Cron] All prospects from this batch already contacted, offset incremented to ${newOffset} for next search (skipped ahead to avoid duplicates)`);
+    } else if (newProspectsCreated === 0 && nextCursor) {
+      console.log(`[Cron] All prospects from this batch already contacted, cursor updated for next search`);
+    }
+    
     return null;
   } catch (error: any) {
     console.error(`[Cron] Error searching LinkedIn:`, error.message);
