@@ -800,6 +800,126 @@ export async function getCatchupProspects(req: Request, res: Response) {
 //   }
 // }
 
+/**
+ * POST /api/v1/prospects/fix-inmail-replies
+ * Fix prospects that have InMail replies but don't have inmailReplied flag set
+ * This is a one-time fix for existing data
+ */
+export async function fixInmailReplies(req: Request, res: Response) {
+  try {
+    const authReq = req as AuthRequest;
+    const tenantId = authReq.user?.tenantId;
+
+    if (!tenantId) {
+      return res.status(401).json({
+        success: false,
+        message: 'Unauthorized',
+      });
+    }
+
+    // Find all InMailMessage records with status REPLIED
+    const repliedInMails = await prisma.inMailMessage.findMany({
+      where: {
+        status: 'REPLIED',
+        prospect: {
+          tenantId,
+        },
+      },
+      include: {
+        prospect: true,
+      },
+    });
+
+    console.log(`[Fix InMail Replies] Found ${repliedInMails.length} InMail replies to fix`);
+
+    let fixed = 0;
+    let alreadyFixed = 0;
+    const errors: string[] = [];
+
+    for (const inmail of repliedInMails) {
+      try {
+        // Check if prospect already has flags set
+        if (inmail.prospect.inmailReplied === true && inmail.prospect.inmailSent === true) {
+          alreadyFixed++;
+          continue;
+        }
+
+        // Update prospect with correct flags
+        await prisma.prospect.update({
+          where: { id: inmail.prospectId },
+          data: {
+            inmailReplied: true,
+            inmailSent: true,
+            // Also set inmailSentAt if not set
+            inmailSentAt: inmail.prospect.inmailSentAt || inmail.sentAt || new Date(),
+          },
+        });
+
+        fixed++;
+        console.log(`[Fix InMail Replies] ✅ Fixed prospect: ${inmail.prospect.fullName}`);
+      } catch (error: any) {
+        errors.push(`${inmail.prospect.fullName}: ${error.message}`);
+        console.error(`[Fix InMail Replies] ❌ Error fixing ${inmail.prospect.fullName}:`, error);
+      }
+    }
+
+    // Also check prospects that have inmailSent=true and hasReplied=true but inmailReplied=false
+    const prospectsWithReplies = await prisma.prospect.findMany({
+      where: {
+        tenantId,
+        inmailSent: true,
+        hasReplied: true,
+        inmailReplied: false,
+      },
+    });
+
+    console.log(`[Fix InMail Replies] Found ${prospectsWithReplies.length} additional prospects to fix`);
+
+    for (const prospect of prospectsWithReplies) {
+      try {
+        // Check if there's an InMailMessage record
+        const inmail = await prisma.inMailMessage.findFirst({
+          where: {
+            prospectId: prospect.id,
+            status: { in: ['SENT', 'FOLLOW_UP', 'REPLIED'] },
+          },
+        });
+
+        if (inmail) {
+          await prisma.prospect.update({
+            where: { id: prospect.id },
+            data: {
+              inmailReplied: true,
+            },
+          });
+
+          fixed++;
+          console.log(`[Fix InMail Replies] ✅ Fixed prospect: ${prospect.fullName}`);
+        }
+      } catch (error: any) {
+        errors.push(`${prospect.fullName}: ${error.message}`);
+        console.error(`[Fix InMail Replies] ❌ Error fixing ${prospect.fullName}:`, error);
+      }
+    }
+
+    return res.json({
+      success: true,
+      data: {
+        fixed,
+        alreadyFixed,
+        errors: errors.length > 0 ? errors : undefined,
+      },
+      message: `Fixed ${fixed} prospects, ${alreadyFixed} were already correct`,
+    });
+  } catch (error: any) {
+    console.error('Error fixing InMail replies:', error);
+    return res.status(500).json({
+      success: false,
+      message: error.message || 'Failed to fix InMail replies',
+    });
+  }
+}
+
 // /**
 //  * GET /api/v1/prospects/stats
 //  * Get prospect statistics

@@ -271,6 +271,16 @@ class UnipileWebhookService {
     // Calculate next follow-up date based on new status
     const nextFollowUpDate = followUpCalculatorService.calculateNextFollowUpDate(newStatus);
 
+    // Check if this is a reply to an InMail by checking InMailMessage table
+    const sentInMail = await prisma.inMailMessage.findFirst({
+      where: {
+        prospectId: prospect.id,
+        status: { in: ['SENT', 'FOLLOW_UP'] },
+      },
+    });
+
+    const isInmailReply = sentInMail !== null || prospect.inmailSent === true;
+
     // STEP 1: Update prospect with all tracking fields
     await prisma.prospect.update({
       where: { id: prospect.id },
@@ -287,13 +297,15 @@ class UnipileWebhookService {
         hasReplied: true,
         lastContactedByProspectAt: new Date(),
         nextFollowUpDate,
-        // InMail reply tracking
-        inmailReplied: prospect.inmailSent ? true : prospect.inmailReplied,
+        // InMail reply tracking - set to true if there's a sent InMail
+        inmailReplied: isInmailReply ? true : prospect.inmailReplied,
+        // Also ensure inmailSent is set if we found a sent InMail
+        inmailSent: isInmailReply ? true : prospect.inmailSent,
       },
     });
 
     // Update InMailMessage record if this is a reply to InMail
-    if (prospect.inmailSent) {
+    if (isInmailReply) {
       await prisma.inMailMessage.updateMany({
         where: {
           prospectId: prospect.id,
