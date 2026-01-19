@@ -52,7 +52,6 @@ router.use('/ai', aiRoutes);
 router.use('/analytics', analyticsRoutes);
 router.use('/billing', billingRoutes);
 router.use('/plan', planRoutes); // ✅ REQUIRED
-router.use('/tenants', adminTenantRoutes);
     
 router.use('/messages', messagesRoutes);
 router.use('/automations', automationRoutes);
@@ -66,5 +65,7 @@ router.use('/webhooks', webhookRoutes);
 router.use('/scrapper', scrapperRoutes);
 // Admin Panel (admin only)
 router.use('/admin', adminPanelRoutes);
+// Admin Tenant Management (under /admin/tenants)
+router.use('/admin/tenants', adminTenantRoutes);
 
 export default router;

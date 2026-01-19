@@ -107,99 +107,53 @@ class AutomationMonitorService {
 
   /**
    * Get stats for all automation steps
+   * Optimized to use groupBy queries to reduce database connections
    */
   private async getAllStepStats() {
-    const [
-      // Step 1: Scraper - Prospects scraped
-      scrapedProspects,
-      scrapedToday,
-      
-      // Step 2: Sorter - Open vs Closed profiles
-      openProfiles,
-      closedProfiles,
-      
-      // Step 3: Queue Manager - Request queue
-      inPipeline,
-      requestInQueue,
-      
-      // Step 4: Connection Requests
-      connectionPending,
-      connectionFailed,
-      
-      // Step 5: Sync Checker - Accepted connections
-      acceptedRequests,
-      
-      // Step 6: Profile Analysis
-      enriched,
-      pendingEnrichment,
-      
-      // Step 7: Message Generation
-      readyToSend,
-      pendingMessageGen,
-      
-      // Step 8: Message Sending
-      message1Sent,
-      message2Sent,
-      message3Sent,
-      
-      // Step 9: InMail
-      inmailReadyToReview,
-      inmailSent,
-      inmailFollowUp,
-      
-      // Step 11: Webhook - Replies
-      replied,
-      
-      // Additional stats
-      hotLeads,
-      ltfu,
-      dq,
-      
-      // Recent scraping cursor activity
-      scrapingCursors,
-      
-      // Active AI chats
-      activeAIChats,
-      
-      // Catchup anniversaries
-      pendingWishes,
-      sentWishes,
-    ] = await Promise.all([
-      // Step 1
+    const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000);
+
+    // Batch 1: Get all status counts in a single groupBy query
+    const statusCounts = await prisma.prospect.groupBy({
+      by: ['status'],
+      _count: {
+        id: true,
+      },
+    });
+
+    // Batch 2: Get open/closed profile counts in a single groupBy query
+    const profileTypeCounts = await prisma.prospect.groupBy({
+      by: ['isOpenProfile'],
+      _count: {
+        id: true,
+      },
+    });
+
+    // Batch 3: Get source-based counts (SALES_NAV)
+    const [salesNavTotal, salesNavToday] = await Promise.all([
       prisma.prospect.count({ where: { source: { contains: 'SALES_NAV' } } }),
       prisma.prospect.count({ 
         where: { 
           source: { contains: 'SALES_NAV' },
-          createdAt: { gte: new Date(Date.now() - 24 * 60 * 60 * 1000) }
+          createdAt: { gte: yesterday }
         } 
       }),
-      
-      // Step 2
-      prisma.prospect.count({ where: { isOpenProfile: true } }),
-      prisma.prospect.count({ where: { isOpenProfile: false } }),
-      
-      // Step 3
-      prisma.prospect.count({ where: { status: 'IN_PIPELINE' } }),
-      prisma.prospect.count({ where: { status: 'REQUEST_IN_QUEUE' } }),
-      
-      // Step 4
-      prisma.prospect.count({ where: { status: 'CONNECTION_PENDING' } }),
-      prisma.prospect.count({ where: { status: 'CONNECTION_REQUEST_FAILED' } }),
-      
-      // Step 5
-      prisma.prospect.count({ where: { status: 'ACCEPTED_REQUEST' } }),
-      
-      // Step 6
-      prisma.prospect.count({ where: { status: 'ENRICHED' } }),
+    ]);
+
+    // Batch 4: Get complex queries that can't be grouped
+    // Use groupBy for catchup anniversaries to reduce queries
+    const [
+      pendingEnrichment,
+      pendingMessageGen,
+      scrapingCursors,
+      activeAIChats,
+      catchupStatusCounts,
+    ] = await Promise.all([
       prisma.prospect.count({ 
         where: { 
           status: { in: ['IN_PIPELINE', 'ACCEPTED_REQUEST'] },
           profileSummary: null 
         } 
       }),
-      
-      // Step 7
-      prisma.prospect.count({ where: { status: 'READY_TO_SEND' } }),
       prisma.prospect.count({ 
         where: { 
           status: 'ACCEPTED_REQUEST',
@@ -207,26 +161,6 @@ class AutomationMonitorService {
           adjustedMessage1: null 
         } 
       }),
-      
-      // Step 8
-      prisma.prospect.count({ where: { status: 'MESSAGE_1_SENT' } }),
-      prisma.prospect.count({ where: { status: 'MESSAGE_2_SENT' } }),
-      prisma.prospect.count({ where: { status: 'MESSAGE_3_SENT' } }),
-      
-      // Step 9
-      prisma.prospect.count({ where: { status: 'INMAIL_READY_TO_REVIEW' } }),
-      prisma.prospect.count({ where: { status: 'INMAIL_SENT' } }),
-      prisma.prospect.count({ where: { status: 'INMAIL_FOLLOW_UP' } }),
-      
-      // Step 11
-      prisma.prospect.count({ where: { status: 'REPLIED' } }),
-      
-      // Additional
-      prisma.prospect.count({ where: { status: 'HOT_LEAD' } }),
-      prisma.prospect.count({ where: { status: 'LTFU' } }),
-      prisma.prospect.count({ where: { status: 'DQ' } }),
-      
-      // Scraping cursors
       prisma.scrapingCursor.findMany({
         select: {
           id: true,
@@ -239,14 +173,54 @@ class AutomationMonitorService {
         take: 10,
         orderBy: { updatedAt: 'desc' },
       }),
-      
-      // AI Chats
       prisma.aIChat.count({ where: { status: 'ACTIVE' } }),
-      
-      // Catchup
-      prisma.catchupAnniversary.count({ where: { wishStatus: 'PENDING' } }),
-      prisma.catchupAnniversary.count({ where: { wishStatus: 'SENT' } }),
+      prisma.catchupAnniversary.groupBy({
+        by: ['wishStatus'],
+        _count: {
+          id: true,
+        },
+      }),
     ]);
+
+    // Extract catchup counts from groupBy result
+    const catchupStatusMap = new Map<string, number>();
+    catchupStatusCounts.forEach((item) => {
+      catchupStatusMap.set(item.wishStatus || 'UNKNOWN', item._count.id);
+    });
+    const pendingWishes = catchupStatusMap.get('PENDING') || 0;
+    const sentWishes = catchupStatusMap.get('SENT') || 0;
+
+    // Convert status counts array to map
+    const statusMap = new Map<string, number>();
+    statusCounts.forEach((item) => {
+      statusMap.set(item.status, item._count.id);
+    });
+
+    // Convert profile type counts to map
+    const openProfiles = profileTypeCounts.find((p) => p.isOpenProfile === true)?._count.id || 0;
+    const closedProfiles = profileTypeCounts.find((p) => p.isOpenProfile === false)?._count.id || 0;
+
+    // Extract all status-based counts
+    const inPipeline = statusMap.get('IN_PIPELINE') || 0;
+    const requestInQueue = statusMap.get('REQUEST_IN_QUEUE') || 0;
+    const connectionPending = statusMap.get('CONNECTION_PENDING') || 0;
+    const connectionFailed = statusMap.get('CONNECTION_REQUEST_FAILED') || 0;
+    const acceptedRequests = statusMap.get('ACCEPTED_REQUEST') || 0;
+    const enriched = statusMap.get('ENRICHED') || 0;
+    const readyToSend = statusMap.get('READY_TO_SEND') || 0;
+    const message1Sent = statusMap.get('MESSAGE_1_SENT') || 0;
+    const message2Sent = statusMap.get('MESSAGE_2_SENT') || 0;
+    const message3Sent = statusMap.get('MESSAGE_3_SENT') || 0;
+    const inmailReadyToReview = statusMap.get('INMAIL_READY_TO_REVIEW') || 0;
+    const inmailSent = statusMap.get('INMAIL_SENT') || 0;
+    const inmailFollowUp = statusMap.get('INMAIL_FOLLOW_UP') || 0;
+    const replied = statusMap.get('REPLIED') || 0;
+    const hotLeads = statusMap.get('HOT_LEAD') || 0;
+    const ltfu = statusMap.get('LTFU') || 0;
+    const dq = statusMap.get('DQ') || 0;
+
+    const scrapedProspects = salesNavTotal;
+    const scrapedToday = salesNavToday;
 
     return {
       step1: { scrapedProspects, scrapedToday, scrapingCursors },
@@ -583,31 +557,34 @@ class AutomationMonitorService {
 
   /**
    * Get funnel analytics
+   * Optimized to use a single groupBy query instead of multiple count queries
    */
   async getFunnelAnalytics() {
-    const [
-      scraped,
-      inPipeline,
-      connectionPending,
-      accepted,
-      readyToSend,
-      message1,
-      message2,
-      message3,
-      replied,
-      hotLeads,
-    ] = await Promise.all([
-      prisma.prospect.count({ where: { status: 'SCRAPED' } }),
-      prisma.prospect.count({ where: { status: 'IN_PIPELINE' } }),
-      prisma.prospect.count({ where: { status: 'CONNECTION_PENDING' } }),
-      prisma.prospect.count({ where: { status: 'ACCEPTED_REQUEST' } }),
-      prisma.prospect.count({ where: { status: 'READY_TO_SEND' } }),
-      prisma.prospect.count({ where: { status: 'MESSAGE_1_SENT' } }),
-      prisma.prospect.count({ where: { status: 'MESSAGE_2_SENT' } }),
-      prisma.prospect.count({ where: { status: 'MESSAGE_3_SENT' } }),
-      prisma.prospect.count({ where: { status: 'REPLIED' } }),
-      prisma.prospect.count({ where: { status: 'HOT_LEAD' } }),
-    ]);
+    // Use a single groupBy query to get all status counts at once
+    const statusCounts = await prisma.prospect.groupBy({
+      by: ['status'],
+      _count: {
+        id: true,
+      },
+    });
+
+    // Convert array to map for easy lookup
+    const statusMap = new Map<string, number>();
+    statusCounts.forEach((item) => {
+      statusMap.set(item.status, item._count.id);
+    });
+
+    // Extract counts with defaults
+    const scraped = statusMap.get('SCRAPED') || 0;
+    const inPipeline = statusMap.get('IN_PIPELINE') || 0;
+    const connectionPending = statusMap.get('CONNECTION_PENDING') || 0;
+    const accepted = statusMap.get('ACCEPTED_REQUEST') || 0;
+    const readyToSend = statusMap.get('READY_TO_SEND') || 0;
+    const message1 = statusMap.get('MESSAGE_1_SENT') || 0;
+    const message2 = statusMap.get('MESSAGE_2_SENT') || 0;
+    const message3 = statusMap.get('MESSAGE_3_SENT') || 0;
+    const replied = statusMap.get('REPLIED') || 0;
+    const hotLeads = statusMap.get('HOT_LEAD') || 0;
 
     const total = scraped + inPipeline + connectionPending + accepted + readyToSend + message1 + message2 + message3 + replied + hotLeads;
 
