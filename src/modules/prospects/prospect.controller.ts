@@ -392,6 +392,78 @@ export async function updateProspectStatus(req: Request, res: Response) {
 }
 
 /**
+ * PATCH /api/v1/prospects/:id
+ * Update prospect fields (e.g., adjustedMessage1 for catchup wishes)
+ */
+export async function updateProspect(req: Request, res: Response) {
+  try {
+    const tenantId = (req as any).user.tenantId;
+    const { id } = req.params;
+    const updateData = req.body;
+
+    if (!id) {
+      return res.status(400).json({
+        success: false,
+        message: 'Prospect ID is required',
+      });
+    }
+
+    if (!tenantId) {
+      return res.status(401).json({
+        success: false,
+        message: 'Unauthorized',
+      });
+    }
+
+    // Verify prospect belongs to tenant
+    const prospect = await prisma.prospect.findFirst({
+      where: { id, tenantId },
+    });
+
+    if (!prospect) {
+      return res.status(404).json({
+        success: false,
+        message: 'Prospect not found',
+      });
+    }
+
+    // Only allow updating specific fields
+    const allowedFields = ['adjustedMessage1'];
+    const fieldsToUpdate: any = {};
+    
+    for (const field of allowedFields) {
+      if (field in updateData) {
+        fieldsToUpdate[field] = updateData[field];
+      }
+    }
+
+    if (Object.keys(fieldsToUpdate).length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'No valid fields to update',
+      });
+    }
+
+    // Update prospect
+    const updated = await prisma.prospect.update({
+      where: { id },
+      data: fieldsToUpdate,
+    });
+
+    res.json({
+      success: true,
+      data: updated,
+    });
+  } catch (error: any) {
+    console.error('Error updating prospect:', error);
+    res.status(500).json({
+      success: false,
+      error: error.message || 'Failed to update prospect',
+    });
+  }
+}
+
+/**
  * GET /api/v1/prospects/catchup
  * Get catchup prospects (prospects with pending catchup anniversaries)
  * These are prospects that have a related CatchupAnniversary with wishStatus='PENDING' and isConnected=true
