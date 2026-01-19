@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { authenticateToken } from '../../middlewares/auth.middleware.js';
-import { getProspects, getProspectsWithMessages, getProspectsWithTracking, getProspectThread, updateProspectStatus, getCatchupProspects } from './prospect.controller.js';
+import { getProspects, getProspectsWithMessages, getProspectsWithTracking, getProspectThread, updateProspectStatus, getCatchupProspects, fixInmailReplies } from './prospect.controller.js';
 import * as automationController from './prospect-automation.controller.js';
 
 const router = Router();
@@ -25,6 +25,13 @@ router.get('/tracking', authenticateToken, getProspectsWithTracking);
  * Get catchup prospects (prospects with pending catchup anniversaries)
  */
 router.get('/catchup', authenticateToken, getCatchupProspects);
+
+/**
+ * POST /api/v1/prospects/fix-inmail-replies
+ * Fix prospects that have InMail replies but don't have inmailReplied flag set
+ * This is a one-time fix for existing data
+ */
+router.post('/fix-inmail-replies', authenticateToken, fixInmailReplies);
 
 /**
  * GET /api/v1/prospects/:id/thread
