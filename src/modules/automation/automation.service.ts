@@ -326,6 +326,25 @@ class AutomationService {
           break;
         }
 
+        // CRITICAL: Check automation daily limit again right before sending each invitation
+        // This prevents race conditions where multiple processes might send simultaneously
+        const currentSentToday = await prisma.prospect.count({
+          where: {
+            connectionAutomationId: automation.id,
+            connectionSentAt: {
+              gte: today,
+              lte: todayEnd,
+            },
+          },
+        });
+
+        if (currentSentToday >= automation.requestsPerDay) {
+          console.log(
+            `[processAutomationImmediately] ⚠️ Automation ${automation.id} daily limit reached (${currentSentToday}/${automation.requestsPerDay}) before sending. Stopping to prevent exceeding limit.`
+          );
+          break;
+        }
+
         // Send invitation via Unipile API
         try {
           console.log(

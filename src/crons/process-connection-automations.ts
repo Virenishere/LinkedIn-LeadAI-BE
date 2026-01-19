@@ -651,6 +651,16 @@ async function processSingleConnectionRequest(
   
   console.log(`[Cron] Processing connection request for: ${prospect.fullName || prospect.linkedInUrl}`);
   
+  // CRITICAL: Check automation daily limit again right before sending to prevent race conditions
+  // This ensures we don't exceed the limit even if multiple processes are running concurrently
+  const automationDailyLimit = automation.requestsPerDay || 20;
+  const automationSentToday = await getAutomationDailySentCount(automation.id);
+  
+  if (automationSentToday >= automationDailyLimit) {
+    console.log(`[Cron] ⚠️ Automation ${automation.id} daily limit reached (${automationSentToday}/${automationDailyLimit}) right before sending. Aborting to prevent exceeding limit.`);
+    return { success: false, error: `Daily limit reached (${automationSentToday}/${automationDailyLimit})` };
+  }
+  
   // Step 5: Wait 2-3 minutes (human-like delay)
   const humanDelay = getHumanLikeDelay();
   console.log(`[Cron] Waiting ${Math.round(humanDelay / 1000)}s (${Math.round(humanDelay / 60000)} min) before sending request...`);
