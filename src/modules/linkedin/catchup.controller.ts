@@ -209,7 +209,7 @@ export class CatchupController {
         });
       }
 
-      const { sector, upcoming, limit, offset, accountId } = req.query;
+      const { sector, upcoming, limit, offset, accountId, includePast } = req.query;
 
       const where: any = {
         tenantId: user.tenantId,
@@ -243,8 +243,13 @@ export class CatchupController {
         where.sector = sector;
       }
 
-      // Filter for upcoming anniversaries (next 30 days) - only if explicitly requested
-      if (upcoming === 'true') {
+      // Date filtering:
+      // - includePast=true: return all stored anniversaries (no date filter)
+      // - upcoming=true: next 30 days
+      // - default: today and future
+      if (includePast === 'true') {
+        // no filter
+      } else if (upcoming === 'true') {
         const today = new Date();
         today.setHours(0, 0, 0, 0);
         const nextMonth = new Date();
@@ -256,13 +261,11 @@ export class CatchupController {
           lte: nextMonth,
         };
       } else {
-        // By default, only show today's anniversaries and future ones
-        // This filters out old anniversaries from previous days
         const today = new Date();
         today.setHours(0, 0, 0, 0);
 
         where.anniversaryDate = {
-          gte: today, // Show anniversaries from today onwards (includes today and future)
+          gte: today,
         };
       }
 
@@ -292,9 +295,12 @@ export class CatchupController {
         })
       );
 
-      const message = upcoming === 'true'
-        ? 'Anniversaries sorted by date (latest first). Showing upcoming anniversaries (next 30 days).'
-        : 'Anniversaries sorted by date (latest first). Showing today\'s anniversaries and future ones.';
+      const message =
+        includePast === 'true'
+          ? 'Anniversaries sorted by date (latest first). Showing all stored anniversaries (including past).'
+          : upcoming === 'true'
+            ? 'Anniversaries sorted by date (latest first). Showing upcoming anniversaries (next 30 days).'
+            : 'Anniversaries sorted by date (latest first). Showing today\'s anniversaries and future ones.';
 
       return res.json({
         success: true,
