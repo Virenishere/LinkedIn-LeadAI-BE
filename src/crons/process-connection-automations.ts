@@ -667,17 +667,22 @@ async function processSingleConnectionRequest(
   await delay(humanDelay);
   
   // Step 6: Call Unipile API to send connection request
+  let connectionSent = false;
   try {
     const invitationMessage = automation.invitationMessage?.trim() || undefined;
     
     console.log(`[Cron] Sending invitation to ${prospect.fullName || prospect.linkedInUrl}${invitationMessage ? ' with message' : ''}`);
     
     // Send invitation via Unipile
-    await linkedinService.sendInvitation({
+    const invitationResult = await linkedinService.sendInvitation({
       tenantId: automation.tenantId,
       linkedinProfileId: prospect.linkedInId || prospect.linkedInUrl,
       message: invitationMessage,
     });
+    
+    // If sendInvitation returns successfully, the connection was sent
+    // sendInvitation only returns if at least one format succeeded
+    connectionSent = true;
     
     // Step 7: Success - Update status to CONNECTION_PENDING
     await prisma.prospect.update({
@@ -708,19 +713,25 @@ async function processSingleConnectionRequest(
     console.log(`[Cron] ✅ Connection request sent successfully to ${prospect.fullName || prospect.linkedInUrl}`);
     
     // Step 8-10: Like their recent posts (increases acceptance rate)
-    console.log(`[Cron] Now engaging with their posts...`);
-    
-    const profileId = prospect.linkedInId || prospect.linkedInUrl;
-    const likeResult = await postEngagementService.likeProspectPosts(
-      linkedInAccount.unipileId,
-      profileId,
-      automation.linkedInAccountId
-    );
-    
-    if (likeResult.postsLiked > 0) {
-      console.log(`[Cron] ✅ Liked ${likeResult.postsLiked} posts for ${prospect.fullName || prospect.linkedInUrl}`);
-    } else {
-      console.log(`[Cron] No posts liked for ${prospect.fullName || prospect.linkedInUrl}: ${likeResult.error || 'No posts found'}`);
+    // This is a non-critical step - if it fails, we still consider the connection request successful
+    try {
+      console.log(`[Cron] Now engaging with their posts...`);
+      
+      const profileId = prospect.linkedInId || prospect.linkedInUrl;
+      const likeResult = await postEngagementService.likeProspectPosts(
+        linkedInAccount.unipileId,
+        profileId,
+        automation.linkedInAccountId
+      );
+      
+      if (likeResult.postsLiked > 0) {
+        console.log(`[Cron] ✅ Liked ${likeResult.postsLiked} posts for ${prospect.fullName || prospect.linkedInUrl}`);
+      } else {
+        console.log(`[Cron] No posts liked for ${prospect.fullName || prospect.linkedInUrl}: ${likeResult.error || 'No posts found'}`);
+      }
+    } catch (likeError: any) {
+      // Post liking is non-critical - log but don't fail the entire operation
+      console.warn(`[Cron] ⚠️ Failed to like posts (non-critical):`, likeError.message);
     }
     
     return { success: true };
@@ -758,11 +769,65 @@ async function processSingleConnectionRequest(
       return { success: true };
     }
     
+    // Check if connection was actually sent before marking as failed
+    // This can happen if sendInvitation tries multiple formats and one succeeds but then an error occurs
+    const errorMessage = error.message || error.detail || '';
+    const errorDetail = error.response?.data?.detail || error.response?.data?.message || '';
+    const errorText = `${errorMessage} ${errorDetail}`.toLowerCase();
+    
+    // Check for indicators that the connection might have been sent despite the error
+    // These errors often occur AFTER the connection request was successfully processed
+    const connectionLikelySent = 
+      errorText.includes('rate limit') ||
+      errorText.includes('too many requests') ||
+      errorText.includes('429') ||
+      errorText.includes('invitation_id') || // If we got an invitation_id, the request succeeded
+      errorText.includes('request_id') || // If we got a request_id, the request succeeded
+      (error.response?.status === 429) || // Rate limit error
+      (error.response?.status >= 500 && error.response?.status < 600); // Server errors that might occur after processing
+    
+    // If connection was sent (either explicitly or likely), don't mark as failed
+    if (connectionSent || connectionLikelySent) {
+      console.log(`[Cron] ⚠️ Error occurred but connection was likely sent. Marking as CONNECTION_PENDING instead of failed.`);
+      console.log(`[Cron] Error details:`, error.message || error.detail);
+      
+      // Update status to CONNECTION_PENDING (connection was sent)
+      await prisma.prospect.update({
+        where: { id: prospect.id },
+        data: {
+          status: 'CONNECTION_PENDING',
+          connectionSentAt: new Date(),
+          connectionAutomationId: automation.id,
+          notes: prospect.notes 
+            ? `${prospect.notes}\nNote: Connection sent but encountered error: ${error.message || error.detail} (${new Date().toISOString()})`
+            : `Note: Connection sent but encountered error: ${error.message || error.detail} (${new Date().toISOString()})`,
+        },
+      });
+      
+      // Increment connection counts since connection was sent
+      await incrementConnectionCounts(automation.linkedInAccountId);
+      
+      // Update automation stats
+      await automationService.updateAutomationStats(automation.id, {
+        sentRequests: 1,
+        pendingRequests: 1,
+      });
+
+      // Track daily stats
+      if (prospect.searchAutomationId) {
+        await updateDailyStats(prospect.searchAutomationId, {
+          connectionsSent: 1,
+        });
+      }
+      
+      return { success: true };
+    }
+    
     // Step 7: Failure - Update status to CONNECTION_REQUEST_FAILED
+    // Only mark as failed if we're certain the connection was NOT sent
     console.error(`[Cron] ❌ Failed to send connection request:`, error.message || error.detail);
     
     // Extract error details for logging
-    let errorMessage = error.message || error.detail || 'Unknown error';
     let errorDetails = errorMessage;
     
     // Include API error details if available

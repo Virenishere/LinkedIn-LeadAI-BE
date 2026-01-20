@@ -37,7 +37,12 @@ class LinkedInService {
     const keywordParts: string[] = [];
     
     if (filters.keywords) {
-      keywordParts.push(filters.keywords);
+      // Split comma-separated keywords and trim each one
+      const keywords = filters.keywords
+        .split(',')
+        .map(k => k.trim())
+        .filter(k => k.length > 0);
+      keywordParts.push(...keywords);
     }
     
     // For location/industry, if they're not URNs, treat them as keywords
@@ -57,15 +62,32 @@ class LinkedInService {
       throw new Error('At least one search keyword is required');
     }
 
-    // Build a simple keywords-based search URL
-    // This format is more reliable with Unipile
-    const keywords = keywordParts.join(' ');
+    // Format keywords for LinkedIn Sales Navigator
+    // LinkedIn Sales Navigator has limitations on keyword search:
+    // - Too many keywords can cause 400 errors
+    // - Comma-separated keywords in URL cause issues
+    // - Best practice: Use first 1-3 keywords for reliability
+    // 
+    // Strategy: Use the first keyword (most important) to avoid 400 errors
+    // If user has multiple keywords, we'll use the first one
+    // This is more reliable than trying to format multiple keywords
+    const primaryKeyword = keywordParts[0];
     
-    // URL encode the keywords properly
-    const encodedKeywords = encodeURIComponent(keywords);
+    if (!primaryKeyword || primaryKeyword.trim().length === 0) {
+      throw new Error('At least one valid keyword is required');
+    }
     
-    // Simple format that works with Unipile
-    return `${baseUrl}?query=(keywords%3A${encodedKeywords})`;
+    // Use only the first keyword to avoid 400 errors
+    // LinkedIn Sales Navigator is more reliable with single keyword searches
+    const encodedKeyword = encodeURIComponent(primaryKeyword.trim());
+    
+    // Log if we're dropping other keywords for debugging
+    if (keywordParts.length > 1) {
+      console.log(`[buildSalesNavSearchUrl] Using first keyword "${primaryKeyword}" (dropping ${keywordParts.length - 1} other keywords to avoid 400 errors)`);
+    }
+    
+    // Simple format that works reliably with Unipile/LinkedIn
+    return `${baseUrl}?query=(keywords%3A${encodedKeyword})`;
   }
 
   /**
