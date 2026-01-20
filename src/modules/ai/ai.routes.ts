@@ -169,4 +169,16 @@ router.get('/step7/pending', aiController.getStep7PendingProspects);
  */
 router.get('/step7/ready-to-send', aiController.getStep7ReadyToSend);
 
+/**
+ * POST /api/v1/ai/generate-keywords
+ * Generate AI keywords based on partner types for LinkedIn targeting
+ *
+ * Body: {
+ *   partnerTypes: string[]
+ * }
+ *
+ * Returns: { success: true, data: { keywords: string[] } }
+ */
+router.post('/generate-keywords', aiController.generateKeywords);
+
 export default router;

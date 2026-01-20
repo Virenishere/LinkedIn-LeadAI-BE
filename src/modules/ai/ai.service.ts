@@ -808,6 +808,164 @@ Return ONLY the improved message, nothing else.`;
   }
 
   /**
+   * Generate AI keywords and industries based on partner types
+   * Returns keywords and industries specific to each partner type combination
+   */
+  async generateKeywords(partnerTypes: string[], tenantId: string): Promise<{ keywords: string[]; industries: string[] }> {
+    this.ensureAIAvailable();
+
+    // Map partner types to specific context for better AI generation
+    const partnerTypeContext: Record<string, string> = {
+      'Advisors': 'Travel advisors, luxury travel consultants, concierge services, travel planning experts',
+      'DMCs': 'Destination management companies, tour operators, travel agencies, ground handlers',
+      'Hotels': 'Hotels, resorts, hospitality management, accommodation providers, hotel chains',
+      'Retreats': 'Retreat centers, wellness retreats, yoga retreats, spiritual retreats, wellness programs',
+      'Planners': 'Event planners, wedding planners, corporate event organizers, itinerary planners, travel planners',
+    };
+
+    const contextDescriptions = partnerTypes.map(type => partnerTypeContext[type] || type).join('; ');
+
+    const systemPrompt = `You are an expert LinkedIn targeting specialist specializing in the travel, hospitality, and wellness industries. Your task is to generate accurate, specific keywords and industries for LinkedIn targeting based on partner types.
+
+For each partner type combination, generate:
+1. KEYWORDS: Job titles and professional roles that are SPECIFIC and ACCURATE for finding decision-makers in those partner types. These should be real LinkedIn job titles commonly used.
+2. INDUSTRIES: Relevant industries that match the partner types. These should be actual LinkedIn industry categories.
+
+IMPORTANT:
+- Keywords must be SPECIFIC to the partner types (e.g., for "Hotels" use "Hotel Manager", "Director of Revenue", "General Manager", not generic "CEO")
+- Different partner type combinations should generate DIFFERENT keywords
+- Industries should be relevant (e.g., "Hospitality", "Travel & Tourism", "Wellness & Fitness")
+- Return a JSON object with "keywords" (array of 4-6 strings) and "industries" (array of 1-3 strings)
+
+Example for "Hotels":
+{
+  "keywords": ["Hotel Manager", "Director of Revenue", "General Manager", "Director of Sales", "Revenue Manager"],
+  "industries": ["Hospitality", "Hotels & Resorts"]
+}
+
+Example for "Advisors":
+{
+  "keywords": ["Travel Advisor", "Luxury Travel Consultant", "Travel Specialist", "Concierge Manager"],
+  "industries": ["Travel & Tourism", "Luxury Goods & Jewelry"]
+}`;
+
+    const userPrompt = `Generate accurate LinkedIn targeting keywords and industries for these partner types: ${partnerTypes.join(', ')}.
+
+Context:
+${contextDescriptions}
+
+Generate SPECIFIC keywords (job titles) and relevant industries for these exact partner types. Make sure the keywords are accurate and commonly found on LinkedIn profiles for these industries. Return a JSON object with "keywords" and "industries" arrays.`;
+
+    try {
+      const response = await this.makeCompletion(systemPrompt, userPrompt, {
+        temperature: 0.8,
+        maxTokens: 400,
+      });
+
+      const content = response.choices[0]?.message?.content?.trim();
+      if (!content) {
+        throw new Error('No response from AI');
+      }
+
+      // Try to parse JSON object from response
+      let result: { keywords: string[]; industries: string[] } = { keywords: [], industries: [] };
+      try {
+        // Remove markdown code blocks if present
+        const cleaned = content.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim();
+        result = JSON.parse(cleaned);
+      } catch {
+        // If JSON parsing fails, try to extract from text
+        const keywordMatch = content.match(/keywords?[:\s]*\[(.*?)\]/is);
+        const industryMatch = content.match(/industries?[:\s]*\[(.*?)\]/is);
+        
+        if (keywordMatch) {
+          result.keywords = keywordMatch[1]
+            .split(',')
+            .map(k => k.replace(/["'\[\]]/g, '').trim())
+            .filter(k => k.length > 0);
+        }
+        if (industryMatch) {
+          result.industries = industryMatch[1]
+            .split(',')
+            .map(i => i.replace(/["'\[\]]/g, '').trim())
+            .filter(i => i.length > 0);
+        }
+      }
+
+      // Fallback keywords based on partner types
+      const fallbackKeywords: Record<string, string[]> = {
+        'Advisors': ['Travel Advisor', 'Luxury Travel Consultant', 'Travel Specialist', 'Concierge Manager'],
+        'DMCs': ['Destination Manager', 'Tour Operator', 'DMC Director', 'Travel Operations Manager'],
+        'Hotels': ['Hotel Manager', 'Director of Revenue', 'General Manager', 'Director of Sales'],
+        'Retreats': ['Retreat Director', 'Wellness Program Manager', 'Retreat Coordinator', 'Wellness Director'],
+        'Planners': ['Event Planner', 'Wedding Planner', 'Corporate Event Manager', 'Travel Planner'],
+      };
+
+      const fallbackIndustries: Record<string, string[]> = {
+        'Advisors': ['Travel & Tourism', 'Luxury Goods & Jewelry'],
+        'DMCs': ['Travel & Tourism', 'Leisure, Travel & Tourism'],
+        'Hotels': ['Hospitality', 'Hotels & Resorts'],
+        'Retreats': ['Wellness & Fitness', 'Alternative Medicine'],
+        'Planners': ['Events Services', 'Travel & Tourism'],
+      };
+
+      // Use fallback if AI didn't generate enough
+      if (result.keywords.length < 4) {
+        const combinedFallback = partnerTypes.flatMap(type => fallbackKeywords[type] || []);
+        result.keywords = [...new Set([...result.keywords, ...combinedFallback])].slice(0, 6);
+      }
+
+      if (result.industries.length === 0) {
+        const combinedIndustries = partnerTypes.flatMap(type => fallbackIndustries[type] || []);
+        result.industries = [...new Set(combinedIndustries)].slice(0, 3);
+      }
+
+      // Ensure minimum counts
+      if (result.keywords.length < 4) {
+        result.keywords = result.keywords.concat(['Manager', 'Director', 'Coordinator', 'Specialist']).slice(0, 6);
+      }
+      if (result.industries.length === 0) {
+        result.industries = ['Travel & Tourism', 'Hospitality'];
+      }
+
+      // Track usage
+      await this.trackUsage(tenantId);
+
+      return {
+        keywords: result.keywords.slice(0, 6),
+        industries: result.industries.slice(0, 3),
+      };
+    } catch (error: any) {
+      console.error('Generate keywords error:', error);
+      
+      // Return fallback based on partner types
+      const fallbackKeywords: Record<string, string[]> = {
+        'Advisors': ['Travel Advisor', 'Luxury Travel Consultant', 'Travel Specialist', 'Concierge Manager'],
+        'DMCs': ['Destination Manager', 'Tour Operator', 'DMC Director', 'Travel Operations Manager'],
+        'Hotels': ['Hotel Manager', 'Director of Revenue', 'General Manager', 'Director of Sales'],
+        'Retreats': ['Retreat Director', 'Wellness Program Manager', 'Retreat Coordinator', 'Wellness Director'],
+        'Planners': ['Event Planner', 'Wedding Planner', 'Corporate Event Manager', 'Travel Planner'],
+      };
+
+      const fallbackIndustries: Record<string, string[]> = {
+        'Advisors': ['Travel & Tourism', 'Luxury Goods & Jewelry'],
+        'DMCs': ['Travel & Tourism', 'Leisure, Travel & Tourism'],
+        'Hotels': ['Hospitality', 'Hotels & Resorts'],
+        'Retreats': ['Wellness & Fitness', 'Alternative Medicine'],
+        'Planners': ['Events Services', 'Travel & Tourism'],
+      };
+
+      const combinedKeywords = partnerTypes.flatMap(type => fallbackKeywords[type] || []);
+      const combinedIndustries = partnerTypes.flatMap(type => fallbackIndustries[type] || []);
+
+      return {
+        keywords: [...new Set(combinedKeywords)].slice(0, 6),
+        industries: [...new Set(combinedIndustries)].slice(0, 3),
+      };
+    }
+  }
+
+  /**
    * Utility delay function
    */
   private delay(ms: number): Promise<void> {

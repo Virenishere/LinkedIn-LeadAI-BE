@@ -490,3 +490,54 @@ export async function getStep7ReadyToSend(req: Request, res: Response) {
     });
   }
 }
+
+/**
+ * POST /api/v1/ai/generate-keywords
+ * Generate AI keywords based on partner types for LinkedIn targeting
+ *
+ * Body: {
+ *   partnerTypes: string[]
+ * }
+ *
+ * Returns: { success: true, data: { keywords: string[] } }
+ */
+export async function generateKeywords(req: Request, res: Response) {
+  try {
+    const authReq = req as AuthRequest;
+    const tenantId = authReq.user?.tenantId;
+
+    if (!tenantId) {
+      return res.status(401).json({ 
+        success: false,
+        error: 'Unauthorized' 
+      });
+    }
+
+    const { partnerTypes } = req.body;
+
+    if (!partnerTypes || !Array.isArray(partnerTypes) || partnerTypes.length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: 'Bad Request',
+        message: 'partnerTypes must be a non-empty array',
+      });
+    }
+
+    const { keywords, industries } = await aiService.generateKeywords(partnerTypes, tenantId);
+
+    return res.json({
+      success: true,
+      data: {
+        keywords,
+        industries,
+      },
+    });
+  } catch (error: any) {
+    console.error('Generate keywords error:', error);
+    return res.status(500).json({
+      success: false,
+      error: 'Internal Server Error',
+      message: error.message || 'Failed to generate keywords',
+    });
+  }
+}
