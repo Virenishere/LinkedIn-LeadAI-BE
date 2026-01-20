@@ -862,7 +862,7 @@ Generate SPECIFIC keywords (job titles) and relevant industries for these exact 
         maxTokens: 400,
       });
 
-      const content = response.choices[0]?.message?.content?.trim();
+      const content = response.trim();
       if (!content) {
         throw new Error('No response from AI');
       }
@@ -929,7 +929,7 @@ Generate SPECIFIC keywords (job titles) and relevant industries for these exact 
       }
 
       // Track usage
-      await this.trackUsage(tenantId);
+      await this.logAIUsage(tenantId);
 
       return {
         keywords: result.keywords.slice(0, 6),
