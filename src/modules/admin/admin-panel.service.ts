@@ -185,54 +185,124 @@ export class AdminPanelService {
    * Disconnect/Disable a user (soft delete by marking as inactive)
    * Note: Since User model doesn't have isActive, we'll need to handle this differently
    * For now, we'll delete the user (cascade will handle related records)
+   * Uses the same logic as removeUser for handling tenant ownership
    */
   async disconnectUser(userId: string) {
-    const user = await prisma.user.findUnique({
-      where: { id: userId },
-      include: { tenant: true },
+    // Use the same logic as removeUser but with different message
+    const result = await this.removeUser(userId);
+    return { success: result.success, message: "User disconnected successfully" };
+  }
+
+  /**
+   * Transfer ownership of a tenant from one user to another
+   */
+  async transferOwnership(tenantId: string, newOwnerId: string) {
+    return await prisma.$transaction(async (tx) => {
+      // Verify the tenant exists
+      const tenant = await tx.tenant.findUnique({
+        where: { id: tenantId },
+      });
+
+      if (!tenant) {
+        throw new Error("Tenant not found");
+      }
+
+      // Verify the new owner exists and belongs to the same tenant
+      const newOwner = await tx.user.findUnique({
+        where: { id: newOwnerId },
+      });
+
+      if (!newOwner) {
+        throw new Error("New owner user not found");
+      }
+
+      if (newOwner.tenantId !== tenantId) {
+        throw new Error("New owner must belong to the same tenant");
+      }
+
+      if (tenant.ownerId === newOwnerId) {
+        throw new Error("User is already the owner of this tenant");
+      }
+
+      // Update the tenant owner
+      await tx.tenant.update({
+        where: { id: tenantId },
+        data: { ownerId: newOwnerId },
+      });
+
+      return { success: true, message: "Ownership transferred successfully" };
     });
-
-    if (!user) {
-      throw new Error("User not found");
-    }
-
-    // If user is the owner of the tenant, we should handle this carefully
-    if (user.tenant.ownerId === user.id) {
-      throw new Error("Cannot disconnect tenant owner. Please transfer ownership first.");
-    }
-
-    // Delete the user (cascade will handle related records)
-    await prisma.user.delete({
-      where: { id: userId },
-    });
-
-    return { success: true, message: "User disconnected successfully" };
   }
 
   /**
    * Remove/Delete a user completely
+   * If the user is a tenant owner, ownership will be automatically transferred to another user in the tenant
    */
   async removeUser(userId: string) {
-    const user = await prisma.user.findUnique({
-      where: { id: userId },
-      include: { tenant: true },
+    // Use a transaction to ensure atomicity
+    return await prisma.$transaction(async (tx) => {
+      const user = await tx.user.findUnique({
+        where: { id: userId },
+        include: { tenant: true },
+      });
+
+      if (!user) {
+        throw new Error("User not found");
+      }
+
+      // Check if user is the owner of any tenants
+      const tenantsOwnedByUser = await tx.tenant.findMany({
+        where: { ownerId: userId },
+      });
+
+      const userTenant = user.tenant;
+
+      // If user owns tenants, we need to transfer ownership or delete the tenant
+      if (tenantsOwnedByUser.length > 0) {
+        for (const tenant of tenantsOwnedByUser) {
+          // Find other users in the same tenant
+          const otherUsers = await tx.user.findMany({
+            where: {
+              tenantId: tenant.id,
+              id: { not: userId },
+            },
+            take: 1,
+          });
+
+          if (otherUsers.length === 0) {
+            // User is the only user in this tenant - delete the tenant
+            // If this is the user's own tenant, deleting it will cascade delete the user
+            if (tenant.id === userTenant.id) {
+              await tx.tenant.delete({
+                where: { id: tenant.id },
+              });
+              // Return early since user is already deleted via cascade
+              return { success: true, message: "User and tenant removed successfully" };
+            } else {
+              // User owns a different tenant with no other users - delete it
+              await tx.tenant.delete({
+                where: { id: tenant.id },
+              });
+            }
+          } else {
+            // Transfer ownership to the first available user
+            const newOwner = otherUsers[0];
+            await tx.tenant.update({
+              where: { id: tenant.id },
+              data: { ownerId: newOwner.id },
+            });
+          }
+        }
+      }
+
+      // Delete the user (cascade will handle related records like RefreshToken)
+      // LinkedInAccount.userId will be set to null due to onDelete: SetNull
+      await tx.user.delete({
+        where: { id: userId },
+      });
+
+      return { success: true, message: "User removed successfully" };
     });
-
-    if (!user) {
-      throw new Error("User not found");
-    }
-
-    // If user is the owner of the tenant, we should handle this carefully
-    if (user.tenant.ownerId === user.id) {
-      throw new Error("Cannot remove tenant owner. Please transfer ownership first.");
-    }
-
-    // Delete the user (cascade will handle related records)
-    await prisma.user.delete({
-      where: { id: userId },
-    });
-
-    return { success: true, message: "User removed successfully" };
   }
 
   /**
@@ -423,12 +493,18 @@ export class AdminPanelService {
       });
 
       // If this is a new tenant, update tenant ownerId to the new user
-      // (first user in tenant becomes the owner, regardless of their role)
+      // First user in a new tenant becomes the owner (required by schema)
+      // If user role is not OWNER, we still make them owner of the new tenant
+      // but they can be removed later (tenant will be deleted if they're the only user)
       if (!data.tenantId) {
         await tx.tenant.update({
           where: { id: tenantId! },
           data: { ownerId: newUser.id },
         });
+      } else {
+        // If adding to existing tenant and user role is OWNER, 
+        // check if we should transfer ownership (optional - admin can handle this separately)
+        // For now, just add the user - existing owner remains
       }
 
       return newUser;

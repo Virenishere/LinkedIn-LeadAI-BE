@@ -14,8 +14,30 @@ export const appConfig = {
   
   // JWT
   jwt: {
-    accessTokenSecret: process.env.JWT_ACCESS_TOKEN_SECRET || 'dev_access_secret_change_in_production',
-    refreshTokenSecret: process.env.JWT_REFRESH_TOKEN_SECRET || 'dev_refresh_secret_change_in_production',
+    // SECURITY: In production, these MUST be set via environment variables
+    // Weak defaults are only allowed in development mode
+    get accessTokenSecret() {
+      const secret = process.env.JWT_ACCESS_TOKEN_SECRET;
+      if (!secret) {
+        if (process.env.NODE_ENV === 'production') {
+          throw new Error('JWT_ACCESS_TOKEN_SECRET is required in production. Set it via environment variable.');
+        }
+        console.warn('⚠️ Using weak default JWT access secret. Set JWT_ACCESS_TOKEN_SECRET in production!');
+        return 'dev_access_secret_change_in_production';
+      }
+      return secret;
+    },
+    get refreshTokenSecret() {
+      const secret = process.env.JWT_REFRESH_TOKEN_SECRET;
+      if (!secret) {
+        if (process.env.NODE_ENV === 'production') {
+          throw new Error('JWT_REFRESH_TOKEN_SECRET is required in production. Set it via environment variable.');
+        }
+        console.warn('⚠️ Using weak default JWT refresh secret. Set JWT_REFRESH_TOKEN_SECRET in production!');
+        return 'dev_refresh_secret_change_in_production';
+      }
+      return secret;
+    },
     accessTokenExpiresIn: process.env.ACCESS_TOKEN_EXPIRES_IN || '7d',
     refreshTokenExpiresIn: process.env.REFRESH_TOKEN_EXPIRES_IN || '7d',
   },

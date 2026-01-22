@@ -105,6 +105,16 @@ router.post(
   (req, res) => adminPanelController.resendSignupLinkForUser(req, res)
 );
 
+/**
+ * POST /api/v1/admin/tenants/:tenantId/transfer-ownership
+ * Transfer ownership of a tenant to another user (Admin only)
+ */
+router.post(
+  "/tenants/:tenantId/transfer-ownership",
+  authMiddleware(true),
+  (req, res) => adminPanelController.transferOwnership(req, res)
+);
+
 // ============================================================================
 // AUTOMATION MONITOR ROUTES
 // ============================================================================

@@ -38,5 +38,17 @@ router.get('/status', connectionController.getConnectionStatus);
  */
 router.post('/sync', connectionController.syncAcceptedConnections);
 
+/**
+ * POST /api/v1/connections/generate-message/:prospectId
+ * Generate AI-powered connection request message
+ */
+router.post('/generate-message/:prospectId', connectionController.generateConnectionRequestMessage);
+
+/**
+ * PUT /api/v1/connections/message/:prospectId
+ * Update connection request message
+ */
+router.put('/message/:prospectId', connectionController.updateConnectionRequestMessage);
+
 export default router;
 

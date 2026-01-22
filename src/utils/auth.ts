@@ -2,8 +2,34 @@
 import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
 
-const ACCESS_SECRET = process.env.JWT_ACCESS_TOKEN_SECRET || process.env.ACCESS_TOKEN_SECRET || 'access-secret';
-const REFRESH_SECRET = process.env.JWT_REFRESH_TOKEN_SECRET || process.env.REFRESH_TOKEN_SECRET || 'refresh-secret';
+// SECURITY: In production, JWT secrets MUST be set via environment variables
+// Weak defaults are only allowed in development mode
+const getAccessSecret = () => {
+  const secret = process.env.JWT_ACCESS_TOKEN_SECRET || process.env.ACCESS_TOKEN_SECRET;
+  if (!secret) {
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error('JWT_ACCESS_TOKEN_SECRET is required in production. Set it via environment variable.');
+    }
+    console.warn('⚠️ Using weak default JWT access secret. Set JWT_ACCESS_TOKEN_SECRET in production!');
+    return 'access-secret';
+  }
+  return secret;
+};
+
+const getRefreshSecret = () => {
+  const secret = process.env.JWT_REFRESH_TOKEN_SECRET || process.env.REFRESH_TOKEN_SECRET;
+  if (!secret) {
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error('JWT_REFRESH_TOKEN_SECRET is required in production. Set it via environment variable.');
+    }
+    console.warn('⚠️ Using weak default JWT refresh secret. Set JWT_REFRESH_TOKEN_SECRET in production!');
+    return 'refresh-secret';
+  }
+  return secret;
+};
+
+const ACCESS_SECRET = getAccessSecret();
+const REFRESH_SECRET = getRefreshSecret();
 const ACCESS_TOKEN_EXPIRES_IN = process.env.ACCESS_TOKEN_EXPIRES_IN || '7d';
 const REFRESH_TOKEN_EXPIRES_IN = process.env.REFRESH_TOKEN_EXPIRES_IN || '7d';
 

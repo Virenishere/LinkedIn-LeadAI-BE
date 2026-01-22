@@ -1,11 +1,17 @@
 import { Router } from 'express';
 import { authenticateToken } from '../../middlewares/auth.middleware.js';
-import { getProspects, getProspectsWithMessages, getProspectsWithTracking, getProspectThread, updateProspectStatus, updateProspect, getCatchupProspects, fixInmailReplies } from './prospect.controller.js';
+import { getProspects, getProspectsWithMessages, getProspectsWithTracking, getProspectThread, updateProspectStatus, updateProspect, getProspect, getCatchupProspects, fixInmailReplies } from './prospect.controller.js';
 import * as automationController from './prospect-automation.controller.js';
 
 const router = Router();
 
 router.get('/', authenticateToken, getProspects);
+
+/**
+ * GET /api/v1/prospects/:id
+ * Get single prospect by ID
+ */
+router.get('/:id', authenticateToken, getProspect);
 
 /**
  * GET /api/v1/prospects/with-messages

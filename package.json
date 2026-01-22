@@ -1,7 +1,7 @@
 {
   "name": "backend",
   "version": "1.0.0",
-  "description": "Linkedin Lead Generation SaaS",
+  "description": "SoulScan SaaS",
   "main": "dist/index.js",
   "type": "module",
   "scripts": {

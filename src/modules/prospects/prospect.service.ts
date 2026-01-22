@@ -101,7 +101,23 @@ class ProspectService {
       throw new Error('Prospect not found');
     }
 
-    return prospect;
+    // Parse connection request message from notes if it exists
+    let connectionRequestMessage: string | null = null;
+    if (prospect.notes) {
+      try {
+        const notesData = JSON.parse(prospect.notes);
+        if (notesData.connectionRequestMessage) {
+          connectionRequestMessage = notesData.connectionRequestMessage;
+        }
+      } catch {
+        // Notes is not JSON, ignore
+      }
+    }
+
+    return {
+      ...prospect,
+      connectionRequestMessage,
+    };
   }
 
   /**

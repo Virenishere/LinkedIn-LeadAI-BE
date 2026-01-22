@@ -213,6 +213,108 @@ export async function getConnectionStatus(req: Request, res: Response) {
 
 
 /**
+ * POST /api/v1/connections/generate-message/:prospectId
+ * Generate AI-powered connection request message
+ */
+export async function generateConnectionRequestMessage(req: Request, res: Response) {
+  try {
+    const user = (req as AuthRequest).user;
+    
+    if (!user) {
+      return res.status(401).json({
+        success: false,
+        message: 'Unauthorized - user not found',
+      });
+    }
+
+    const tenantId = user.tenantId;
+    const prospectId = req.params.prospectId;
+
+    if (!tenantId) {
+      return res.status(400).json({
+        success: false,
+        message: 'Tenant ID is required',
+      });
+    }
+
+    const result = await connectionService.generateConnectionRequestMessage(
+      tenantId,
+      prospectId
+    );
+
+    res.json({
+      success: true,
+      data: result,
+    });
+  } catch (error: any) {
+    console.error('Generate connection request message error:', error);
+    res.status(500).json({
+      success: false,
+      message: error.message || 'Failed to generate connection request message',
+    });
+  }
+}
+
+/**
+ * PUT /api/v1/connections/message/:prospectId
+ * Update connection request message
+ */
+export async function updateConnectionRequestMessage(req: Request, res: Response) {
+  try {
+    const user = (req as AuthRequest).user;
+    
+    if (!user) {
+      return res.status(401).json({
+        success: false,
+        message: 'Unauthorized - user not found',
+      });
+    }
+
+    const tenantId = user.tenantId;
+    const prospectId = req.params.prospectId;
+    const { message } = req.body;
+
+    if (!tenantId) {
+      return res.status(400).json({
+        success: false,
+        message: 'Tenant ID is required',
+      });
+    }
+
+    if (!message || typeof message !== 'string') {
+      return res.status(400).json({
+        success: false,
+        message: 'Message is required',
+      });
+    }
+
+    if (message.length > 300) {
+      return res.status(400).json({
+        success: false,
+        message: 'Connection request message cannot exceed 300 characters',
+      });
+    }
+
+    const result = await connectionService.updateConnectionRequestMessage(
+      tenantId,
+      prospectId,
+      message
+    );
+
+    res.json({
+      success: true,
+      data: result,
+    });
+  } catch (error: any) {
+    console.error('Update connection request message error:', error);
+    res.status(500).json({
+      success: false,
+      message: error.message || 'Failed to update connection request message',
+    });
+  }
+}
+
+/**
  * POST /api/v1/connections/sync
  * Step 5: Manual trigger for syncing accepted connections
  * 

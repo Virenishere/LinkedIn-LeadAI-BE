@@ -139,6 +139,11 @@ export class UserService {
 
     if (!user) throw new Error('Invalid or expired token');
 
+    // Prevent reusing token if user already has a password
+    if (user.password) {
+      throw new Error('Signup already completed. Please login instead.');
+    }
+
     const hashed = await hashPassword(data.password);
 
     // Update user data

@@ -5,6 +5,8 @@ import type { ProspectStatus } from '../../types/prisma.js';
 import { getLimitsForAccount } from '../../config/linkedin-limits.js';
 import { linkedinService } from '../linkedin/linkedin.service.js';
 import { updateDailyStats } from '../linkedin/linkedin-scraping.controller.js';
+import { aiService } from '../ai/ai.service.js';
+import { openai } from '../../config/openai.js';
 import axios from 'axios';
 
 /**
@@ -942,6 +944,200 @@ class ConnectionService {
         count: 1,
       },
     });
+  }
+
+  /**
+   * Generate AI-powered connection request message
+   */
+  async generateConnectionRequestMessage(tenantId: string, prospectId: string): Promise<{
+    message: string;
+    analysis?: string;
+  }> {
+    // Get prospect
+    const prospect = await prisma.prospect.findFirst({
+      where: {
+        id: prospectId,
+        tenantId,
+      },
+    });
+
+    if (!prospect) {
+      throw new Error('Prospect not found');
+    }
+
+    // Generate profile analysis if not available
+    let analysis = prospect.profileSummary;
+    if (!analysis) {
+      try {
+        const analysisResult = await aiService.analyzeProfile(prospectId, tenantId);
+        analysis = analysisResult.summary;
+      } catch (error) {
+        console.warn('Failed to generate profile analysis:', error);
+        // Continue without analysis
+      }
+    }
+
+    // Build prospect context for AI
+    const prospectContext = this.buildProspectContext(prospect, analysis);
+
+    // Generate connection request message using AI
+    const systemPrompt = `You are an expert LinkedIn connection specialist. Your task is to generate a personalized connection request message that gets accepted.
+
+CRITICAL REQUIREMENTS:
+1. The message MUST be EXACTLY 280 characters or less (LinkedIn limit is 300, but we need buffer)
+2. Count your characters carefully - this is non-negotiable
+3. Be genuine and personable
+4. Reference something specific from their profile (title, company, or industry)
+5. Explain why you want to connect briefly
+6. Don't be salesy or pushy
+7. Don't use emojis
+8. Keep it professional but warm
+9. Make it feel personal, not templated
+10. End naturally - don't cut off mid-sentence
+
+Tone: Professional, warm, genuine
+
+IMPORTANT: Your response must be under 280 characters. If you exceed this, the message will be rejected.`;
+
+    try {
+      const completion = await openai.chat.completions.create({
+        model: 'gpt-4o-mini',
+        messages: [
+          {
+            role: 'system',
+            content: systemPrompt,
+          },
+          {
+            role: 'user',
+            content: `Generate a personalized connection request message (MAX 280 characters) for:\n\n${prospectContext}\n\nRemember: Keep it under 280 characters total.`,
+          },
+        ],
+        temperature: 0.8,
+        max_tokens: 150, // Reduced to ensure shorter messages (approx 1 token = 4 chars)
+      });
+
+      let message = completion.choices[0]?.message?.content?.trim() || '';
+
+      // Ensure message is within 300 character limit with smart truncation
+      if (message.length > 300) {
+        // Truncate at the last complete word before 297 characters
+        const maxLength = 297;
+        let truncated = message.substring(0, maxLength);
+        const lastSpace = truncated.lastIndexOf(' ');
+        if (lastSpace > 250) { // Only truncate at word boundary if we're not too close to start
+          truncated = truncated.substring(0, lastSpace);
+        }
+        message = truncated;
+      }
+
+      // Store the generated message (temporarily using notes field or we can add a dedicated field)
+      // For now, we'll return it and let the update endpoint handle storing
+      await prisma.prospect.update({
+        where: { id: prospectId },
+        data: {
+          // Store in notes temporarily if needed, or add connectionRequestMessage field
+          // For now, we'll just return it and update separately via updateConnectionRequestMessage
+        },
+      });
+
+      return {
+        message,
+        analysis: analysis || undefined,
+      };
+    } catch (error: any) {
+      console.error('Error generating connection request message:', error);
+      // Fallback to simple message
+      const firstName = prospect.firstName || prospect.fullName.split(' ')[0];
+      const fallbackMessage = `Hi ${firstName}, I'd like to connect with you.`;
+      
+      return {
+        message: fallbackMessage,
+        analysis: analysis || undefined,
+      };
+    }
+  }
+
+  /**
+   * Update connection request message
+   */
+  async updateConnectionRequestMessage(
+    tenantId: string,
+    prospectId: string,
+    message: string
+  ): Promise<{ success: boolean }> {
+    // Verify prospect belongs to tenant
+    const prospect = await prisma.prospect.findFirst({
+      where: {
+        id: prospectId,
+        tenantId,
+      },
+    });
+
+    if (!prospect) {
+      throw new Error('Prospect not found');
+    }
+
+    if (message.length > 300) {
+      throw new Error('Connection request message cannot exceed 300 characters');
+    }
+
+    // Store message in notes field for now (or we can add a dedicated field)
+    // Using notes to store JSON with connectionRequestMessage
+    const currentNotes = prospect.notes || '';
+    let notesData: any = {};
+    
+    try {
+      if (currentNotes) {
+        notesData = JSON.parse(currentNotes);
+      }
+    } catch {
+      // If notes is not JSON, treat it as regular text and preserve it
+      if (currentNotes) {
+        notesData._originalNotes = currentNotes;
+      }
+    }
+
+    notesData.connectionRequestMessage = message;
+
+    await prisma.prospect.update({
+      where: { id: prospectId },
+      data: {
+        notes: JSON.stringify(notesData),
+      },
+    });
+
+    return { success: true };
+  }
+
+  /**
+   * Build prospect context for AI message generation
+   */
+  private buildProspectContext(prospect: any, analysis?: string | null): string {
+    const parts: string[] = [];
+
+    parts.push(`Name: ${prospect.fullName}`);
+    
+    if (prospect.headline) {
+      parts.push(`Headline: ${prospect.headline}`);
+    }
+    
+    if (prospect.position) {
+      parts.push(`Position: ${prospect.position}`);
+    }
+    
+    if (prospect.company) {
+      parts.push(`Company: ${prospect.company}`);
+    }
+    
+    if (prospect.location) {
+      parts.push(`Location: ${prospect.location}`);
+    }
+
+    if (analysis) {
+      parts.push(`\nProfile Analysis:\n${analysis}`);
+    }
+
+    return parts.join('\n');
   }
 }
 

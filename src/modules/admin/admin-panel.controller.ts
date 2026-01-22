@@ -242,9 +242,97 @@ export class AdminPanelController {
       });
     } catch (error: any) {
       console.error("[removeUser] Error:", error);
+      
+      // Handle specific error types with appropriate status codes
+      if (error.message?.includes("User not found")) {
+        return res.status(404).json({
+          success: false,
+          message: error.message,
+        });
+      }
+      
+      // Note: We now handle deletion of tenant owners automatically,
+      // including cases where they're the only user (tenant is deleted too)
+      // So this error should rarely occur, but we keep it for edge cases
+      if (error.message?.includes("Cannot remove user") && error.message?.includes("owner")) {
+        return res.status(400).json({
+          success: false,
+          message: error.message,
+        });
+      }
+
+      // Handle Prisma foreign key constraint errors
+      if (error.code === 'P2003' || error.message?.includes('Foreign key constraint')) {
+        return res.status(400).json({
+          success: false,
+          message: "Cannot delete user due to database constraints. User may be referenced by other records.",
+        });
+      }
+
       return res.status(500).json({
         success: false,
         message: error.message || "Failed to remove user",
+      });
+    }
+  }
+
+  /**
+   * POST /api/v1/admin/tenants/:tenantId/transfer-ownership
+   * Transfer ownership of a tenant to another user (Admin only)
+   */
+  async transferOwnership(req: AuthRequest, res: Response) {
+    try {
+      if (!req.user?.isAdmin) {
+        return res.status(403).json({
+          success: false,
+          message: "Access denied. Admin privileges required.",
+        });
+      }
+
+      const { tenantId } = req.params;
+      const { newOwnerId } = req.body;
+
+      if (!tenantId) {
+        return res.status(400).json({
+          success: false,
+          message: "Tenant ID is required",
+        });
+      }
+
+      if (!newOwnerId) {
+        return res.status(400).json({
+          success: false,
+          message: "New owner ID is required",
+        });
+      }
+
+      const result = await adminPanelService.transferOwnership(tenantId, newOwnerId);
+
+      return res.status(200).json({
+        success: true,
+        message: result.message,
+      });
+    } catch (error: any) {
+      console.error("[transferOwnership] Error:", error);
+      
+      if (error.message?.includes("not found")) {
+        return res.status(404).json({
+          success: false,
+          message: error.message,
+        });
+      }
+
+      if (error.message?.includes("must belong") || 
+          error.message?.includes("already the owner")) {
+        return res.status(400).json({
+          success: false,
+          message: error.message,
+        });
+      }
+
+      return res.status(500).json({
+        success: false,
+        message: error.message || "Failed to transfer ownership",
       });
     }
   }

@@ -19,7 +19,12 @@ export default async function sendSignupEmail(
     console.log('⚠ SES not configured. Email log:');
     console.log('To:', to);
     console.log('Url:', signupUrl);
-    console.log('Token:', signupToken);
+    // SECURITY: Only log token in development mode for debugging
+    if (process.env.NODE_ENV === 'development') {
+      console.log('Token:', signupToken);
+    } else {
+      console.log('Token:', '[REDACTED]');
+    }
     console.log('UserId:', userId);
     return;
   }
@@ -30,21 +35,14 @@ export default async function sendSignupEmail(
     <p>Click the link below to finish creating your account:</p>
     <p><a href="${signupUrl}">${signupUrl}</a></p>
 
-    <hr />
-
-    <h3>Your Signup Credentials (Developer Debug)</h3>
-    <p><b>Signup Token:</b> ${signupToken}</p>
-    ${userId ? `<p><b>User ID:</b> ${userId}</p>` : ''}
-
-    <p style="color: #777;">If you didn’t request this, simply ignore this email.</p>
+    <p style="color: #777; margin-top: 20px;">If you didn't request this, simply ignore this email.</p>
   `;
 
   const text = `
 Complete your signup:
 ${signupUrl}
 
-Signup Token (debug): ${signupToken}
-${userId ? `User ID: ${userId}` : ''}
+If you didn't request this, simply ignore this email.
   `;
 
   const command = new SendEmailCommand({

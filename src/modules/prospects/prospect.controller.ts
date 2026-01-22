@@ -392,6 +392,45 @@ export async function updateProspectStatus(req: Request, res: Response) {
 }
 
 /**
+ * GET /api/v1/prospects/:id
+ * Get single prospect by ID
+ */
+export async function getProspect(req: Request, res: Response) {
+  try {
+    const tenantId = (req as any).user.tenantId;
+    const { id } = req.params;
+
+    if (!id) {
+      return res.status(400).json({
+        success: false,
+        message: 'Prospect ID is required',
+      });
+    }
+
+    if (!tenantId) {
+      return res.status(401).json({
+        success: false,
+        message: 'Unauthorized',
+      });
+    }
+
+    const { prospectService } = await import('./prospect.service.js');
+    const prospect = await prospectService.getProspect(id, tenantId);
+
+    return res.json({
+      success: true,
+      data: prospect,
+    });
+  } catch (error: any) {
+    console.error('Error getting prospect:', error);
+    return res.status(error.message?.includes('not found') ? 404 : 500).json({
+      success: false,
+      message: error.message || 'Failed to get prospect',
+    });
+  }
+}
+
+/**
  * PATCH /api/v1/prospects/:id
  * Update prospect fields (e.g., adjustedMessage1 for catchup wishes)
  */

@@ -53,7 +53,7 @@ export const emailConfigValues = {
       subject: 'Reset Your Password',
     },
     welcome: {
-      subject: 'Welcome to LinkedIn Lead Generation SaaS',
+      subject: 'Welcome to SoulScan SaaS',
     },
   },
 };

@@ -310,6 +310,8 @@ async function findProspectInQueue(tenantId: string, linkedInAccountId: string, 
         { linkedInAccountId, status: 'SCRAPED', connectionAutomationId: automation.id },
         { linkedInAccountId, status: 'IN_PIPELINE', connectionAutomationId: automation.id },
         { linkedInAccountId, status: 'ENRICHED', connectionAutomationId: automation.id },
+        // Also include SCRAPED prospects without connectionAutomationId (will link them below)
+        { linkedInAccountId, status: 'SCRAPED', connectionAutomationId: null },
         { linkedInAccountId, status: 'SCRAPED' }, // Fallback to any SCRAPED
         { linkedInAccountId, status: 'IN_PIPELINE' }, // Fallback to any IN_PIPELINE
         { linkedInAccountId, status: 'ENRICHED' }, // Fallback to any ENRICHED
@@ -321,6 +323,22 @@ async function findProspectInQueue(tenantId: string, linkedInAccountId: string, 
       orderBy: { createdAt: 'asc' },
       take: 1,
     });
+    
+    // If we found a prospect without connectionAutomationId, link it to this automation
+    if (prospect && automation && !prospect.connectionAutomationId) {
+      try {
+        await prisma.prospect.update({
+          where: { id: prospect.id },
+          data: {
+            connectionAutomationId: automation.id,
+            linkedInAccountId: automation.linkedInAccountId, // Update account if different
+          },
+        });
+        console.log(`[Cron] Linked prospect ${prospect.fullName} to automation ${automation.id}`);
+      } catch (updateError: any) {
+        console.log(`[Cron] Failed to link prospect to automation: ${updateError.message}`);
+      }
+    }
   }
   
   // Always check if we need to build up the queue buffer (even during cooldown)

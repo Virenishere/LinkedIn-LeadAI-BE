@@ -16,6 +16,10 @@ RUN npx playwright install chromium --with-deps
 # Copy full source code
 COPY . .
 
+# Accept DATABASE_URL as build argument (dummy URL for build, not used for actual connection)
+ARG DATABASE_URL=postgresql://dummy:dummy@localhost:5432/dummy
+ENV DATABASE_URL=${DATABASE_URL}
+
 # Generate Prisma client
 RUN npm run prisma:generate
 
