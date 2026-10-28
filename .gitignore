@@ -44,3 +44,5 @@ temp/
 # Upload/static folders (optional)
 uploads/
 public/uploads/
+
+.env
